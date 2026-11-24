@@ -1,4 +1,5 @@
-import { worldGenerationFinalizeResponseSchema, worldGenerationTargetResponseSchema, apiErrorResponseSchema, serverParamsSchema, worldCreatePlanRequestSchema, worldCreatePlanResponseSchema,
+import { worldGenerationFinalizeResponseSchema, worldGenerationTargetResponseSchema, firstManagedWorldSettlementRequestSchema,
+  firstManagedWorldSettlementResponseSchema, apiErrorResponseSchema, serverParamsSchema, worldCreatePlanRequestSchema, worldCreatePlanResponseSchema,
   worldCreateRequestSchema, lifecycleActionResponseSchema,
   type Mode, type ServerParams, type WorldCreatePlanRequest, type WorldCreateRequest } from "@mcsm/contracts";
 import type { FastifyInstance } from "fastify";
@@ -60,7 +61,7 @@ export function registerWorldGenerationRoute(app: FastifyInstance, generation: P
 }
 
 export function registerFirstManagedWorldRoutes(app: FastifyInstance,
-  generation: Pick<WorldGenerationService, "startFirstManagedWorld" | "stopFirstManagedWorld">,
+  generation: Pick<WorldGenerationService, "startFirstManagedWorld" | "stopFirstManagedWorld" | "settleFirstManagedWorld">,
   clock: Clock, mode: Mode, authentication: Pick<HttpAuthentication, "assertMutation">): void {
   for (const action of ["start", "stop"] as const) {
     const idField = action === "start" ? "executionOperationId" : "startOperationId";
@@ -90,6 +91,21 @@ export function registerFirstManagedWorldRoutes(app: FastifyInstance,
       return reply.header("Cache-Control", "no-store").code(202).send({ data: { operation }, meta: responseMeta(request.id, clock, mode) });
     });
   }
+  app.post<{ Params: ServerParams; Body: { stopOperationId: string; confirm: true } }>("/api/v1/servers/:serverId/worlds/first-managed-settlement", {
+    preValidation: async ({ body }) => {
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 2 ||
+          body.confirm !== true || typeof body.stopOperationId !== "string") {
+        throw new DomainError(400, "VALIDATION_ERROR", "Invalid managed world settlement", "managed-world-settlement-invalid");
+      }
+    },
+    preHandler: installWriteRequestGuard(clock, mode),
+    schema: { params: serverParamsSchema, body: firstManagedWorldSettlementRequestSchema, response: { 200: firstManagedWorldSettlementResponseSchema } }
+  }, async (request, reply) => {
+    const admission = (): undefined => { authentication.assertMutation(request); return undefined; };
+    admission();
+    const data = await generation.settleFirstManagedWorld(request.params.serverId, request.body.stopOperationId, admission);
+    return reply.header("Cache-Control", "no-store").send({ data, meta: responseMeta(request.id, clock, mode) });
+  });
 }
 
 export function registerWorldCreatePlanRoutes(app: FastifyInstance, service: WorldCreatePlanService, clock: Clock, mode: Mode, writer?: WorldCreateService,

@@ -20,11 +20,11 @@ function read(storageKey: string, serverId: string): { pending: Pending | null; 
   } catch { return { pending: null, blocked: true }; }
 }
 
-export function WorldGeneration({ serverId }: { serverId: string }) {
-  return <GenerationInstance key={serverId} serverId={serverId} />;
+export function WorldGeneration({ serverId, available = true }: { serverId: string; available?: boolean }) {
+  return <GenerationInstance key={serverId} serverId={serverId} available={available} />;
 }
 
-function GenerationInstance({ serverId }: { serverId: string }) {
+function GenerationInstance({ serverId, available }: { serverId: string; available: boolean }) {
   const { t } = useTranslation(), client = useQueryClient();
   const storageKey = `lt.pendingWorldGeneration.${serverId}`;
   const [initial] = useState(() => read(storageKey, serverId));
@@ -48,7 +48,7 @@ function GenerationInstance({ serverId }: { serverId: string }) {
     if (mounted.current) setPending(next);
   }, onSettled: () => { sending.current = false; } });
   const send = () => {
-    if (!confirmed || !target.data || pending || blocked || sending.current) return;
+    if (!available || !confirmed || !target.data || pending || blocked || sending.current) return;
     const value: Pending = { version: 1, serverId, key: crypto.randomUUID(), target: target.data.data };
     try {
       const saved = read(storageKey, serverId);
@@ -69,6 +69,17 @@ function GenerationInstance({ serverId }: { serverId: string }) {
     if (response.data.serverId !== serverId || response.data.operationId !== pending.operationId || response.data.worldId !== pending.target.worldId) throw new Error(t('worldv2.generation.unknown'));
     return response;
   }, onSuccess: () => { if (mounted.current) void client.invalidateQueries({ queryKey: ['world-library', serverId] }); } });
+  const complete = () => {
+    if (!pending?.operationId) return;
+    try {
+      if (JSON.stringify(read(storageKey, serverId).pending) !== JSON.stringify(pending)) throw new Error('changed');
+      sessionStorage.removeItem(storageKey);
+      if (sessionStorage.getItem(storageKey) !== null) throw new Error('readback');
+    } catch { setBlocked(true); return; }
+    try { sessionStorage.removeItem(`lt.firstManagedWorld.${serverId}.${pending.operationId}`); } catch { /* Closed generation no longer consumes this record. */ }
+    setPending(null); setConfirmed(false); finalize.reset(); target.reset();
+    void client.invalidateQueries({ queryKey: ['world-library', serverId] });
+  };
   let resumeManaged = false;
   try {
     resumeManaged = Boolean(pending?.operationId && sessionStorage.getItem(`lt.firstManagedWorld.${serverId}.${pending.operationId}`));
@@ -76,12 +87,13 @@ function GenerationInstance({ serverId }: { serverId: string }) {
   return <section className="resource-card page-stack">
     <h2>{t('worldv2.generation.title')}</h2>
     <p className="muted">{t('worldv2.generation.help')}</p>
+    {!available && !pending ? <p className="inline-warning">{t('worldv2.beta.generationUnavailable')}</p> : null}
     {blocked ? <p role="alert" className="inline-warning">{t('worldv2.generation.storageBlocked')}</p> : null}
     {!pending ? <>
-      <button className="button button--secondary" disabled={blocked || target.isPending} onClick={() => { setConfirmed(false); target.mutate(); }}>{t('worldv2.generation.check')}</button>
+      <button className="button button--secondary" disabled={!available || blocked || target.isPending} onClick={() => { setConfirmed(false); target.mutate(); }}>{t('worldv2.generation.check')}</button>
       {target.data ? <><p>{target.data.data.worldId}</p>
         <label className="checkbox-line"><input type="checkbox" checked={confirmed} disabled={blocked} onChange={event => setConfirmed(event.target.checked)} />{t('worldv2.generation.confirm')}</label>
-        <button className="button button--secondary" disabled={blocked || !confirmed || dispatch.isPending} onClick={send}>{t('worldv2.generation.start')}</button></> : null}
+        <button className="button button--secondary" disabled={!available || blocked || !confirmed || dispatch.isPending} onClick={send}>{t('worldv2.generation.start')}</button></> : null}
     </> : <>
       <p>{pending.target.worldId}</p>
       {!pending.operationId ? <p role="alert" className="inline-warning">{t('worldv2.generation.unknown')}</p> : null}
@@ -91,7 +103,7 @@ function GenerationInstance({ serverId }: { serverId: string }) {
       {finalize.isSuccess ? <p role="status">{t('worldv2.generation.inspected')}</p> : null}
       {pending.operationId && (finalize.isSuccess || resumeManaged) ? <FirstManagedWorld
         key={`${serverId}:${pending.operationId}`} serverId={serverId} executionOperationId={pending.operationId}
-        resumeOnly={!finalize.isSuccess} /> : null}
+        worldId={pending.target.worldId} resumeOnly={!finalize.isSuccess} onComplete={complete} /> : null}
     </>}
     {[target.error, dispatch.error, observation.error, finalize.error].filter(Boolean).map((error, index) => <p key={index} role="alert" className="inline-warning">{errorMessage(error)}</p>)}
     {bound && observed.error ? <p role="alert" className="inline-warning">{observed.error.message}</p> : null}

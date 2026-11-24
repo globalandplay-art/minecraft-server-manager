@@ -6,16 +6,17 @@ import { i18n } from '../i18n';
 import { FirstManagedWorld } from './FirstManagedWorld';
 
 vi.mock('../api', async load => ({ ...await load<typeof import('../api')>(), api: {
-  startFirstManagedWorld: vi.fn(), stopFirstManagedWorld: vi.fn()
+  startFirstManagedWorld: vi.fn(), stopFirstManagedWorld: vi.fn(), settleFirstManagedWorld: vi.fn()
 } }));
 const execution = '11111111-1111-4111-8111-111111111111', start = '22222222-2222-4222-8222-222222222222';
+const worldId = `worldv2-${execution}`;
 const clients: QueryClient[] = [];
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); sessionStorage.clear(); vi.resetAllMocks(); });
 function show(serverId = 'a') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   clients.push(client);
   const view = (server: string) => <QueryClientProvider client={client}>
-    <FirstManagedWorld key={server} serverId={server} executionOperationId={execution} />
+    <FirstManagedWorld key={server} serverId={server} executionOperationId={execution} worldId={worldId} />
   </QueryClientProvider>;
   return { ...render(view(serverId)), view };
 }
@@ -36,6 +37,12 @@ it('persists before sending and performs the matching stop only on explicit acti
   fireEvent.click(stop); fireEvent.click(stop);
   expect(await screen.findByText('Normal stop and saved-world evidence recorded. Recovery verification is still required.')).toBeVisible();
   expect(api.stopFirstManagedWorld).toHaveBeenCalledExactlyOnceWith('a', start, expect.any(String));
+  expect(api.settleFirstManagedWorld).not.toHaveBeenCalled();
+  vi.mocked(api.settleFirstManagedWorld).mockResolvedValue({ data: { serverId: 'a', stopOperationId: execution, worldId, recoveryRequired: false } } as never);
+  const settle = screen.getByRole('button', { name: 'Verify saved world and release recovery lock' });
+  fireEvent.click(settle); fireEvent.click(settle);
+  expect(await screen.findByText('The saved world was verified and the recovery lock was released.')).toBeVisible();
+  expect(api.settleFirstManagedWorld).toHaveBeenCalledExactlyOnceWith('a', execution);
 });
 it('keeps a lost response blocked across remount without another send', async () => {
   await i18n.changeLanguage('en');

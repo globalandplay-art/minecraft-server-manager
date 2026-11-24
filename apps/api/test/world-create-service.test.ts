@@ -78,12 +78,13 @@ async function fixture(inject?: (point: string) => Promise<void>, generation = f
   return { parent, manager, server, adapter, registry, journal, store, ops, states, backups, service, body, status, start, stop, library };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-async function restarted(f: Fixture, reconcile = true, adapter = f.adapter) {
+async function restarted(f: Fixture, reconcile = true, adapter = f.adapter, generation = false) {
   const registry = new AdapterRegistry([adapter]); const journal = new TransactionJournalStore(f.manager);
   const ops = new OperationService(f.store, clock, journal);
   const backups = new BackupService(registry, ops, journal, f.manager, clock);
   const states = new ActiveWorldStateStore(f.manager, [adapter]);
-  const service = new WorldCreateService(registry, ops, journal, backups, f.manager, states, clock);
+  const service = new WorldCreateService(registry, ops, journal, backups, f.manager, states, clock, undefined,
+    generation ? { library: new WorldLibraryStore(f.manager, clock) } : undefined);
   if (reconcile) await service.reconcileStartup();
   await ops.initialize(); ops.requireRecovery(await states.initialize());
   return { ops, service, states, journal };
@@ -513,6 +514,16 @@ describe("P3.3b composed HTTP create and journal startup", () => {
       expect(f.start).not.toHaveBeenCalled();
     } finally { await app.close(); }
   });
+  it("preserves legacy journal recovery when authenticated Beta generation is enabled", async () => {
+    const f = await fixture();
+    const operation = await f.service.create(f.adapter.serverId, f.body, randomUUID());
+    expect((await complete(f.ops, operation.id)).state).toBe("succeeded");
+    await makeOutcomeUncertain(f, operation.id);
+    const reopened = await restarted(f, true, f.adapter, true);
+    expect(reopened.ops.get(operation.id)?.state).toBe("succeeded");
+    expect(reopened.ops.getServerState(f.adapter.serverId).recoveryRequired).toBe(false);
+    expect(f.start).not.toHaveBeenCalled();
+  });
   it("does not expose the legacy writer when generation opt-in lacks a receipt store", async () => {
     const f = await fixture();
     const app = buildApp({ adapters: [f.adapter], mode: "local", clock,
@@ -522,6 +533,26 @@ describe("P3.3b composed HTTP create and journal startup", () => {
         headers: { ...writeHeaders, "idempotency-key": randomUUID() }, payload: f.body });
       expect(response.statusCode).toBe(404);
       expect((await f.journal.scan()).records).toHaveLength(0);
+    } finally { await app.close(); }
+  });
+  it("reports stopped generation eligibility in the HTTP plan without preparing a world", async () => {
+    const f = await fixture(undefined, true);
+    const app = buildApp({ adapters: [f.adapter], mode: "local", clock, operationStore: f.store,
+      transactionJournal: f.journal, managerRoot: f.manager, activeWorldState: f.states, worldGenerationPreparation: true });
+    const preview = () => app.inject({ method: "POST", url: `/api/v1/servers/${f.adapter.serverId}/worlds/create-plan`,
+      headers: writeHeaders, payload: { name: f.body.name, seed: f.body.seed } });
+    try {
+      const stopped = await preview();
+      expect(stopped.statusCode).toBe(200);
+      expect(stopped.json().data).toMatchObject({ executionAvailable: true, requiresStop: false });
+      f.status.state = "running";
+      f.status.ownership = "managed";
+      const running = await preview();
+      expect(running.statusCode).toBe(200);
+      expect(running.json().data).toMatchObject({ executionAvailable: false, requiresStop: true });
+      expect((await f.journal.scan()).records).toHaveLength(0);
+      expect(f.start).not.toHaveBeenCalled();
+      expect(f.stop).not.toHaveBeenCalled();
     } finally { await app.close(); }
   });
   it("prepares a protected generation reservation through the opt-in HTTP entry", async () => {

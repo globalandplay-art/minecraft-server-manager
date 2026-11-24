@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { AdapterRegistry } from "../adapters/registry.js";
+import type { LocalMinecraftServerAdapter } from "../adapters/contract.js";
 import { worldIdentity } from "./active-world-state-store.js";
 import { backupDirectoryIdentity, directoryObjectIdentity } from "./backup-identity.js";
 import { DomainError } from "./domain-errors.js";
@@ -13,7 +14,11 @@ import type { WorldActivationHistoryProtection } from "./world-activation-histor
 import type { WorldImportUploadService } from "./world-import-upload-service.js";
 import { readWorldMetadata } from "./world-inventory-service.js";
 import type { WorldLibraryStore } from "./world-library-store.js";
-import { orderedActivationHistory } from "./world-activation-history.js";
+import { orderedActivationTransitions } from "./world-activation-source.js";
+import { GenerationReadSnapshot } from "./world-generation-read-snapshot.js";
+import { generationReferenceObjectWitness } from "./world-generation-genesis-reference.js";
+import { verifyReplacementCurrentState } from "./world-replacement-live.js";
+import type { BackupService } from "./backup-service.js";
 
 const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "World activation history requires physical inspection", "world-activation-live-history-unverified", true);
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -25,13 +30,127 @@ export class WorldActivationLiveHistory {
   constructor(private readonly registry: AdapterRegistry, private readonly journal: TransactionJournalStore,
     private readonly library: WorldLibraryStore, private readonly protection: WorldActivationHistoryProtection,
     private readonly uploads: Pick<WorldImportUploadService, "withLease" | "validatedSource">, private readonly managerRoot: string,
-    private readonly check: () => void = () => {}) {}
+    private readonly check: () => void = () => {}, private readonly replacementBackups?: Pick<BackupService, "exportSource">) {}
 
   async verify(serverId: string) {
+    const result = await this.observe(serverId, "import");
+    return result.history;
+  }
+
+  /** Headed generation filesystem observation. The startup consumer must
+   * separately authenticate admission and reconcile the exact receipt group. */
+  async inspectGenerationSuccessor(serverId: string) {
+    const result = await this.observe(serverId, "generation");
+    return { ...result.history, activeSlot: result.active, properties: result.config, inspectionOnly: true as const };
+  }
+
+  /** Compose admission and physical observations under the caller's recovery
+   * lease. The operation consumer still owns receipt and cause reconciliation. */
+  async inspectAdmittedGenerationSuccessor(serverId: string, stopId: string, assertCurrent: () => undefined) {
+    const adapter = this.registry.getLocal(serverId);
+    if (!adapter) throw fail();
+    const root = adapter.plan.rootPath, binding = { serverId, rootPath: root };
+    const snapshot = new GenerationReadSnapshot(this.managerRoot, serverId, stopId);
+    const activePath = path.join(this.managerRoot, "active-worlds", `${serverId}.json`);
+    const propertiesPath = path.join(root, "server.properties");
+    let registeredDigest: string | undefined;
+    let baseline: string | undefined;
+    let closeAdmission: (() => void) | undefined;
+    const check = () => {
+      this.check();
+      const result: unknown = assertCurrent();
+      if (result !== undefined) { void Promise.resolve(result).catch(() => undefined); throw fail(); }
+      if (this.registry.getLocal(serverId) !== adapter || adapter.plan.rootPath !== root) throw fail();
+      const identity = adapter.getRegisteredExecutionIdentity?.();
+      if (registeredDigest && (!identity || digest(identity) !== registeredDigest)) throw fail();
+    };
+    const close = () => {
+      check();
+      if (!closeAdmission) throw fail();
+      closeAdmission();
+      snapshot.close();
+    };
+    const recheck = async () => {
+      closeAdmission = undefined;
+      check();
+      const replacementBackups = this.replacementBackups;
+      const scoped = replacementBackups ? (await this.journal.scan()).records.filter(record => record.intent.serverId === serverId) : [];
+      const replacement = replacementBackups !== undefined && scoped.some(record => record.intent.worldReplacement) &&
+        !scoped.some(record => record.intent.worldActivation);
+      const live = replacement ? await this.observeReplacement(adapter, replacementBackups, check) : await this.observe(serverId, "generation");
+      const historical = await this.library.inspectSuccessorAdmission(binding, live.history.catalogRevision);
+      const admission = historical.admission;
+      const identity = adapter.getRegisteredExecutionIdentity?.();
+      if (!identity || admission.stopOperationId !== stopId || admission.registeredExecutionDigest !== digest(identity)) throw fail();
+      registeredDigest = admission.registeredExecutionDigest;
+      // Independent import and the first same-name replacement do not write the
+      // active slot. Their recovery must retain the admitted file object.
+      if ((replacement || !live.history.transactionIds.length) && (live.active.checksum !== admission.activeSlot.checksum ||
+          await generationReferenceObjectWitness(activePath) !== admission.activeSlot.objectIdentity)) throw fail();
+      const active = await snapshot.run(() => readPrivatePropertiesFile(activePath, 16 * 1024));
+      try {
+        if (active.identity !== live.active.identity || active.checksum !== live.active.checksum) throw fail();
+      } finally { active.bytes.fill(0); }
+      await snapshot.pinCurrentFile(propertiesPath, 1024 * 1024, live.config, () => readPrivatePropertiesFile(propertiesPath));
+      const selected = live.selected;
+      if (!selected) throw fail();
+      const levelPath = path.join(root, live.active.state.levelName, "level.dat");
+      const level = await readPrivatePropertiesFile(levelPath, 8 * 1024 * 1024);
+      try {
+        if (level.checksum !== selected.levelChecksum) throw fail();
+        await snapshot.pinCurrentFile(levelPath, 8 * 1024 * 1024, level, () => readPrivatePropertiesFile(levelPath, 8 * 1024 * 1024));
+      } finally { level.bytes.fill(0); }
+      await snapshot.pinCurrentDirectory(path.dirname(levelPath), selected.directoryIdentity);
+      await snapshot.pinCurrentDirectory(root, admission.rootIdentity);
+      const fingerprint = digest({ live, admission });
+      if (baseline !== undefined && baseline !== fingerprint) throw fail();
+      check();
+      historical.close();
+      snapshot.close();
+      baseline = fingerprint;
+      closeAdmission = historical.close;
+      return { ...live.history, admission, activeSlot: live.active, properties: live.config };
+    };
+    try {
+      const evidence = await recheck();
+      return { evidence, recheck: async () => { await recheck(); }, close,
+        dispose: () => snapshot.dispose(), inspectionOnly: true as const };
+    } catch (error) { snapshot.dispose(); throw error; }
+  }
+
+  private async observeReplacement(adapter: LocalMinecraftServerAdapter, backups: Pick<BackupService, "exportSource">, check: () => void) {
+    return this.uploads.withLease(async () => {
+      check(); await adapter.revalidateBeforeStart(); check();
+      const proof = await verifyReplacementCurrentState(adapter, this.managerRoot, this.journal, this.library, backups, this.uploads, check);
+      check();
+      return { ...proof.observation, history: { serverId: proof.serverId, worldId: proof.worldId,
+        catalogRevision: proof.catalogRevision, historyDigest: proof.journalDigest, transactionIds: [proof.transactionId],
+        verifiedOperations: [...proof.verifiedImports.map(({ operationId, transactionId, recordDigest }) =>
+          ({ operationId, transactionId, journalDigest: recordDigest })),
+        { operationId: proof.operationId, transactionId: proof.transactionId, journalDigest: proof.recordDigest }] } };
+    });
+  }
+
+  private async observe(serverId: string, origin: "import" | "generation") {
     this.check();
     const protectedHistory = await this.protection.verify(serverId), history = protectedHistory.records;
-    const head = history.at(-1)!, selected = head.intent.worldActivation!, adapter = this.registry.getLocal(serverId)!;
+    const generation = protectedHistory.generationCandidate;
+    if (Boolean(generation) !== (origin === "generation")) throw fail();
+    const latest = history.at(-1)?.intent.worldActivation;
+    const selected = latest ?? (generation && { worldId: generation.genesis.worldId, nextName: generation.genesis.levelName,
+      catalogId: generation.genesis.catalogId });
+    if (!selected) throw fail();
+    const adapter = this.registry.getLocal(serverId)!;
     const root = adapter.plan.rootPath, binding = { serverId, rootPath: root };
+    const assertAdapter = () => {
+      this.check();
+      if (generation) {
+        const identity = adapter.getRegisteredExecutionIdentity?.();
+        if (!identity || this.registry.getLocal(serverId) !== adapter || adapter.plan.rootPath !== root ||
+            digest(identity) !== generation.genesis.registeredExecutionDigest) throw fail();
+      }
+    };
+    if (generation) { assertAdapter(); await adapter.revalidateBeforeStart(); assertAdapter(); }
     const activePath = path.join(this.managerRoot, "active-worlds", `${serverId}.json`);
     const readActive = async () => {
       const file = await readPrivatePropertiesFile(activePath, 16 * 1024);
@@ -58,15 +177,18 @@ export class WorldActivationLiveHistory {
     if (scan.issues.some(issue => !issue.serverId || issue.serverId === serverId)) throw fail();
     const records = scan.records.filter(record => record.intent.serverId === serverId), snapshot = digest(records);
     if (records.some(record => record.intent.worldArchive || ["active", "recovery-required"].includes(record.state)) ||
-        digest(orderedActivationHistory(serverId, records)) !== digest(history)) throw fail();
-    await this.library.auditImportBindings(binding, records);
+        digest(orderedActivationTransitions(serverId, records, generation?.genesis)) !== digest(history)) throw fail();
+    const replacement = history.find(record => record.intent.worldReplacement);
+    if (replacement) await this.library.auditReplacementImportBindings(binding, records, replacement);
+    else await this.library.auditImportBindings(binding, records);
     await this.library.auditActivationHead(binding, records);
-    // Anchor the supported version to retained imported source bytes, not the
-    // currently selected world's self-reported version alone.
+    // Use retained import evidence or the separately verified Vanilla 26.3 generation profile.
     const imports = records.filter(record => record.intent.worldLibraryImport);
-    if (!imports.length || imports.some(record => record.state !== "committed")) throw fail();
-    let dataVersion: number | null = null;
-    const verifySources = async () => this.uploads.withLease(async () => {
+    if ((!imports.length && (!generation || !history.length)) || imports.some(record => record.state !== "committed")) throw fail();
+    let dataVersion: number | null = generation ? 5023 : null;
+    const verifySources = async () => {
+      if (!imports.length) return;
+      await this.uploads.withLease(async () => {
       for (const record of imports) {
         this.check();
         const imported = record.intent.worldLibraryImport!;
@@ -82,7 +204,8 @@ export class WorldActivationLiveHistory {
             !record.checkpoints.some(point => point.name === "independent-identity-installed" && point.details?.resourceId === imported.worldId &&
               point.details.checksumSha256 === imported.importedChecksum)) throw fail();
       }
-    });
+      });
+    };
     await verifySources();
     const observed = [];
     for (const entry of list.items.filter(item => item.state === "present")) {
@@ -91,10 +214,11 @@ export class WorldActivationLiveHistory {
       const world = path.join(root, entry.levelName), files = await inventoryRestoreTree(world), version = await readWorldMetadata(world);
       if (physical.catalogId !== selected.catalogId || !supportsVanillaWorldLayout(files, version) || dataVersion === null ||
           assessWorldCompatibility(version, { serverType: "vanilla", version: "26.3", dataVersion }).status !== "compatible") throw fail();
-      const departure = [...history].reverse().find(record => record.intent.worldActivation!.previousWorldId === entry.worldId);
+      const departure = [...history].reverse().find(record => record.intent.worldActivation?.previousWorldId === entry.worldId);
       const imported = imports.find(record => record.intent.worldLibraryImport!.worldId === entry.worldId);
       if (entry.worldId !== selected.worldId) {
-        const checksum = departure?.intent.worldActivation!.currentContentChecksum ?? imported?.intent.worldLibraryImport!.importedChecksum;
+        const checksum = departure?.intent.worldActivation!.currentContentChecksum ?? imported?.intent.worldLibraryImport!.importedChecksum ??
+          (generation?.genesis.previousWorldId === entry.worldId ? generation?.checksum : undefined);
         if (!checksum || restoreFilesChecksum(files) !== checksum) throw fail();
       }
       observed.push({ world, files, worldId: entry.worldId, directoryIdentity: physical.directoryIdentity });
@@ -117,10 +241,20 @@ export class WorldActivationLiveHistory {
     const finalScan = await this.journal.scan();
     if (finalScan.issues.some(issue => !issue.serverId || issue.serverId === serverId) ||
         digest(finalScan.records.filter(record => record.intent.serverId === serverId)) !== snapshot) throw fail();
-    this.check();
-    return { serverId, worldId: selected.worldId, catalogRevision: list.revision, historyDigest: digest(history),
+    if (generation) {
+      const stopped = await adapter.getStatus();
+      if (stopped.state !== "stopped" || stopped.ownership !== "none" || stopped.recoveryRequired ||
+          JSON.stringify(await readActive()) !== JSON.stringify(active) || JSON.stringify(await readConfig()) !== JSON.stringify(config)) throw fail();
+    }
+    assertAdapter();
+    const selectedWorld = generation ? observed.find(item => item.worldId === selected.worldId) : undefined;
+    return { active, config, ...(selectedWorld ? {
+      selected: { directoryIdentity: selectedWorld.directoryIdentity, levelChecksum: selectedWorld.files.find(file => file.path === "level.dat")?.sha256 }
+    } : {}), ...(generation ? { treeDigest: digest(observed.map(item => ({
+      worldId: item.worldId, directoryIdentity: item.directoryIdentity, checksum: restoreFilesChecksum(item.files)
+    }))) } : {}), history: { serverId, worldId: selected.worldId, catalogRevision: list.revision, historyDigest: digest(history),
       transactionIds: history.map(record => record.transactionId),
       verifiedOperations: [...imports, ...history].map(record => ({ operationId: record.intent.operationId,
-        transactionId: record.transactionId, journalDigest: digest(record) })) };
+        transactionId: record.transactionId, journalDigest: digest(record) })) } };
   }
 }

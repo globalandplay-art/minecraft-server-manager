@@ -26,9 +26,20 @@ import { WorldGenerationService } from '../../apps/api/src/services/world-genera
 assert.equal(process.argv[2], '--execute', 'Explicit authorized acceptance invocation required');
 const replacementMode = false;
 const managedMode = process.argv[3] === '--managed';
-assert.equal(process.argv.length, managedMode ? 4 : 3, 'Unsupported acceptance mode');
+const managedCandidate = managedMode ? process.argv[4] : undefined;
+assert.equal(process.argv.length, managedMode ? managedCandidate ? 5 : 4 : 3, 'Unsupported acceptance mode');
+if (managedCandidate) assert.match(managedCandidate, /^worlds-v2-settlement-candidate-[0-9a-f-]{36}\.json$/u);
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const manifestName = managedMode ? managedCandidate ?? 'worlds-v2-managed-candidate-2026-11-13.json' :
+  'worlds-v2-generation-timestamp-candidate-2026-10-28.json';
+const manifestFile = path.join(workspace, 'test-results', manifestName);
+const manifestBytes = await readFile(manifestFile), manifest = JSON.parse(manifestBytes.toString('utf8').replace(/^\uFEFF/u, ''));
+if (managedCandidate) assert(manifest.files.some(entry => entry.path === 'tests/acceptance/worlds-v2-generation-real.mjs'), 'GENERATION_RUNNER_NOT_FROZEN');
+for (const entry of manifest.files) {
+  assert(!path.isAbsolute(entry.path) && !entry.path.split(/[\\/]/u).includes('..'));
+  assert.equal(digest(await readFile(path.join(workspace, entry.path))), entry.sha256, 'FROZEN_CANDIDATE_CHANGED');
+}
 const authorizationBytes = await readFile(path.join(workspace, '.manager/test-instance-authorization.json'));
 const configBytes = await readFile(path.join(workspace, '.manager/config.json'));
 const authorization = JSON.parse(authorizationBytes.toString('utf8')), config = JSON.parse(configBytes.toString('utf8'));
@@ -72,12 +83,6 @@ const report = { runId, result: 'RUNNING', originalWorldAccessed: false, checks:
   sourceJarSha256: authorization.observedJarSha256, javaSha256: digest(await readFile(source.javaExecutable)),
   diagnostics: 'NOT_ASSESSED',
   limitations: ['Local isolated Vanilla 26.3 business checks only; no player authentication or other loaders certified.', 'Manager reconstruction is in-process, not an OS process restart.', 'WARN/ERROR logs retained, not waived; no strict diagnostic or whole-stage PASS.', 'No online backup or restic acceptance.'] };
-const manifestFile = path.join(workspace, managedMode ? 'test-results/worlds-v2-managed-candidate-2026-11-13.json' :
-  'test-results/worlds-v2-generation-timestamp-candidate-2026-10-28.json');
-const manifestBytes = await readFile(manifestFile), manifest = JSON.parse(manifestBytes.toString('utf8').replace(/^\uFEFF/u, ''));
-for (const entry of manifest.files) {
-  assert.equal(digest(await readFile(path.join(workspace, entry.path))), entry.sha256, 'FROZEN_CANDIDATE_CHANGED');
-}
 report.candidate = { manifestSha256: digest(manifestBytes), files: manifest.files,
   harnessSha256: digest(await readFile(fileURLToPath(import.meta.url))) };
 

@@ -18,14 +18,16 @@ import type { TransactionJournalRecord, TransactionJournalStore } from "./transa
 import type { WorldActivationPlanService } from "./world-activation-plan-service.js";
 import type { WorldLibraryStore } from "./world-library-store.js";
 import type { WorldActivationHistoryProtection, WorldActivationHistoryProof } from "./world-activation-history-protection.js";
-import { activationSourceEvidence } from "./world-activation-source.js";
-import { orderedActivationHistory } from "./world-activation-history.js";
+import { activationSourceEvidence, orderedActivationTransitions } from "./world-activation-source.js";
+import type { verifyGenerationActivationSource } from "./world-generation-activation-source.js";
 
 export type { WorldActivationApproval } from "@mcsm/contracts";
 import type { WorldActivationApproval } from "@mcsm/contracts";
 const hash = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const conflict = () => new DomainError(409, "WORLD_REVISION_CONFLICT", "Activation approval has changed", "world-activation-approval-changed");
 const recovery = () => new DomainError(409, "RECOVERY_REQUIRED", "Activation requires inspection; protection evidence retained", "world-activation-interrupted", true);
+export type GenerationActivationSourceLookup = (serverId: string, worldId: string, revision: string) =>
+  Promise<Awaited<ReturnType<typeof verifyGenerationActivationSource>> | undefined>;
 
 /** First-activation execution candidate only. NOT mounted in production: complete
  * committed-history/supersession reconciliation must be reviewed before exposure. */
@@ -35,7 +37,8 @@ export class WorldActivationService {
     private readonly plans: WorldActivationPlanService, private readonly states: Pick<ActiveWorldStateStore, "snapshot" | "installImportedWorld">,
     private readonly backups: Pick<BackupService, "exportSource">, private readonly managerRoot: string,
     private readonly clock: Clock, private readonly inject?: (point: string) => Promise<void>,
-    private readonly historyProtection?: WorldActivationHistoryProtection) {}
+    private readonly historyProtection?: WorldActivationHistoryProtection,
+    private readonly generationSource?: GenerationActivationSourceLookup) {}
 
   async activate(serverId: string, body: WorldActivationApproval, key: string, admission?: OperationAdmission) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(key)) throw conflict();
@@ -46,38 +49,54 @@ export class WorldActivationService {
 
   private async check(serverId: string, body: WorldActivationApproval) {
     let observedHistory: WorldActivationHistoryProof | undefined;
-    const plan = await this.plans.inspectUnderLease(serverId, body.worldId, proof => { observedHistory = proof; });
+    let observedGeneration: Awaited<ReturnType<typeof verifyGenerationActivationSource>> | undefined;
+    const plan = await this.plans.inspectUnderLease(serverId, body.worldId, (proof, generation) => {
+      observedHistory = proof; observedGeneration = generation;
+    });
     for (const key of ["worldId", "libraryRevision", "currentWorldId", "currentWorldRevision", "targetWorldRevision",
       "currentContentRevision", "targetContentRevision", "propertiesRevision"] as const) if (plan[key] !== body[key]) throw conflict();
     if (body.confirmWorldName !== plan.levelName) throw conflict();
     const scan = await this.journal.scan();
     if (scan.issues.some(issue => !issue.serverId || issue.serverId === serverId) ||
-        (!this.historyProtection && scan.records.some(record => record.intent.serverId === serverId && record.intent.worldActivation))) {
+        (!this.historyProtection && scan.records.some(record => record.intent.serverId === serverId && (record.intent.worldActivation || record.intent.worldReplacement)))) {
       throw new DomainError(409, "ACTION_UNAVAILABLE", "Subsequent activation history is not implemented", "world-activation-history-pending");
     }
     if (scan.records.some(record => record.intent.serverId === serverId && record.intent.worldArchive)) {
       throw new DomainError(409, "ACTION_UNAVAILABLE", "Activation with archive history is not implemented", "world-activation-archive-history-pending");
     }
     const adapter = this.registry.getLocal(serverId)!, binding = { serverId, rootPath: adapter.plan.rootPath };
-    const current = await this.library.activationBinding(binding, body.currentWorldId, body.libraryRevision);
-    const target = await this.library.activationBinding(binding, body.worldId, body.libraryRevision);
+    const matchedHistory = observedHistory && JSON.stringify(observedHistory.records) ===
+      JSON.stringify(orderedActivationTransitions(serverId, scan.records, observedHistory.generationCandidate?.genesis)) ? observedHistory : undefined;
+    const auditWithBindings = Boolean(matchedHistory?.generationCandidate);
+    const [current, target] = observedGeneration || observedHistory?.generationCandidate
+      ? await this.library.activationBindingPair(binding, body.currentWorldId, body.worldId, body.libraryRevision,
+        auditWithBindings ? scan.records : undefined)
+      : [await this.library.activationBinding(binding, body.currentWorldId, body.libraryRevision),
+        await this.library.activationBinding(binding, body.worldId, body.libraryRevision)];
     let historyProof: WorldActivationHistoryProof | undefined;
-    if (scan.records.some(record => record.intent.serverId === serverId && record.intent.worldActivation) && this.historyProtection) {
+    if (scan.records.some(record => record.intent.serverId === serverId && (record.intent.worldActivation || record.intent.worldReplacement)) && this.historyProtection) {
       if (scan.records.some(record => record.intent.serverId === serverId && ["active", "recovery-required"].includes(record.state))) throw recovery();
-      if (observedHistory && JSON.stringify(observedHistory.records) === JSON.stringify(orderedActivationHistory(serverId, scan.records))) {
-        await this.library.auditActivationHead(binding, scan.records);
-        await observedHistory.recheckProtection();
-        historyProof = observedHistory;
+      if (matchedHistory) {
+        if (!auditWithBindings) await this.library.auditActivationHead(binding, scan.records);
+        await matchedHistory.recheckProtection();
+        historyProof = matchedHistory;
       } else historyProof = await this.historyProtection.verify(serverId);
     }
     const history = historyProof?.records ?? [];
     if (this.historyProtection && !history.length) await this.library.auditActivationHead(binding, scan.records);
+    const generationProof = observedGeneration ?? (this.generationSource && !historyProof?.generationCandidate ?
+      await this.generationSource(serverId, body.worldId, body.libraryRevision) : undefined);
+    if (generationProof && !this.historyProtection) throw recovery();
     const evidence = activationSourceEvidence(serverId, { ...target, worldId: body.worldId,
-      rootIdentity: await backupDirectoryIdentity(binding.rootPath) }, scan.records);
+      rootIdentity: await backupDirectoryIdentity(binding.rootPath) }, scan.records, generationProof?.candidate ?? historyProof?.generationCandidate);
+    if (generationProof ? evidence.kind !== "generation-guard" || JSON.stringify(evidence) !== JSON.stringify(generationProof.source)
+      : evidence.kind === "generation-guard" && !historyProof?.generationCandidate) throw recovery();
+    if (generationProof) await generationProof.recheckProtection();
     const source = scan.records.find(record => record.transactionId === evidence.transactionId && record.intent.serverId === serverId);
+    const head = history.at(-1)?.intent;
     if (!source || evidence.checksum !== body.targetContentRevision || current.catalogId !== target.catalogId ||
-        (history.length && history.at(-1)!.intent.worldActivation!.worldId !== body.currentWorldId)) throw recovery();
-    return { plan, adapter, binding, current, target, source, evidence, history, historyProof };
+        (head && (head.worldActivation ?? head.worldReplacement)?.worldId !== body.currentWorldId)) throw recovery();
+    return { plan, adapter, binding, current, target, source, evidence, history, historyProof, generationProof };
   }
 
   private async snapshot(file: string, bytes: Buffer) {
@@ -121,6 +140,9 @@ export class WorldActivationService {
           sourceImportChecksum: checked.evidence.kind === "import" ? checked.evidence.checksum : null,
           ...(checked.evidence.kind === "activation-guard" ? { sourceGuard: { transactionId: checked.evidence.transactionId,
             guardBackupId: checked.evidence.guardBackupId, checksum: checked.evidence.checksum } } : {}),
+          ...(checked.evidence.kind === "generation-guard" ? { sourceGeneration: { transactionId: checked.evidence.transactionId,
+            guardBackupId: checked.evidence.guardBackupId, checksum: checked.evidence.checksum,
+            genesisDigest: checked.evidence.genesisDigest, genesisRevision: checked.evidence.genesisRevision } } : {}),
           predecessorTransactionId: checked.history.at(-1)?.transactionId ?? null, sequence: checked.history.length + 1,
           guardBackupId, propertiesBefore: before.checksum, propertiesAfter: hash(after), workspaceName } });
     } catch (error) { before.bytes.fill(0); after.fill(0); throw error; }
@@ -135,21 +157,30 @@ export class WorldActivationService {
       const originalState = this.states.snapshot(serverId);
       const currentFiles = await inventoryRestoreTree(currentPath), targetFiles = await inventoryRestoreTree(targetPath);
       if (restoreFilesChecksum(currentFiles) !== body.currentContentRevision || restoreFilesChecksum(targetFiles) !== body.targetContentRevision) throw conflict();
-      const stopped = async () => {
+      const stopped = async (committed?: TransactionJournalRecord) => {
         const status = await adapter.getStatus();
         if (context.signal.aborted || status.state !== "stopped" || status.ownership !== "none" || status.recoveryRequired ||
           await backupDirectoryIdentity(root) !== rootIdentity || await backupDirectoryIdentity(currentPath) !== current.directoryIdentity ||
           await backupDirectoryIdentity(targetPath) !== target.directoryIdentity ||
-          JSON.stringify((await this.journal.get(serverId, record.transactionId)).intent) !== JSON.stringify(record.intent) ||
           JSON.stringify(await this.journal.get(serverId, checked.source.transactionId)) !== JSON.stringify(checked.source)) throw recovery();
+        const own = await this.journal.get(serverId, record.transactionId);
+        if (committed ? JSON.stringify(own) !== JSON.stringify(committed) :
+          JSON.stringify(own.intent) !== JSON.stringify(record.intent)) throw recovery();
+      };
+      const verifyCatalogBinding = async () => {
+        if (checked.generationProof || checked.historyProof?.generationCandidate) {
+          await this.library.resolveActivationPair(checked.binding, body.currentWorldId, body.worldId, libraryRevision);
+        } else await this.library.resolve(checked.binding, body.worldId, libraryRevision);
       };
       const unchanged = async () => {
         await stopped();
+        if (checked.generationProof) await checked.generationProof.recheckProtection();
+        else if (checked.evidence.kind === "generation-guard") await checked.historyProof!.recheckProtection();
         const props = await readPrivatePropertiesFile(path.join(root, "server.properties"));
         try { if (props.identity !== before.identity || props.checksum !== before.checksum ||
           JSON.stringify(this.states.snapshot(serverId)) !== JSON.stringify(originalState)) throw recovery(); } finally { props.bytes.fill(0); }
         await verifyRestoreTree(currentPath, currentFiles); await verifyRestoreTree(targetPath, targetFiles);
-        await this.library.resolve(checked.binding, body.worldId, libraryRevision);
+        await verifyCatalogBinding();
       };
       await this.checkpoint(record, "activation-intent-persisted"); await unchanged();
       await plainRestoreDirectory(this.managerRoot); await makeRestoreDirectory(path.join(this.managerRoot, "backups"));
@@ -221,6 +252,7 @@ export class WorldActivationService {
       await verifyGuard();
       await verifyCopies();
       await checked.historyProof?.recheckProtection();
+      if (checked.generationProof) await checked.generationProof.recheckProtection();
       if (await directoryObjectIdentity(workspace) !== workspaceIdentity) throw recovery();
       const finalStage = await readPrivatePropertiesFile(path.join(workspace, "properties.after"));
       try { if (finalStage.identity !== staged.identity || finalStage.checksum !== staged.checksum) throw recovery(); } finally { finalStage.bytes.fill(0); }
@@ -241,14 +273,15 @@ export class WorldActivationService {
       await verifyRestoreTree(currentPath, currentFiles); await verifyRestoreTree(targetPath, targetFiles);
       if (this.historyProtection) {
         if (this.states.snapshot(serverId)?.levelName !== target.levelName) throw recovery();
-        await this.library.resolve(checked.binding, body.worldId, libraryRevision);
+        await verifyCatalogBinding();
       } else if ((await this.library.list(checked.binding, this.states.snapshot(serverId))).activeWorldId !== body.worldId) throw recovery();
       await this.checkpoint(record, "activation-final-verified", body.targetContentRevision);
       await stopped(); await verifyInstalled(); await verifyGuard();
       await verifyRestoreTree(currentPath, currentFiles); await verifyRestoreTree(targetPath, targetFiles);
       await checked.historyProof?.recheckProtection();
+      if (checked.generationProof) await checked.generationProof.recheckProtection();
       if (this.states.snapshot(serverId)?.levelName !== target.levelName) throw recovery();
-      if (this.historyProtection) await this.library.resolve(checked.binding, body.worldId, libraryRevision);
+      if (this.historyProtection) await verifyCatalogBinding();
       else {
         const finalLibrary = await this.library.list(checked.binding, this.states.snapshot(serverId));
         if (finalLibrary.activeWorldId !== body.worldId || finalLibrary.revision !== body.libraryRevision) throw recovery();
@@ -256,26 +289,32 @@ export class WorldActivationService {
       const committedSnapshot = await this.journal.setState(serverId, record.transactionId, "committed", this.clock.now().toISOString());
       await this.inject?.("activation-commit-persisted");
       if (this.historyProtection) {
-        const verifyCompletedPhysical = async () => {
-          await stopped();
-          if (JSON.stringify(await this.journal.get(serverId, record.transactionId)) !== JSON.stringify(committedSnapshot)) throw recovery();
+        const verifyCompletedPhysical = async (publishedGeneration = false) => {
+          await stopped(committedSnapshot);
           await verifyInstalled(); await verifyGuard();
           await verifyRestoreTree(currentPath, currentFiles); await verifyRestoreTree(targetPath, targetFiles);
           await checked.historyProof?.recheckProtection();
-          await this.library.resolve(checked.binding, body.currentWorldId, libraryRevision);
-          await this.library.resolve(checked.binding, body.worldId, libraryRevision);
+          if (checked.generationProof) await checked.generationProof.recheckProtection();
+          if (publishedGeneration) {
+            await this.library.verifyPublishedGenerationActivation(checked.binding, body.currentWorldId, body.worldId,
+              libraryRevision, this.states.snapshot(serverId));
+          } else await this.library.resolveActivationPair(checked.binding, body.currentWorldId, body.worldId, libraryRevision);
           if (this.states.snapshot(serverId)?.levelName !== target.levelName) throw recovery();
           if (JSON.stringify(await this.journal.get(serverId, record.transactionId)) !== JSON.stringify(committedSnapshot)) throw recovery();
         };
         const finalScan = await this.journal.scan();
-        if (finalScan.issues.some(issue => !issue.serverId || issue.serverId === serverId)) throw recovery();
+        const scanned = finalScan.records.find(item => item.intent.serverId === serverId && item.transactionId === record.transactionId);
+        if (finalScan.issues.some(issue => !issue.serverId || issue.serverId === serverId) ||
+          JSON.stringify(scanned) !== JSON.stringify(committedSnapshot)) throw recovery();
         await verifyCompletedPhysical();
-        const exactRecords = finalScan.records.map(item => item.transactionId === record.transactionId ? committedSnapshot : item);
-        libraryRevision = await this.library.completeActivation(checked.binding, libraryRevision, exactRecords);
+        libraryRevision = await this.library.completeActivation(checked.binding, libraryRevision, finalScan.records);
         await this.inject?.("activation-head-completed");
-        await verifyCompletedPhysical();
-        const published = await this.library.list(checked.binding, this.states.snapshot(serverId));
-        if (published.revision !== libraryRevision || published.activeWorldId !== body.worldId) throw recovery();
+        const generatedHistory = Boolean(checked.generationProof || checked.historyProof?.generationCandidate);
+        await verifyCompletedPhysical(generatedHistory);
+        if (!generatedHistory) {
+          const published = await this.library.list(checked.binding, this.states.snapshot(serverId));
+          if (published.revision !== libraryRevision || published.activeWorldId !== body.worldId) throw recovery();
+        }
       }
       await context.onResult?.({ resourceId: body.worldId, rollbackAvailable: false });
       await this.inject?.("activation-after-commit");

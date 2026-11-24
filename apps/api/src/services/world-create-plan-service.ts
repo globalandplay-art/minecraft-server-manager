@@ -1,7 +1,7 @@
 import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import type { WorldCreatePlanRequest, WorldCreatePlanResponse } from "@mcsm/contracts";
-import { isLocalAdapter } from "../adapters/contract.js";
+import { isLocalAdapter, type LocalMinecraftServerAdapter } from "../adapters/contract.js";
 import type { AdapterRegistry } from "../adapters/registry.js";
 import { parseProperties, readBoundedRegularFile, SERVER_PROPERTIES_LIMIT } from "../config/properties.js";
 import { DomainError } from "./domain-errors.js";
@@ -26,7 +26,7 @@ async function plainDirectory(directory: string): Promise<void> {
 /** Read-only preview; actual creation must revalidate under the instance lock. */
 export class WorldCreatePlanService {
   constructor(private readonly registry: AdapterRegistry, private readonly operations: Pick<OperationService, "getServerState">,
-    private readonly executionAvailable = false) {}
+    private readonly canExecute?: (adapter: LocalMinecraftServerAdapter, current: string, running: boolean) => Promise<boolean>) {}
 
   async plan(serverId: string, input: WorldCreatePlanRequest): Promise<WorldCreatePlanResponse["data"]> {
     if (!validNewWorldName(input.name) || input.seed.length > 20 || !/^(?:|-?(?:0|[1-9][0-9]*))$/u.test(input.seed)) {
@@ -65,8 +65,10 @@ export class WorldCreatePlanService {
       await plainDirectory(currentRoot);
       revision = await readWorldRevision(serverId, current, currentRoot);
     } catch (error) { if (!missing(error)) throw error; }
+    const requiresStop = status.state === "running";
+    const executionAvailable = revision !== null && (await this.canExecute?.(adapter, current, requiresStop) ?? false);
     return { serverId, name: input.name, seed: seed === null ? null : seed.toString(), minecraftVersion: info.minecraftVersion,
-      currentWorldName: current, worldRevision: revision, requiresStop: status.state === "running",
-      generation: "on-explicit-start", executionAvailable: this.executionAvailable && revision !== null };
+      currentWorldName: current, worldRevision: revision, requiresStop,
+      generation: "on-explicit-start", executionAvailable };
   }
 }

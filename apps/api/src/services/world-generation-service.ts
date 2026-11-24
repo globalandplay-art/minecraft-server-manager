@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AdapterRegistry } from "../adapters/registry.js";
@@ -7,6 +8,9 @@ import type { BackupService } from "./backup-service.js";
 import { DomainError } from "./domain-errors.js";
 import type { OperationAdmission, OperationService } from "./operation-service.js";
 import type { OperationStore, StoredOperation } from "./operation-store.js";
+import type { ActiveWorldStateStore } from "./active-world-state-store.js";
+import { GenerationReadSnapshot } from "./world-generation-read-snapshot.js";
+import { readPrivatePropertiesFile } from "./properties-private-file.js";
 import type { TransactionJournalStore } from "./transaction-journal.js";
 import type { WorldLibraryStore } from "./world-library-store.js";
 import { readGenerationExecutionTarget, type GenerationExecutionTarget } from "./world-generation-execution.js";
@@ -21,8 +25,9 @@ import { sealGenerationReference } from "./world-generation-reference-issuer.js"
 import { publishInitialGenerationMaturity } from "./world-generation-maturity-publication.js";
 import { verifyInitialMatureGenerationCurrentState, verifyPublishedInitialWorldBaseline } from "./world-generation-mature-current-state.js";
 import { worldLifecycleFingerprint, type WorldLifecycleReceipt } from "./world-lifecycle-receipt.js";
-import { prepareOwnedWorldLaunch, requestOwnedWorldStop, verifyStartupOwnedWorldRevision, type captureOwnedWorldLifecycle } from "./world-owned-lifecycle.js";
+import { observeStoppedWorld, prepareOwnedWorldLaunch, requestOwnedWorldStop, verifyStartupOwnedWorldRevision, type captureOwnedWorldLifecycle } from "./world-owned-lifecycle.js";
 import { matchesWorldGenerationSettlement, type WorldGenerationSettlement } from "./world-generation-settlement.js";
+import type { WorldActivationLiveHistory } from "./world-activation-live-history.js";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Generation requires inspection", "generation-run-unverified", true);
@@ -43,8 +48,9 @@ export class WorldGenerationService {
     private readonly journal: TransactionJournalStore, private readonly backups: Pick<BackupService, "exportSource">,
     private readonly managerRoot: string, private readonly library: WorldLibraryStore,
     private readonly receipts: Pick<OperationStore, "list" | "read" | "readWorldLaunchSeal" | "readWorldStopSeal" |
-      "readWorldStopConfirmation" | "createWorldGenerationSettlement" | "readWorldGenerationSettlement">,
-    private readonly publishCatalog = false) {}
+      "readWorldStopConfirmation" | "createWorldGenerationSettlement" | "readWorldGenerationSettlement" | "readWorldGenerationAdmission">,
+    private readonly publishCatalog = false,
+    private readonly activeGeneration?: Pick<ActiveWorldStateStore, "prepareSettledGenerationAcceptance">) {}
 
   /** Unmounted read-only composition. No proof callback escapes its lease. */
   async inspectPublished(serverId: string, executionId: string, authorize: OperationAdmission) {
@@ -113,6 +119,183 @@ export class WorldGenerationService {
       if (!recorded) throw fail();
       return { serverId, stopOperationId, worldId: recorded.worldId, historicalEvidenceRecorded: true as const,
         recoveryRequired: true as const };
+    });
+  }
+
+  /** Publishes only the dedicated settled catalog while retaining every
+   * recovery cause. Terminal projection/release are separate verified steps. */
+  async publishFirstManagedStopSettlement(serverId: string, stopOperationId: string, authorize: OperationAdmission) {
+    return this.withRecoveryOwner(authorize, async admission => this.operations.runStartupWorldStopInspection(serverId, admission,
+      async (assertCurrent, historicalGeneration, checkConfirmation) => {
+        const adapter = this.registry.getLocal(serverId), identity = adapter?.getRegisteredExecutionIdentity?.();
+        const lifecycle = await this.operations.readStartupWorldStopCandidate(serverId), stop = lifecycle?.stop.worldLifecycle;
+        if (!historicalGeneration || !adapter || !identity || !lifecycle || stop?.action !== "stop" ||
+            lifecycle.stop.operation.id !== stopOperationId || !await checkConfirmation(lifecycle, false, true)) throw fail();
+        const root = adapter.plan.rootPath, runtime = adapter.getRuntime(), registered = digest(identity);
+        const guard = (): undefined => {
+          admission(); assertCurrent();
+          if (this.registry.getLocal(serverId) !== adapter || adapter.getRuntime() !== runtime || adapter.plan.rootPath !== root ||
+              adapter.plan.serverInfo.type !== "vanilla" || adapter.plan.serverInfo.minecraftVersion !== "26.3" ||
+              digest(adapter.getRegisteredExecutionIdentity?.()) !== registered || registered !== stop.registeredExecutionDigest) throw fail();
+          return undefined;
+        };
+        const physical = async (expected: typeof lifecycle, levelName: string) => {
+          guard();
+          if (digest(expected) !== digest(lifecycle) || digest(await this.operations.readStartupWorldStopCandidate(serverId)) !== digest(lifecycle) ||
+              !await checkConfirmation(lifecycle, false, true)) throw fail();
+          await adapter.revalidateBeforeStart();
+          if (digest(await observeStoppedWorld(adapter, root, levelName, stop, guard)) !== digest({
+            treeChecksum: lifecycle.revision.treeChecksum, propertiesChecksum: lifecycle.revision.propertiesChecksum,
+            propertiesIdentity: lifecycle.revision.propertiesIdentity, levelIdentity: lifecycle.revision.levelIdentity })) throw fail();
+          guard();
+        };
+        return this.library.publishStoppedGenerationSettlement({ serverId, rootPath: root }, stopOperationId, guard, physical);
+      }, true));
+  }
+
+  async projectFirstManagedStopSettlement(serverId: string, stopOperationId: string, authorize: OperationAdmission) {
+    return this.finishFirstManagedStopSettlement(serverId, stopOperationId, authorize, false);
+  }
+
+  async releaseFirstManagedStopSettlement(serverId: string, stopOperationId: string, authorize: OperationAdmission) {
+    return this.finishFirstManagedStopSettlement(serverId, stopOperationId, authorize, true);
+  }
+
+  /** Explicit settlement of a previously stopped managed world. Durable
+   * publication and recovery release keep their existing evidence fences. */
+  async settleFirstManagedWorld(serverId: string, stopOperationId: string, authorize: OperationAdmission) {
+    return this.withRecoveryOwner(authorize, async admission => {
+      const readSettlement = this.receipts.readWorldGenerationSettlement?.bind(this.receipts);
+      if (!readSettlement || !this.activeGeneration || !this.operations.getServerState(serverId).recoveryRequired) throw fail();
+      let settled: WorldGenerationSettlement;
+      try { settled = await readSettlement(stopOperationId); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        await this.recordFirstManagedStopSettlement(serverId, stopOperationId, admission);
+        settled = await readSettlement(stopOperationId);
+      }
+      admission();
+      if (settled.serverId !== serverId || settled.stopOperationId !== stopOperationId) throw fail();
+      await this.publishFirstManagedStopSettlement(serverId, stopOperationId, admission);
+      await this.projectFirstManagedStopSettlement(serverId, stopOperationId, admission);
+      await this.releaseFirstManagedStopSettlement(serverId, stopOperationId, admission);
+      if (this.operations.getServerState(serverId).recoveryRequired) throw fail();
+      return { serverId, stopOperationId, worldId: settled.worldId, recoveryRequired: false as const };
+    });
+  }
+
+  /** Trusted startup observer only: consumes complete existing settlement.
+   * Never publishes metadata, replays generation, or starts Minecraft. This
+   * an admission permits stable current contents within the same world/slot.
+   * Successor heads and other journal histories remain separately gated. */
+  async reconcileInitialSettledGeneration(serverId: string, authorize: OperationAdmission) {
+    const evidence = await this.operations.readStartupWorldStopCandidate(serverId);
+    if (!evidence) return { state: "blocked" as const, recoveryRequired: true as const };
+    try {
+      if (!this.receipts.readWorldGenerationAdmission) throw fail();
+      await this.receipts.readWorldGenerationAdmission(evidence.stop.operation.id);
+      await this.finishFirstManagedStopSettlement(serverId, evidence.stop.operation.id, authorize, true, true, true);
+      return { state: "settled" as const, recoveryRequired: this.operations.getServerState(serverId).recoveryRequired };
+    } catch {
+      authorize();
+      return { state: "blocked" as const, recoveryRequired: true as const };
+    }
+  }
+
+  async reconcileSettledGenerationSuccessor(serverId: string, authorize: OperationAdmission,
+    history: Pick<WorldActivationLiveHistory, "inspectAdmittedGenerationSuccessor">) {
+    const evidence = await this.operations.readStartupWorldStopCandidate(serverId);
+    if (!evidence || !this.activeGeneration || !this.receipts.readWorldGenerationSettlement) {
+      return { state: "blocked" as const, recoveryRequired: true as const };
+    }
+    const stopId = evidence.stop.operation.id;
+    const active = this.activeGeneration;
+    const readSettlement = this.receipts.readWorldGenerationSettlement.bind(this.receipts);
+    try {
+      await this.withRecoveryOwner(authorize, async admission => {
+        const records = new GenerationReadSnapshot(this.managerRoot, serverId, stopId);
+        let proof: Awaited<ReturnType<WorldActivationLiveHistory["inspectAdmittedGenerationSuccessor"]>> | undefined;
+        try {
+          await this.operations.restoreGenerationSuccessorSettlement(serverId, stopId, admission, async assertCurrent => {
+            const inspected = await history.inspectAdmittedGenerationSuccessor(serverId, stopId, assertCurrent);
+            proof = inspected;
+            const { admission: historical, activeSlot, verifiedOperations } = inspected.evidence;
+            const successorOperations = [];
+            const readRecord = async (kind: "operation" | "transaction", id: string) => {
+              const file = await records.pinSuccessorRecord(kind, id, file => readPrivatePropertiesFile(file, 64 * 1024));
+              try {
+                const text = file.bytes.toString("utf8"), record: unknown = JSON.parse(text);
+                if (text !== JSON.stringify(record) + "\n") throw fail();
+                return digest(record);
+              } finally { file.bytes.fill(0); }
+            };
+            for (const item of verifiedOperations) {
+              if (item.journalDigest !== await readRecord("transaction", item.transactionId)) throw fail();
+              successorOperations.push({ ...item, receiptDigest: await readRecord("operation", item.operationId) });
+            }
+            const settlement = await readSettlement(stopId);
+            return { settlement, guardBackupId: historical.guardBackupId, admission: historical,
+              hasAdmission: () => true, validateAdmission: value => digest(value) === digest(historical),
+              successorOperations, recheck: () => inspected.recheck(),
+              close: () => { inspected.close(); records.close(); },
+              activeAcceptance: active.prepareSettledGenerationAcceptance(serverId, activeSlot.state.levelName) };
+          });
+        } finally { proof?.dispose(); records.dispose(); }
+      });
+      return { state: "settled" as const, recoveryRequired: this.operations.getServerState(serverId).recoveryRequired };
+    } catch {
+      authorize();
+      return { state: "blocked" as const, recoveryRequired: true as const };
+    }
+  }
+
+  private async finishFirstManagedStopSettlement(serverId: string, stopOperationId: string, authorize: OperationAdmission, release: boolean, restore = false,
+    admittedCurrent = false) {
+    if (release && !this.activeGeneration) throw fail();
+    const consume = release ? (restore ? this.operations.restoreFirstManagedSettlement.bind(this.operations) : this.operations.releaseFirstManagedSettlement.bind(this.operations))
+      : this.operations.projectFirstManagedSettlement.bind(this.operations);
+    return this.withRecoveryOwner(authorize, async admission => {
+      const snapshot = new GenerationReadSnapshot(this.managerRoot, serverId, stopOperationId);
+      try { return await consume(serverId, stopOperationId,
+      admission, async () => {
+        const adapter = this.registry.getLocal(serverId), identity = adapter?.getRegisteredExecutionIdentity?.();
+        const lifecycle = await this.operations.readStartupWorldStopCandidate(serverId), stop = lifecycle?.stop.worldLifecycle;
+        if (!adapter || !identity || !lifecycle || stop?.action !== "stop" || lifecycle.stop.operation.id !== stopOperationId) throw fail();
+        const root = adapter.plan.rootPath, runtime = adapter.getRuntime(), registered = digest(identity);
+        let currentRevision: Awaited<ReturnType<typeof observeStoppedWorld>> | undefined;
+        const guard = (): undefined => {
+          admission();
+          if (this.registry.getLocal(serverId) !== adapter || adapter.getRuntime() !== runtime || adapter.plan.rootPath !== root ||
+              adapter.plan.serverInfo.type !== "vanilla" || adapter.plan.serverInfo.minecraftVersion !== "26.3" ||
+              digest(adapter.getRegisteredExecutionIdentity?.()) !== registered || registered !== stop.registeredExecutionDigest) throw fail();
+          return undefined;
+        };
+        const proof = await snapshot.run(() => this.library.inspectSettledGenerationTerminal({ serverId, rootPath: root }, stopOperationId, guard,
+          async (expected, levelName) => {
+            guard();
+            if (digest(expected) !== digest(lifecycle) || digest(await this.operations.readStartupWorldStopCandidate(serverId)) !== digest(lifecycle)) throw fail();
+            await adapter.revalidateBeforeStart();
+            const observed = await observeStoppedWorld(adapter, root, levelName, stop, guard, async controls => {
+              if (controls.version !== "26.3" || controls.dataVersion !== 5023) throw fail();
+              const level = path.join(root, levelName, "level.dat"), properties = path.join(root, "server.properties");
+              await Promise.all([
+                snapshot.pinCurrentFile(properties, 1024 * 1024, controls.properties, () => readPrivatePropertiesFile(properties, 1024 * 1024)),
+                snapshot.pinCurrentFile(level, 8 * 1024 * 1024, controls.level, () => readPrivatePropertiesFile(level, 8 * 1024 * 1024)),
+                snapshot.pinCurrentDirectory(root, stop.rootIdentity),
+                snapshot.pinCurrentDirectory(path.join(root, levelName), stop.worldDirectoryIdentity)
+              ]);
+            });
+            if (admittedCurrent) {
+              if (currentRevision && digest(observed) !== digest(currentRevision)) throw fail();
+              currentRevision ??= observed;
+            } else if (digest(observed) !== digest({
+              treeChecksum: lifecycle.revision.treeChecksum, propertiesChecksum: lifecycle.revision.propertiesChecksum,
+              propertiesIdentity: lifecycle.revision.propertiesIdentity, levelIdentity: lifecycle.revision.levelIdentity })) throw fail();
+            guard();
+          }, admittedCurrent));
+        const shared = { ...proof, recheck: () => snapshot.run(() => proof.recheck()), close: () => { proof.close(); snapshot.close(); } };
+        return release ? { ...shared, activeAcceptance: this.activeGeneration!.prepareSettledGenerationAcceptance(serverId, proof.levelName) } : shared;
+      }); } finally { snapshot.dispose(); }
     });
   }
 
@@ -295,6 +478,9 @@ export class WorldGenerationService {
       guard();
       if (this.operations.getServerState(serverId).activeOperationId === id) throw cleanupBlocked();
       if (!sealed) throw fail();
+      const captured = await this.operations.readStartupWorldStopCandidate(serverId);
+      guard();
+      if (captured?.start.operation.id !== startOperationId || captured.stop.operation.id !== id) throw fail();
       this.#managedLaunches.delete(serverId);
       return accepted;
     });

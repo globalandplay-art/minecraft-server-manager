@@ -67,6 +67,36 @@ describe("mixed original journal projection, structural only", () => {
     expect(orderedWorldTransitionRecords("test", [], genesis)).toEqual([]);
     expect(() => orderedWorldTransitionRecords("test", [], { ...genesis, serverId: "other" })).toThrow();
   });
+  it.each(["activation-first", "replacement-first", "missing-origin", "wrong-parent", "wrong-genesis", "stale-origin"])
+  ("checks generation protection references across replacement history: %s", scenario => {
+    const original = world("Original", "a"), generated = world("Generated", "b");
+    const genesis = { serverId: "test", catalogId, rootIdentity, activeWorldId: generated.id,
+      worlds: [original, generated].map(item => ({ worldId: item.id, levelName: item.name, directoryIdentity: item.directory })) };
+    const origin = { serverId: "test", catalogId, rootIdentity, worldId: generated.id, previousWorldId: original.id,
+      levelName: generated.name, directoryIdentity: generated.directory, previousLevelName: original.name,
+      previousDirectoryIdentity: original.directory, preparationTransactionId: randomUUID(), guardBackupId: randomUUID(),
+      seedDigest: "7".repeat(64), catalogRevision: "8".repeat(64) };
+    const fromGenerationGuard = (from: World, head?: TransactionJournalRecord) => {
+      const record = activate(from, original, head), value = record.intent.worldActivation!;
+      return { ...record, schemaVersion: 15 as const, intent: { ...record.intent, worldActivation: {
+        ...value, sourceImportTransactionId: null, sourceImportChecksum: null,
+        sourceGeneration: { transactionId: origin.preparationTransactionId, guardBackupId: origin.guardBackupId,
+          genesisDigest: origin.seedDigest, genesisRevision: origin.catalogRevision, checksum: value.targetContentChecksum } } } };
+    };
+    const replacement = world(generated.name, "c");
+    const first = scenario === "activation-first" || scenario === "stale-origin" ? fromGenerationGuard(generated) : replace(generated, replacement);
+    const second = scenario === "activation-first" ? replace(original, world(original.name, "d"), first)
+      : scenario === "stale-origin" ? activate(original, generated, first) : fromGenerationGuard(replacement, first);
+    const records = scenario === "stale-origin" ? [first, second, replace(generated, replacement, second)] : [first, second];
+    if (scenario === "stale-origin") records.push(fromGenerationGuard(replacement, records.at(-1)));
+    if (scenario === "wrong-parent") second.intent.worldActivation!.sourceGeneration!.transactionId = randomUUID();
+    const observation = scenario === "wrong-genesis" ? { ...origin, directoryIdentity: "0".repeat(64) } : origin;
+    const input = [...records].reverse(), before = JSON.stringify(input);
+    if (scenario === "activation-first" || scenario === "replacement-first") {
+      expect(orderedWorldTransitionRecords("test", input, genesis, observation)).toEqual(records);
+    } else expect(() => orderedWorldTransitionRecords("test", input, genesis, scenario === "missing-origin" ? undefined : observation)).toThrow();
+    expect(JSON.stringify(input)).toBe(before);
+  });
   it.each(["valid", "legacy-marker-order", "missing-approval", "copy-checksum", "copy-identity", "original-revision", "downgraded", "wrong-order"])("validates explicitly versioned schema13 structure: %s", scenario => {
     const previous = world("world", "a"), next = world("world", "b"), base = replace(previous, next), before = JSON.stringify(base);
     const approval = { schemaVersion: 1 as const, propertiesIdentity: "a".repeat(64), activeStateIdentity: "b".repeat(64),

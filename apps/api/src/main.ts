@@ -65,6 +65,10 @@ async function main(): Promise<void> {
       transactionJournal: transactionJournal!,
       managerRoot,
       worldActivationExecution: true,
+      worldReplacementExecution: true,
+      worldGenerationSettlementRecovery: true,
+      worldGenerationPreparation: authentication !== undefined,
+      worldGenerationExecution: authentication !== undefined,
       activeWorldState: new ActiveWorldStateStore(managerRoot, localAdapters)
     } : {})
   });

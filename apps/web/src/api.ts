@@ -41,6 +41,7 @@ import {
   type WorldCreateRequest,
   worldGenerationTargetResponseSchema, worldGenerationFinalizeResponseSchema, worldStoppedRevisionResponseSchema, type WorldStoppedRevisionResponse,
   type WorldGenerationTarget, type WorldGenerationTargetResponse, type WorldGenerationFinalizeResponse,
+  firstManagedWorldSettlementResponseSchema, type FirstManagedWorldSettlementResponse,
   type WorldArchiveRequest, type WorldArchivesResponse, worldArchivesResponseSchema,
   backupsResponseSchema,
   backupExportResponseSchema,
@@ -444,6 +445,11 @@ export const api = {
     requestJson<LifecycleActionResponse>(`/servers/${encodeURIComponent(serverId)}/worlds/first-managed-stop`, lifecycleActionResponseSchema, {
       method: 'POST', body: { startOperationId, confirm: true },
       headers: { 'X-Manager-Intent': 'local-ui', 'Idempotency-Key': key }, expectedStatus: 202, timeoutMs: 120_000,
+    }),
+  settleFirstManagedWorld: (serverId: string, stopOperationId: string) =>
+    requestJson<FirstManagedWorldSettlementResponse>(`/servers/${encodeURIComponent(serverId)}/worlds/first-managed-settlement`, firstManagedWorldSettlementResponseSchema, {
+      method: 'POST', body: { stopOperationId, confirm: true },
+      headers: { 'X-Manager-Intent': 'local-ui' }, expectedStatus: 200, timeoutMs: 120_000,
     }),
   backupRetention: (serverId: string, signal?: AbortSignal) =>
     getJson<BackupRetentionResponse>(`/servers/${encodeURIComponent(serverId)}/backup-retention`, backupRetentionResponseSchema, signal),

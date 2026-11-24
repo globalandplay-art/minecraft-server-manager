@@ -7,6 +7,7 @@ import { TransactionJournalStore, type CreateTransactionIntent } from "../src/se
 import { allocateWorldIdentity } from "../src/services/world-library-store.js";
 import { OperationService } from "../src/services/operation-service.js";
 import { MemoryOperationStore } from "../src/services/operation-store.js";
+import { orderedActivationHistory } from "../src/services/world-activation-history.js";
 
 const roots: string[] = [], now = "2026-10-26T00:00:00.000Z";
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -27,6 +28,52 @@ async function fixture() {
   return { root, journal, intent };
 }
 describe("activation schema10 evidence (no executor exposed)", () => {
+  it("retains explicit schema15 generation provenance without granting legacy activation or recovery", async () => {
+    const f = await fixture();
+    const intent: CreateTransactionIntent = { ...f.intent, worldActivation: { ...f.intent.worldActivation!,
+      sourceImportTransactionId: null, sourceImportChecksum: null,
+      sourceGeneration: { transactionId: randomUUID(), guardBackupId: randomUUID(),
+        checksum: f.intent.worldActivation!.targetContentChecksum, genesisDigest: "6".repeat(64), genesisRevision: "7".repeat(64) } } };
+    const record = await f.journal.createIntent(intent); expect(record.schemaVersion).toBe(15);
+    await f.journal.setState(intent.serverId, record.transactionId, "committed", now);
+    const reopened = new TransactionJournalStore(f.root), scan = await reopened.initialize();
+    expect(scan.issues).toEqual([]); expect(scan.records[0]?.intent.worldActivation).toEqual(intent.worldActivation);
+    expect(() => orderedActivationHistory(intent.serverId, scan.records)).toThrow();
+    const w = intent.worldActivation!, source = w.sourceGeneration!;
+    const genesis = { serverId: intent.serverId, catalogId: w.catalogId, rootIdentity: w.rootIdentity,
+      worldId: w.previousWorldId, previousWorldId: w.worldId, levelName: w.previousName,
+      directoryIdentity: w.currentDirectoryIdentity, previousLevelName: w.nextName,
+      previousDirectoryIdentity: w.targetDirectoryIdentity, preparationTransactionId: source.transactionId,
+      guardBackupId: source.guardBackupId, seedDigest: source.genesisDigest, catalogRevision: source.genesisRevision };
+    expect(orderedActivationHistory(intent.serverId, scan.records, genesis)).toEqual(scan.records);
+    for (const changed of [{ seedDigest: "8".repeat(64) }, { previousDirectoryIdentity: "8".repeat(64) },
+      { previousWorldId: allocateWorldIdentity() }, { preparationTransactionId: randomUUID() },
+      { guardBackupId: randomUUID() }, { catalogRevision: "8".repeat(64) }, { worldId: allocateWorldIdentity() }]) {
+      expect(() => orderedActivationHistory(intent.serverId, scan.records, { ...genesis, ...changed })).toThrow();
+    }
+    const operations = new OperationService(new MemoryOperationStore(), { now: () => new Date(now) }, reopened);
+    await operations.initialize(); expect(operations.getServerState(intent.serverId).recoveryRequired).toBe(true);
+    const file = path.join(f.root, "transactions", `${intent.serverId}.${record.transactionId}.json`);
+    const bytes = JSON.parse(await readFile(file, "utf8")); bytes.schemaVersion = 10;
+    await writeFile(file, JSON.stringify(bytes));
+    expect((await reopened.scan()).records).toHaveLength(0);
+  });
+  it.each(["import", "guard", "checksum", "same-guard", "missing-genesis", "array-id", "extra"])("rejects ambiguous generation provenance: %s", async problem => {
+    const f = await fixture();
+    const w = { ...f.intent.worldActivation!, sourceImportTransactionId: null, sourceImportChecksum: null,
+      sourceGeneration: { transactionId: randomUUID(), guardBackupId: randomUUID(),
+        checksum: f.intent.worldActivation!.targetContentChecksum, genesisDigest: "6".repeat(64), genesisRevision: "7".repeat(64) } };
+    const value = w as unknown as Record<string, unknown>, source = value.sourceGeneration as Record<string, unknown>;
+    if (problem === "import") value.sourceImportTransactionId = randomUUID();
+    if (problem === "guard") value.sourceGuard = { transactionId: randomUUID(), guardBackupId: randomUUID(), checksum: w.targetContentChecksum };
+    if (problem === "checksum") source.checksum = "8".repeat(64);
+    if (problem === "same-guard") source.guardBackupId = w.guardBackupId;
+    if (problem === "missing-genesis") delete source.genesisDigest;
+    if (problem === "array-id") source.transactionId = [source.transactionId];
+    if (problem === "extra") source.authority = true;
+    await expect(f.journal.createIntent({ ...f.intent, worldActivation: w })).rejects.toThrow();
+    expect((await f.journal.scan()).records).toHaveLength(0);
+  });
   it("persists schema11 guard provenance without forging an import and remains recovery gated", async () => {
     const f = await fixture();
     const intent = { ...f.intent, worldActivation: { ...f.intent.worldActivation!, sequence: 2, predecessorTransactionId: randomUUID(),

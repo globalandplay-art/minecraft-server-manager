@@ -52,6 +52,7 @@ export class WorldReplacementService {
       }
       if (approval.confirmWorldName !== plan.currentWorldName) throw conflict();
     }
+    const generation = await this.library.generationHistoryForReplacement(checked.binding);
     const scan = await this.journal.scan();
     if (scan.issues.some(issue => !issue.serverId || issue.serverId === serverId) || scan.recoveryServerIds.has(serverId)) throw recovery();
     if (orderedWorldTransitionRecords(serverId, scan.records).length) {
@@ -61,7 +62,7 @@ export class WorldReplacementService {
     // catalog entry grant permission to replace a different logical world.
     await this.library.auditImportBindings(checked.binding, scan.records);
     await this.library.projectTransitionHistory(checked.binding, scan.records);
-    return { ...checked, originalRecords: scan.records.filter(item => item.intent.serverId === serverId) };
+    return { ...checked, generation, originalRecords: scan.records.filter(item => item.intent.serverId === serverId) };
   }
 
   async plan(serverId: string, request: { uploadId: string }) {
@@ -162,7 +163,7 @@ export class WorldReplacementService {
         await controls();
         if (await directoryObjectIdentity(target) !== currentObjectIdentity || await backupDirectoryIdentity(target) !== currentDirectoryIdentity) throw recovery();
         await verifyRestoreTree(target, checked.currentFiles);
-        await this.library.resolve(binding, current.worldId, headRevision ?? body.libraryRevision);
+        await this.library.resolve(binding, current.worldId, headRevision ?? body.libraryRevision, checked.generation !== undefined);
       };
       await mark("replacement-intent-persisted"); await oldWorld();
       await mkdir(workspace, { mode: 0o700 }); await syncRestoreDirectory(root);
@@ -174,7 +175,7 @@ export class WorldReplacementService {
         try { await mark(step!, copy.checksum, copy.identity); } finally { copy.bytes.fill(0); }
       }
       await oldWorld();
-      const admission = await verifyReplacementAdmissionFiles(record!, root, this.managerRoot, [], check);
+      const admission = await verifyReplacementAdmissionFiles(record!, root, this.managerRoot, [], check, checked.generation);
       headRevision = await this.library.reserveReplacement(binding, body.libraryRevision, record!, checked.originalRecords, admission);
       await mark("replacement-head-reserved"); await oldWorld();
       await this.uploads.claim(serverId, body.uploadId, body.uploadRevision, context.operationId);
@@ -216,7 +217,7 @@ export class WorldReplacementService {
         if (await directoryObjectIdentity(workspace) !== workspaceIdentity || await directoryObjectIdentity(stage) !== stagedIdentity) throw recovery();
         await verifyRestoreTree(stage, source.files); check();
       };
-      const snapshots = await verifyReplacementApprovalSnapshots(record!, root, [], check);
+      const snapshots = await verifyReplacementApprovalSnapshots(record!, root, [], check, checked.generation);
       await mark("replacement-displace-intent"); await oldWorld(); await stageOwned(); await verifyGuard(); await snapshots.recheck();
       const sourceOwned = async () => {
         const actual = await this.uploads.validatedSource(serverId, body.uploadId, body.uploadRevision, context.operationId);
@@ -245,10 +246,10 @@ export class WorldReplacementService {
       await controls(); await verifyGuard(); await snapshots.recheck();
       committed = await this.journal.setState(serverId, record!.transactionId, "committed", this.clock.now().toISOString()); record = committed;
       await this.inject?.("replacement-commit-persisted"); check();
-      const proof = await verifyReplacementJournalAndInstalledFiles(committed, [], adapter, this.managerRoot, this.backups, this.uploads, this.journal, check);
+      const proof = await verifyReplacementJournalAndInstalledFiles(committed, [], adapter, this.managerRoot, this.backups, this.uploads, this.journal, check, checked.generation);
       headRevision = await this.library.completeReplacement(binding, headRevision, [...checked.originalRecords, committed], proof);
       await this.inject?.("replacement-head-completed"); await proof.recheck();
-      await this.library.projectTransitionHistory(binding, [...checked.originalRecords, committed]);
+      await this.library.projectTransitionHistory(binding, [...checked.originalRecords, committed], checked.generation !== undefined);
       await context.onResult?.({ resourceId: worldId, rollbackAvailable: false });
       await this.inject?.("replacement-after-commit"); check();
     } catch (error) {

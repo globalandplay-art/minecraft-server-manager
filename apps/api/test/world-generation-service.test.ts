@@ -1,8 +1,11 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import * as maturityIo from "../src/services/world-generation-maturity-io.js";
 import * as completionWriter from "../src/services/world-generation-completion.js";
 import * as restoreFiles from "../src/services/restore-files.js";
@@ -11,18 +14,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdapterRegistry } from "../src/adapters/registry.js";
 import type { LocalMinecraftServerAdapter } from "../src/adapters/contract.js";
 import type { RuntimeOwnedLaunchObservation, RuntimeOperationContext } from "../src/infra/runtime-contract.js";
-import { ActiveWorldStateStore } from "../src/services/active-world-state-store.js";
+import { ActiveWorldStateStore, worldIdentity } from "../src/services/active-world-state-store.js";
+import { publishGenerationSettlementCatalog } from "../src/services/world-generation-settlement-publication.js";
+import { verifyGenerationActivationSource, verifyGenerationActivationHistoryProtection } from "../src/services/world-generation-activation-source.js";
 import { BackupService } from "../src/services/backup-service.js";
 import { OperationService } from "../src/services/operation-service.js";
 import { JsonOperationStore, type StoredOperation } from "../src/services/operation-store.js";
 import { worldLifecycleFingerprint, type WorldLifecycleReceipt } from "../src/services/world-lifecycle-receipt.js";
-import { requestOwnedWorldStop, type captureOwnedWorldLifecycle } from "../src/services/world-owned-lifecycle.js";
+import { observeStoppedWorld, requestOwnedWorldStop, type captureOwnedWorldLifecycle } from "../src/services/world-owned-lifecycle.js";
 import { TransactionJournalStore, type TransactionJournalRecord } from "../src/services/transaction-journal.js";
 import { WorldCreatePlanService } from "../src/services/world-create-plan-service.js";
 import { WorldCreateService } from "../src/services/world-create-service.js";
 import { WorldGenerationService } from "../src/services/world-generation-service.js";
-import { WorldLibraryStore, inspectGenerationGenesisSnapshot, projectGenerationWorldHistory, projectGenerationJournalHistory } from "../src/services/world-library-store.js";
-import { testWorldLevel } from "./fixtures/world-library-content.js";
+import { WorldLibraryStore, inspectGenerationGenesisSnapshot, projectGenerationWorldHistory, projectGenerationJournalHistory, verifyReplacementCatalogSnapshot } from "../src/services/world-library-store.js";
+import { testWorldLevel, testWorldZip } from "./fixtures/world-library-content.js";
 import { buildApp } from "../src/app.js";
 import { HttpAuthentication } from "../src/auth/http-auth.js";
 import Fastify from "fastify";
@@ -32,7 +37,7 @@ import { SessionCore } from "../src/auth/session-core.js";
 import { PasswordVerifier, SCRYPT_PROFILE } from "../src/auth/password.js";
 import { verifyGenerationCurrentState } from "../src/services/world-generation-current-state.js";
 import { commitGenerationSlot, generationSlotProofDigest } from "../src/services/world-generation-slot.js";
-import { backupDirectoryIdentity } from "../src/services/backup-identity.js";
+import { backupDirectoryIdentity, directoryObjectIdentity } from "../src/services/backup-identity.js";
 import { sealGenerationCompletion } from "../src/services/world-generation-completion.js";
 import * as privateFiles from "../src/services/properties-private-file.js";
 import { generationReferenceObjectWitness, inspectGenerationGenesisReference } from "../src/services/world-generation-genesis-reference.js";
@@ -40,6 +45,9 @@ import { generationExecutionFingerprint } from "../src/services/world-generation
 import { inspectIssuedGenerationReference } from "../src/services/world-generation-reference-issuer.js";
 import { verifyInitialMatureGenerationCurrentState, verifyPublishedInitialWorldBaseline } from "../src/services/world-generation-mature-current-state.js";
 import * as currentStateVerification from "../src/services/world-generation-current-state.js";
+import { GenerationReadSnapshot } from "../src/services/world-generation-read-snapshot.js";
+import { verifyReplacementCurrentState } from "../src/services/world-replacement-live.js";
+import { WorldImportUploadService } from "../src/services/world-import-upload-service.js";
 
 const roots: string[] = [], clock = { now: () => new Date("2026-10-28T12:00:00Z") };
 it("rejects extra and coerced finalization fields before calling its executor", async () => {
@@ -892,6 +900,1110 @@ async function maturePhysicalFixture(record?: (phase: string) => Promise<void>, 
     f.store, f.backups, f.serverId, () => undefined) };
 }
 
+// Reader protocol fixture, not a claim that the 6-to-7 publisher executed.
+// Its real writer has separate tests; every reader still verifies this full chain.
+async function manualPublishedMaturityFixture() {
+  const f = await maturePhysicalFixture(undefined, false);
+  const snapshot = JSON.parse(await readFile(f.snapshotFile, "utf8"));
+  const beforeObject = await generationReferenceObjectWitness(f.catalogFile);
+  const seven = { schemaVersion: 7, serverId: f.serverId, catalogId: snapshot.catalogId, rootIdentity: snapshot.rootIdentity,
+    entries: snapshot.entries, generationGenesis: { executionOperationId: f.operation.id, worldId: f.target.worldId, issuer: f.issued.issuer } };
+  const stage = path.join(f.manager, "active-worlds", f.serverId + ".reader-fixture.tmp");
+  await writeFile(stage, JSON.stringify(seven) + "\n", { flag: "wx" }); await rename(stage, f.catalogFile);
+  const after = { checksum: createHash("sha256").update(await readFile(f.catalogFile)).digest("hex"), objectIdentity: await generationReferenceObjectWitness(f.catalogFile) };
+  const intent = { schemaVersion: 1, phase: "generation-maturity-catalog-cas", serverId: f.serverId, executionOperationId: f.operation.id,
+    worldId: f.target.worldId, catalogId: seven.catalogId, rootIdentity: seven.rootIdentity, issuer: f.issued.issuer,
+    birthProofDigest: f.issued.reference.proofDigest, directories: { catalog: await backupDirectoryIdentity(path.dirname(f.catalogFile)),
+      staging: await backupDirectoryIdentity(path.join(f.manager, "active-worlds")), library: await backupDirectoryIdentity(path.join(f.manager, "world-library")),
+      root: await backupDirectoryIdentity(f.server) }, before: { checksum: f.reference.snapshot.checksum, objectIdentity: beforeObject }, after };
+  await writeFile(path.join(f.manager, "active-worlds", f.serverId + "." + f.operation.id + ".generation-maturity.json"), JSON.stringify(intent) + "\n", { flag: "wx" });
+  return f;
+}
+
+describe("settled schema8 catalog reader", () => {
+  let f: Awaited<ReturnType<typeof manualPublishedMaturityFixture>>;
+  beforeEach(async () => { f = await manualPublishedMaturityFixture(); }, 5000);
+  async function stoppedSettlementFixture() {
+    // Manual closed-lifecycle protocol fixture. Real managed dispatch remains
+    // covered by the preceding test; this unit isolates catalog publication.
+    const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+    const at = clock.now().toISOString(), startId = randomUUID(), stopId = randomUUID(), key = randomUUID(), launchId = randomUUID();
+    const sourceBytes = await readFile(f.catalogFile), source = JSON.parse(sourceBytes.toString("utf8"));
+    const entry = source.entries.find((item: { worldId: string }) => item.worldId === f.target.worldId);
+    const startReceipt: WorldLifecycleReceipt = { schemaVersion: 1, action: "start", serverId: f.serverId,
+      worldId: f.target.worldId, catalogRevision: createHash("sha256").update(sourceBytes).digest("hex"), worldRevision: "a".repeat(64),
+      rootIdentity: source.rootIdentity, worldDirectoryIdentity: entry.directoryIdentity, registeredExecutionDigest: f.binding.registeredExecutionDigest,
+      runNonce: randomUUID(), startOperationId: startId, launchId: null, requestDigest: "",
+      keyDigest: createHash("sha256").update(key).digest("hex") };
+    startReceipt.requestDigest = worldLifecycleFingerprint(startReceipt);
+    const record = (id: string, receipt: WorldLifecycleReceipt): StoredOperation => ({ operation: { id, serverId: f.serverId, kind: receipt.action,
+      state: "running", step: "running", progress: null, createdAt: at, updatedAt: at, result: null, error: null },
+      idempotencyKey: key, requestFingerprint: receipt.requestDigest, expiresAt: at, worldLifecycle: receipt });
+    const start = record(startId, startReceipt);
+    const stopReceipt: WorldLifecycleReceipt = { ...startReceipt, action: "stop", launchId, startReceiptDigest: hash(start) };
+    stopReceipt.requestDigest = worldLifecycleFingerprint(stopReceipt);
+    const stop = record(stopId, stopReceipt);
+    await f.store.create(start); await f.store.create(stop);
+    await f.store.createWorldLaunchSeal({ schemaVersion: 1, startOperationId: startId, launchId, intentDigest: hash(start) });
+    const properties = await privateFiles.readPrivatePropertiesFile(path.join(f.server, "server.properties")); properties.bytes.fill(0);
+    const level = await privateFiles.readPrivatePropertiesFile(path.join(f.server, "NewWorld", "level.dat")); level.bytes.fill(0);
+    await f.store.createWorldStopSeal({ schemaVersion: 1, stopOperationId: stopId, stopIntentDigest: hash(stop),
+      treeChecksum: restoreFiles.restoreFilesChecksum(await restoreFiles.inventoryRestoreTree(path.join(f.server, "NewWorld"))),
+      propertiesChecksum: properties.checksum, propertiesIdentity: properties.identity, levelIdentity: level.identity });
+    const recovered = new OperationService(f.store, clock, f.journal); await recovered.initialize();
+    const issuer = new WorldGenerationService(f.registry, recovered, f.journal, f.backups, f.manager, f.library, f.store);
+    const prior = cleanupOwners.get(f.root)!;
+    cleanupOwners.set(f.root, async () => { await issuer.close(); await prior(); });
+    await issuer.recordFirstManagedStopSettlement(f.serverId, stopId, () => undefined);
+    const saved = await f.store.readWorldGenerationSettlement(stopId);
+    const file = path.join(f.manager, "operations", `${stopId}.generation-settlement.json`), bytes = await readFile(file);
+    const candidate = { ...source, schemaVersion: 8 as const, generationSettlement: { stopOperationId: stopId,
+      checksum: createHash("sha256").update(bytes).digest("hex"), objectIdentity: await generationReferenceObjectWitness(file) } };
+    return { candidate, saved, recovered, issuer, file };
+  }
+  async function verifyFirstGenerationReplacement(switchToOriginal = false, switchBack = false) {
+    const fixture = await stoppedSettlementFixture();
+    await publishGenerationSettlementCatalog(f.manager, f.server, fixture.candidate, fixture.saved.catalog,
+      () => undefined, async () => {});
+    const catalog = () => new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store,
+      registeredExecutionDigest: () => f.binding.registeredExecutionDigest });
+    const admission = await catalog().inspectSettledGenerationTerminal(f.binding, fixture.saved.stopOperationId, () => undefined,
+      async (_evidence, levelName) => { expect(levelName).toBe("NewWorld"); });
+    await f.store.createWorldGenerationAdmission(admission.admission);
+    const original = path.join(f.server, "world", "level.dat"), oldBytes = await readFile(original);
+    const starts = f.start.mock.calls.length;
+    const makeApp = () => buildApp({ mode: "local", adapters: [f.adapter], clock, managerRoot: f.manager,
+      transactionJournal: f.journal, operationStore: f.store, activeWorldState: new ActiveWorldStateStore(f.manager, [f.adapter]),
+      backupSchedulerTimers: false, worldActivationExecution: true, worldGenerationSettlementRecovery: true, worldReplacementExecution: true });
+    const app = makeApp();
+    const headers = { host: "127.0.0.1:8080", origin: "http://127.0.0.1:3000", "x-manager-intent": "local-ui" };
+    const route = `/api/v1/servers/${f.serverId}/world-library`;
+    let id: string;
+    let timingFailure: unknown;
+    const marks: Record<string, number> = {};
+    const activationMarks = new Map<string, Record<string, number>>();
+    let publishingActivation: string | undefined;
+    const markActivation = (operationId: string, stage: string) => {
+      const stages = activationMarks.get(operationId) ?? {};
+      stages[stage] = performance.now();
+      activationMarks.set(operationId, stages);
+    };
+    const complete = WorldLibraryStore.prototype.completeReplacement;
+    vi.spyOn(WorldLibraryStore.prototype, "completeReplacement").mockImplementation(async function (this: WorldLibraryStore, ...args) {
+      marks.publicationBegin = performance.now();
+      const revision = await complete.apply(this, args);
+      marks.publicationEnd = performance.now();
+      return revision;
+    });
+    const completeActivation = WorldLibraryStore.prototype.completeActivation;
+    vi.spyOn(WorldLibraryStore.prototype, "completeActivation").mockImplementation(async function (this: WorldLibraryStore, ...args) {
+      const activation = args[2].find(record => record.intent.kind === "world-activate" &&
+        record.state === "committed" && !activationMarks.get(record.intent.operationId)?.publicationEnd);
+      if (activation) {
+        publishingActivation = activation.intent.operationId;
+        markActivation(publishingActivation, "publicationBegin");
+      }
+      const revision = await completeActivation.apply(this, args);
+      if (activation) markActivation(activation.intent.operationId, "publicationEnd");
+      return revision;
+    });
+    const verifyPublished = WorldLibraryStore.prototype.verifyPublishedGenerationActivation;
+    vi.spyOn(WorldLibraryStore.prototype, "verifyPublishedGenerationActivation").mockImplementation(async function (this: WorldLibraryStore, ...args) {
+      const operationId = publishingActivation;
+      if (operationId) markActivation(operationId, "catalogReadbackBegin");
+      await verifyPublished.apply(this, args);
+      if (operationId) markActivation(operationId, "catalogReadbackEnd");
+    });
+    const setState = f.journal.setState.bind(f.journal);
+    vi.spyOn(f.journal, "setState").mockImplementation(async (...args) => {
+      const record = await setState(...args);
+      if (record.intent.kind === "world-replace" && record.state === "committed") marks.journalCommitted = performance.now();
+      if (record.intent.kind === "world-activate" && record.state === "committed") markActivation(record.intent.operationId, "journalCommitted");
+      return record;
+    });
+    const createIntent = f.journal.createIntent.bind(f.journal);
+    vi.spyOn(f.journal, "createIntent").mockImplementation(async (...args) => {
+      const record = await createIntent(...args);
+      if (record.intent.kind === "world-activate") markActivation(record.intent.operationId, "intentSaved");
+      return record;
+    });
+    const appendCheckpoint = f.journal.appendCheckpoint.bind(f.journal);
+    vi.spyOn(f.journal, "appendCheckpoint").mockImplementation(async (...args) => {
+      const record = await appendCheckpoint(...args);
+      if (record.intent.kind === "world-activate") markActivation(record.intent.operationId, args[2].name);
+      return record;
+    });
+    const save = f.store.save.bind(f.store);
+    vi.spyOn(f.store, "save").mockImplementation(async record => {
+      const { kind, state, id, result } = record.operation;
+      if (kind === "world-activate" && state === "running" && !result) markActivation(id, "runningSaveBegin");
+      if (kind === "world-activate" && state === "running" && result) markActivation(id, "resultSaveBegin");
+      if (kind === "world-activate" && state === "succeeded") markActivation(id, "terminalSaveBegin");
+      await save(record);
+      if (kind === "world-activate" && state === "running" && !result) markActivation(id, "runningSaved");
+      if (kind === "world-activate" && state === "running" && result) markActivation(id, "resultSaved");
+      if (record.operation.kind === "world-replace" && record.operation.state === "succeeded") marks.terminalSaved = performance.now();
+      if (record.operation.kind === "world-activate" && record.operation.state === "succeeded") markActivation(record.operation.id, "terminalSaved");
+    });
+    try {
+      await app.ready(); await app.managerRecovery.wait();
+      const uploaded = await app.inject({ method: "POST", url: `/api/v1/servers/${f.serverId}/worlds/import-uploads`,
+        headers: { ...headers, "content-type": "application/zip", "x-upload-filename": "replacement.zip" },
+        payload: testWorldZip(testWorldLevel("replacement", true, 5023)) });
+      expect(uploaded.statusCode, JSON.stringify(uploaded.json().error)).toBe(201);
+      const preview = await app.inject({ method: "POST", url: `${route}/replacement-plan`, headers,
+        payload: { uploadId: uploaded.json().data.id } });
+      expect(preview.statusCode, JSON.stringify(preview.json().error)).toBe(200);
+      const { uploadId, uploadRevision, libraryRevision, currentWorldId, currentWorldRevision, currentContentRevision, propertiesRevision,
+        currentWorldName } = preview.json().data;
+      expect(currentWorldId).toBe(f.target.worldId);
+      const action = await app.inject({ method: "POST", url: `${route}/replace`, headers: { ...headers, "idempotency-key": randomUUID() },
+        payload: { uploadId, uploadRevision, libraryRevision, currentWorldId, currentWorldRevision, currentContentRevision, propertiesRevision,
+          confirmWorldName: currentWorldName } });
+      expect(action.statusCode, JSON.stringify(action.json().error)).toBe(202);
+      id = action.json().data.operation.id;
+      marks.accepted = performance.now();
+      const waitForTerminal = (timeout: number) => vi.waitFor(async () => {
+        const value = (await app.inject({ url: `/api/v1/operations/${id}`, headers })).json().data;
+        expect(value.state).toMatch(/^(succeeded|failed|interrupted)$/u);
+        return value;
+      }, { timeout, interval: 50 });
+      const result = await waitForTerminal(10_000).catch(async error => {
+        marks.deadline = performance.now();
+        const saved = (await f.journal.scanExisting()).records.find(record => record.intent.operationId === id);
+        timingFailure = new Error(`replacement journal ${saved?.state}, checkpoint ${saved?.checkpoints.at(-1)?.name}`, { cause: error });
+        // Continue observing this same owner to diagnose the terminal proof.
+        // The original acceptance deadline still fails at the end of this test.
+        return waitForTerminal(15_000);
+      });
+      const saved = (await f.journal.scanExisting()).records.find(record => record.intent.operationId === id);
+      expect(result, `replacement journal ${saved?.state}, checkpoint ${saved?.checkpoints.at(-1)?.name}`).toMatchObject({ state: "succeeded" });
+    } finally { await app.close(); }
+    const timing = () => JSON.stringify(Object.fromEntries(Object.entries(marks).map(([name, time]) => [name, Math.round(time - marks.accepted!)])));
+    console.info(`replacement verification timing ms ${timing()}`);
+    const records = await f.store.list(), uploads = new WorldImportUploadService(f.registry, fixture.recovered, f.manager, undefined, f.journal, clock);
+    const verify = () => uploads.withLease(() => verifyReplacementCurrentState(f.adapter, f.manager, f.journal, catalog(), f.backups, uploads));
+    const proof = await verify();
+    expect(proof).toMatchObject({ operationId: id!, phase: "current-state", verifiedImports: [] });
+    expect(proof.worldId).not.toBe(f.target.worldId);
+    expect(await readFile(original)).toEqual(oldBytes);
+    expect(await f.store.list()).toEqual(records);
+    const slot = path.join(f.manager, "active-worlds", f.serverId + ".json"), slotBefore = await readFile(slot);
+    const activate = async (owner: ReturnType<typeof makeApp>, worldId: string, expectedChecksum?: string) => {
+      const preview = await owner.inject({ method: "POST", url: `${route}/activation-plan`, headers, payload: { worldId } });
+      expect(preview.statusCode, JSON.stringify(preview.json().error)).toBe(200);
+      const plan = preview.json().data;
+      expect(plan.executionAvailable).toBe(true);
+      if (expectedChecksum) expect(plan.targetContentRevision).toBe(expectedChecksum);
+      const approval = Object.fromEntries(["worldId", "libraryRevision", "currentWorldId", "currentWorldRevision", "targetWorldRevision",
+        "currentContentRevision", "targetContentRevision", "propertiesRevision"].map(key => [key, plan[key]]));
+      const accepted = await owner.inject({ method: "POST", url: `${route}/activate`, headers: { ...headers, "idempotency-key": randomUUID() },
+        payload: { ...approval, confirmWorldName: plan.levelName } });
+      expect(accepted.statusCode, JSON.stringify(accepted.json().error)).toBe(202);
+      const switchId: string = accepted.json().data.operation.id;
+      markActivation(switchId, "accepted");
+      const waitForSwitch = (timeout: number) => vi.waitFor(async () => {
+        const outcome = (await owner.inject({ url: `/api/v1/operations/${switchId}`, headers })).json().data;
+        expect(outcome.state).toMatch(/^(succeeded|interrupted|failed)$/u);
+        return outcome;
+      }, { timeout, interval: 50 });
+      const outcome = await waitForSwitch(10_000).catch(async error => {
+        markActivation(switchId, "deadline");
+        const saved = (await f.journal.scanExisting()).records.find(record => record.intent.operationId === switchId);
+        const late = new Error(`mixed activation journal ${saved?.state}, checkpoint ${saved?.checkpoints.at(-1)?.name}`, { cause: error });
+        timingFailure = timingFailure ? new AggregateError([timingFailure, late], "Multiple operation deadlines missed") : late;
+        return waitForSwitch(15_000);
+      });
+      markActivation(switchId, "terminalObserved");
+      const stages = activationMarks.get(switchId)!;
+      console.info(`activation verification timing ms ${JSON.stringify(Object.fromEntries(
+        Object.entries(stages).map(([stage, time]) => [stage, Math.round(time - stages.accepted!)])))}`);
+      expect(outcome).toMatchObject({ state: "succeeded", result: { resourceId: worldId } });
+      return { id: switchId, worldId };
+    };
+    const reopened = makeApp();
+    let switched: { id: string; worldId: string } | undefined;
+    try {
+      await reopened.ready(); await reopened.managerRecovery.wait();
+      expect((await reopened.inject({ url: route, headers })).json().data)
+        .toMatchObject({ activeWorldId: proof.worldId, state: "ready", mutationsAvailable: true });
+      expect((await reopened.inject({ url: `/api/v1/operations/${id!}`, headers })).json().data)
+        .toMatchObject({ state: "succeeded", result: { resourceId: proof.worldId } });
+      expect(await f.store.list()).toEqual(records);
+      expect(await readFile(slot)).toEqual(slotBefore);
+      if (switchToOriginal) {
+        const listed = (await reopened.inject({ url: route, headers })).json().data;
+        const target = listed.items.find((item: { levelName: string; state: string }) => item.levelName === "world" && item.state === "present");
+        expect(target).toBeDefined();
+        switched = await activate(reopened, target.worldId);
+      }
+    } finally { await reopened.close(); }
+    if (switched) {
+      const scan = await f.journal.scanExisting();
+      const departure = scan.records.find(record => record.intent.operationId === switched!.id)!;
+      expect(departure).toMatchObject({ schemaVersion: 15, state: "committed",
+        intent: { worldActivation: { worldId: switched.worldId, previousWorldId: proof.worldId, sequence: 2, predecessorTransactionId: proof.transactionId } } });
+      const before = await f.store.list(), next = makeApp();
+      let returned: Awaited<ReturnType<typeof activate>> | undefined;
+      try {
+        await next.ready(); await next.managerRecovery.wait();
+        expect((await next.inject({ url: route, headers })).json().data)
+          .toMatchObject({ activeWorldId: switched.worldId, mutationsAvailable: true, activationAvailable: true });
+        for (const [operationId, worldId] of [[id!, proof.worldId], [switched.id, switched.worldId]]) {
+          expect((await next.inject({ url: `/api/v1/operations/${operationId}`, headers })).json().data)
+            .toMatchObject({ state: "succeeded", result: { resourceId: worldId } });
+        }
+        expect(await f.store.list()).toEqual(before);
+        expect(await readFile(original)).toEqual(oldBytes);
+        expect(f.start).toHaveBeenCalledTimes(starts);
+        if (switchBack) {
+          const retired = await next.inject({ method: "POST", url: `${route}/activation-plan`, headers,
+            payload: { worldId: f.target.worldId } });
+          expect(retired.statusCode).toBe(409);
+          returned = await activate(next, proof.worldId, departure.intent.worldActivation!.currentContentChecksum);
+        }
+      } finally { await next.close(); }
+      if (returned) {
+        const receipt = (await f.journal.scanExisting()).records.find(record => record.intent.operationId === returned!.id);
+        expect(receipt).toMatchObject({ schemaVersion: 11, state: "committed", intent: { worldActivation: {
+          sequence: 3, predecessorTransactionId: departure.transactionId, worldId: proof.worldId,
+          sourceGuard: { transactionId: departure.transactionId, guardBackupId: departure.intent.worldActivation!.guardBackupId } } } });
+        const raw = await f.store.list(), restored = makeApp();
+        try {
+          await restored.ready(); await restored.managerRecovery.wait();
+          expect((await restored.inject({ url: route, headers })).json().data).toMatchObject({ activeWorldId: proof.worldId, mutationsAvailable: true });
+          expect((await restored.inject({ url: `/api/v1/operations/${returned.id}`, headers })).json().data)
+            .toMatchObject({ state: "succeeded", result: { resourceId: proof.worldId } });
+          expect(await f.store.list()).toEqual(raw);
+          expect(await readFile(original)).toEqual(oldBytes);
+          expect(f.start).toHaveBeenCalledTimes(starts);
+        } finally { await restored.close(); }
+        const worker = fileURLToPath(new URL("./fixtures/world-generation-mixed-reopen.ts", import.meta.url));
+        const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", worker, f.root, proof.worldId, returned.id],
+          { timeout: 18_000, windowsHide: true, maxBuffer: 64 * 1024 });
+        const reopenedResult = JSON.parse(stdout);
+        expect(reopenedResult).toMatchObject({ worldId: proof.worldId, operationId: returned.id, runtimeAttempts: 0 });
+        expect(reopenedResult.pid).toBeGreaterThan(0);
+        expect(reopenedResult.pid).not.toBe(process.pid);
+        expect(await f.store.list()).toEqual(raw);
+      }
+      if (timingFailure) throw new Error(`Verified mixed recovery after an operation acceptance deadline; replacement timing ms ${timing()}`, { cause: timingFailure });
+      return;
+    }
+    const assertBlocked = async () => {
+      const damaged = makeApp();
+      try {
+        await damaged.ready(); await damaged.managerRecovery.wait();
+        expect((await damaged.inject({ url: route, headers })).json().data)
+          .toMatchObject({ mutationsAvailable: false, activationAvailable: false });
+        expect((await damaged.inject({ url: `/api/v1/operations/${id!}`, headers })).json().data.state).toBe("interrupted");
+        expect(await readFile(slot)).toEqual(slotBefore);
+        expect(await f.store.list()).toEqual(records);
+      } finally { await damaged.close(); }
+    };
+    const keptSlot = path.join(f.root, "initial-replacement-active-slot.json");
+    await rename(slot, keptSlot);
+    await writeFile(slot, slotBefore);
+    try { await assertBlocked(); }
+    finally {
+      await rename(slot, path.join(f.root, "rebound-replacement-active-slot.json"));
+      await rename(keptSlot, slot);
+    }
+    await writeFile(original, testWorldLevel("changed-original", true, 5023));
+    await expect(uploads.withLease(() => proof.recheck())).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
+    await expect(verify()).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
+    await assertBlocked();
+    expect(await f.store.list()).toEqual(records);
+    expect(f.start).toHaveBeenCalledTimes(starts);
+    if (timingFailure) throw new Error(`Verified preservation and rejected tampering after the replacement acceptance deadline; timing ms ${timing()}`, { cause: timingFailure });
+  }
+  it("verifies the preserved original world after replacing a generated world", () => verifyFirstGenerationReplacement(), 60_000);
+  it("switches from a replacement to the original world and recovers the mixed journal", () => verifyFirstGenerationReplacement(true), 90_000);
+  it("returns to the replacement using the latest departure and rejects the retired UUID", () => verifyFirstGenerationReplacement(true, true), 120_000);
+
+  it.each(["activation pair", "audited binding pair", "published activation"])("invalidates generation admission if %s metadata is rebound at the final fence", async scope => {
+    const fixture = await stoppedSettlementFixture();
+    await publishGenerationSettlementCatalog(f.manager, f.server, fixture.candidate, fixture.saved.catalog,
+      () => undefined, async () => {});
+    const onInvalid = vi.fn();
+    const library = new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store, onInvalid,
+      registeredExecutionDigest: () => f.binding.registeredExecutionDigest });
+    const proof = await library.inspectSettledGenerationTerminal(f.binding, fixture.saved.stopOperationId, () => undefined, async () => {});
+    await f.store.createWorldGenerationAdmission(proof.admission);
+    const binding = { serverId: f.serverId, rootPath: f.server };
+    const states = new ActiveWorldStateStore(f.manager, [f.adapter]);
+    await states.initialize();
+    const listed = await library.list(binding, states.snapshot(f.serverId));
+    expect(listed.state).toBe("ready");
+    const original = listed.items.find(item => item.levelName === "world")!;
+    const records = scope === "audited binding pair" ? (await f.journal.scan()).records : undefined;
+    const file = path.join(f.manager, "world-library", f.serverId, "state.json");
+    const close = GenerationReadSnapshot.prototype.close;
+    const fence = vi.spyOn(GenerationReadSnapshot.prototype, "close").mockImplementationOnce(function (this: GenerationReadSnapshot) {
+      const bytes = readFileSync(file);
+      renameSync(file, path.join(f.root, "retained-activation-catalog.json"));
+      writeFileSync(file, bytes);
+      close.call(this);
+    });
+    const reading = records ? library.activationBindingPair(binding, f.target.worldId, original.worldId, listed.revision!, records)
+      : scope === "activation pair" ? library.resolveActivationPair(binding, f.target.worldId, original.worldId, listed.revision!)
+      : library.verifyPublishedGenerationActivation(binding, original.worldId, f.target.worldId, listed.revision!, states.snapshot(f.serverId));
+    await expect(reading).rejects.toThrow();
+    expect(fence).toHaveBeenCalledOnce();
+    expect(onInvalid).toHaveBeenCalledExactlyOnceWith(f.serverId);
+  });
+
+  it.each(["round-trip", "with-independent-import", "with-damaged-import", "import-before-first-switch", "import-with-rebound-slot", "import-first-then-original"])
+  ("checks the opted-in activation history on restart (%s)", async scenario => {
+    const fixture = await stoppedSettlementFixture();
+    await publishGenerationSettlementCatalog(f.manager, f.server, fixture.candidate, fixture.saved.catalog,
+      () => undefined, async () => {});
+    const library = new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store,
+      registeredExecutionDigest: () => f.binding.registeredExecutionDigest });
+    const admission = await library.inspectSettledGenerationTerminal(f.binding, fixture.saved.stopOperationId, () => undefined,
+      async (_evidence, levelName) => { expect(levelName).toBe("NewWorld"); });
+    await f.store.createWorldGenerationAdmission(admission.admission);
+
+    const makeApp = () => buildApp({ mode: "local", adapters: [f.adapter], clock, managerRoot: f.manager,
+      transactionJournal: f.journal, operationStore: f.store, activeWorldState: new ActiveWorldStateStore(f.manager, [f.adapter]),
+      backupSchedulerTimers: false, worldActivationExecution: true, worldGenerationSettlementRecovery: true });
+    const headers = { host: "127.0.0.1:8080", origin: "http://127.0.0.1:3000", "x-manager-intent": "local-ui" };
+    const route = `/api/v1/servers/${f.serverId}/world-library`;
+    const starts = f.start.mock.calls.length;
+    const app = makeApp();
+    const operationIds: string[] = [];
+    const beforeFirstSwitch = ["import-before-first-switch", "import-with-rebound-slot", "import-first-then-original"].includes(scenario);
+    let expectedActiveWorldId = f.target.worldId;
+    let imported: { worldId: string; id: string; uploadId: string } | undefined;
+    const phases: Record<string, number> = {};
+    const setState = f.journal.setState.bind(f.journal);
+    vi.spyOn(f.journal, "setState").mockImplementation(async (...args) => {
+      phases[`journal-${args[2]}-begin`] = performance.now();
+      const record = await setState(...args);
+      phases[`journal-${args[2]}-end`] = performance.now();
+      return record;
+    });
+    const completeActivation = WorldLibraryStore.prototype.completeActivation;
+    vi.spyOn(WorldLibraryStore.prototype, "completeActivation").mockImplementation(async function (this: WorldLibraryStore, ...args) {
+      phases["head-begin"] = performance.now();
+      const revision = await completeActivation.apply(this, args);
+      phases["head-end"] = performance.now();
+      return revision;
+    });
+    const save = f.store.save.bind(f.store);
+    vi.spyOn(f.store, "save").mockImplementation(async record => {
+      const phase = record.operation.result ? "result" : "no-result";
+      const label = `receipt-${record.operation.state}-${phase}`;
+      phases[`${label}-begin`] = performance.now();
+      await save(record);
+      phases[`${label}-end`] = performance.now();
+    });
+    try {
+      await app.ready(); await app.managerRecovery.wait();
+      const listed = await app.inject({ url: route, headers });
+      expect(listed.json().data).toMatchObject({ activeWorldId: f.target.worldId, activationAvailable: true });
+      const original = listed.json().data.items.find((item: { levelName: string }) => item.levelName === "world");
+      expect(original).toBeDefined();
+      for (const worldId of beforeFirstSwitch ? [] : scenario === "round-trip" ? [original.worldId, f.target.worldId] : [original.worldId]) {
+        const response = await app.inject({ method: "POST", url: `${route}/activation-plan`, headers, payload: { worldId } });
+        expect(response.statusCode, JSON.stringify(response.json().error)).toBe(200);
+        const { executionAvailable, unavailableReason, levelName, ...plan } = response.json().data;
+        expect(executionAvailable).toBe(true); expect(unavailableReason).toBeNull();
+        const approval = Object.fromEntries(["worldId", "libraryRevision", "currentWorldId", "currentWorldRevision", "targetWorldRevision",
+          "currentContentRevision", "targetContentRevision", "propertiesRevision"].map(key => [key, plan[key]]));
+        for (const phase of Object.keys(phases)) delete phases[phase];
+        const dispatch = performance.now();
+        const action = await app.inject({ method: "POST", url: `${route}/activate`, headers: { ...headers, "idempotency-key": randomUUID() },
+          payload: { ...approval, confirmWorldName: levelName } });
+        expect(action.statusCode, JSON.stringify(action.json().error)).toBe(202);
+        const id = action.json().data.operation.id;
+        operationIds.push(id);
+        phases.accepted = performance.now();
+        try {
+          await vi.waitFor(async () => {
+            const operation = await app.inject({ url: `/api/v1/operations/${id}`, headers });
+            expect(operation.json().data).toMatchObject({ state: "succeeded", result: { resourceId: worldId } });
+          }, { timeout: 10_000, interval: 50 });
+        } catch (error) {
+          phases.observationDeadline = performance.now();
+          const elapsed = Object.fromEntries(Object.entries(phases).map(([phase, time]) => [phase, Math.round(time - dispatch)]));
+          const scan = await f.journal.scanExisting();
+          const record = scan.records.find(item => item.intent.operationId === id);
+          throw new Error(`activation ${levelName}: journal ${record?.state}, checkpoint ${record?.checkpoints.at(-1)?.name}; elapsed ms ${JSON.stringify(elapsed)}`, { cause: error });
+        }
+        expect((await app.inject({ url: route, headers })).json().data.activeWorldId).toBe(worldId);
+        expectedActiveWorldId = worldId;
+      }
+      if (scenario !== "round-trip") {
+        const uploaded = await app.inject({ method: "POST", url: `/api/v1/servers/${f.serverId}/worlds/import-uploads`,
+          headers: { ...headers, "content-type": "application/zip", "x-upload-filename": "independent.zip" },
+          payload: testWorldZip(testWorldLevel("independent", true, 5023)) });
+        expect(uploaded.statusCode, JSON.stringify(uploaded.json().error)).toBe(201);
+        const preview = await app.inject({ method: "POST", url: `${route}/import-plan`, headers,
+          payload: { name: "Independent", uploadId: uploaded.json().data.id } });
+        expect(preview.statusCode, JSON.stringify(preview.json().error)).toBe(200);
+        const { name, uploadId, mode, uploadRevision, libraryRevision, currentWorldId, currentWorldRevision } = preview.json().data;
+        const action = await app.inject({ method: "POST", url: `${route}/import`, headers: { ...headers, "idempotency-key": randomUUID() },
+          payload: { name, uploadId, mode, uploadRevision, libraryRevision, currentWorldId, currentWorldRevision } });
+        expect(action.statusCode, JSON.stringify(action.json().error)).toBe(202);
+        const id = action.json().data.operation.id;
+        const operation = await vi.waitFor(async () => {
+          const value = (await app.inject({ url: `/api/v1/operations/${id}`, headers })).json().data;
+          expect(value.state).toMatch(/^(succeeded|interrupted|failed)$/u);
+          return value;
+        }, { timeout: 10_000, interval: 50 });
+        const record = (await f.journal.scanExisting()).records.find(item => item.intent.operationId === id);
+        expect(operation, `import journal ${record?.state}, checkpoint ${record?.checkpoints.at(-1)?.name}`)
+          .toMatchObject({ state: "succeeded", result: { resourceId: expect.any(String) } });
+        imported = { worldId: operation.result.resourceId, id, uploadId };
+        if (scenario === "import-first-then-original") {
+          for (const worldId of [imported.worldId, original.worldId]) {
+            const planned = await app.inject({ method: "POST", url: `${route}/activation-plan`, headers, payload: { worldId } });
+            expect(planned.statusCode, JSON.stringify(planned.json().error)).toBe(200);
+            const plan = planned.json().data;
+            expect(plan.executionAvailable).toBe(true);
+            const approval = Object.fromEntries(["worldId", "libraryRevision", "currentWorldId", "currentWorldRevision", "targetWorldRevision",
+              "currentContentRevision", "targetContentRevision", "propertiesRevision"].map(key => [key, plan[key]]));
+            for (const phase of Object.keys(phases)) delete phases[phase];
+            const dispatch = performance.now();
+            const accepted = await app.inject({ method: "POST", url: `${route}/activate`, headers: { ...headers, "idempotency-key": randomUUID() },
+              payload: { ...approval, confirmWorldName: plan.levelName } });
+            expect(accepted.statusCode, JSON.stringify(accepted.json().error)).toBe(202);
+            const switchId = accepted.json().data.operation.id;
+            phases.accepted = performance.now();
+            try {
+              await vi.waitFor(async () => {
+                expect((await app.inject({ url: `/api/v1/operations/${switchId}`, headers })).json().data)
+                  .toMatchObject({ state: "succeeded", result: { resourceId: worldId } });
+              }, { timeout: 10_000, interval: 50 });
+            } catch (error) {
+              const elapsed = Object.fromEntries(Object.entries(phases).map(([phase, time]) => [phase, Math.round(time - dispatch)]));
+              const record = (await f.journal.scanExisting()).records.find(item => item.intent.operationId === switchId);
+              throw new Error(`activation ${plan.levelName}: journal ${record?.state}, checkpoint ${record?.checkpoints.at(-1)?.name}; elapsed ms ${JSON.stringify(elapsed)}`, { cause: error });
+            }
+            operationIds.push(switchId);
+            expectedActiveWorldId = worldId;
+          }
+        }
+      }
+    } finally { await app.close(); }
+
+    const scan = await f.journal.scanExisting();
+    expect(scan.records.filter(record => record.intent.worldActivation).sort((a, b) =>
+      a.intent.worldActivation!.sequence - b.intent.worldActivation!.sequence).map(record => record.schemaVersion))
+      .toEqual(scenario === "import-first-then-original" ? [10, 15] : beforeFirstSwitch ? [] : imported ? [15] : [15, 11]);
+    if (scenario === "with-damaged-import") {
+      await writeFile(path.join(f.manager, "world-imports", imported!.uploadId, "world", "level.dat"), testWorldLevel("tampered", true, 5023));
+    }
+    if (scenario === "import-with-rebound-slot") {
+      const slot = path.join(f.manager, "active-worlds", f.serverId + ".json");
+      const bytes = await readFile(slot);
+      await rename(slot, path.join(f.root, "retained-before-import-recovery-slot.json"));
+      await writeFile(slot, bytes);
+    }
+    const raw = await f.store.list(), reboot = makeApp();
+    let firstImportSwitchId: string | undefined;
+    try {
+      await reboot.ready(); await reboot.managerRecovery.wait();
+      const listed = (await reboot.inject({ url: route, headers })).json().data;
+      if (scenario === "with-damaged-import" || scenario === "import-with-rebound-slot") {
+        expect(listed.activationAvailable).toBe(false);
+        for (const id of [...operationIds, imported!.id]) {
+          expect((await reboot.inject({ url: `/api/v1/operations/${id}`, headers })).json().data.state).toBe("interrupted");
+        }
+        expect(await f.store.list()).toEqual(raw);
+        expect(f.start).toHaveBeenCalledTimes(starts);
+        return;
+      }
+      expect(listed).toMatchObject({ activeWorldId: expectedActiveWorldId, activationAvailable: true });
+      for (const id of operationIds) {
+        expect((await reboot.inject({ url: `/api/v1/operations/${id}`, headers })).json().data.state).toBe("succeeded");
+      }
+      if (imported) {
+        expect(listed.items).toContainEqual(expect.objectContaining({ worldId: imported.worldId, origin: "import", state: "present" }));
+        expect((await reboot.inject({ url: `/api/v1/operations/${imported.id}`, headers })).json().data)
+          .toMatchObject({ state: "succeeded", result: { resourceId: imported.worldId } });
+        const planned = await reboot.inject({ method: "POST", url: `${route}/activation-plan`, headers, payload: { worldId: imported.worldId } });
+        expect(planned.statusCode, JSON.stringify(planned.json().error)).toBe(200);
+        expect(planned.json().data).toMatchObject({ executionAvailable: true, worldId: imported.worldId });
+        if (scenario === "import-before-first-switch") {
+          const plan = planned.json().data;
+          const approval = Object.fromEntries(["worldId", "libraryRevision", "currentWorldId", "currentWorldRevision", "targetWorldRevision",
+            "currentContentRevision", "targetContentRevision", "propertiesRevision"].map(key => [key, plan[key]]));
+          const action = await reboot.inject({ method: "POST", url: `${route}/activate`, headers: { ...headers, "idempotency-key": randomUUID() },
+            payload: { ...approval, confirmWorldName: plan.levelName } });
+          expect(action.statusCode, JSON.stringify(action.json().error)).toBe(202);
+          firstImportSwitchId = action.json().data.operation.id;
+          const id = firstImportSwitchId, worldId = imported.worldId;
+          await vi.waitFor(async () => {
+            const outcome = await reboot.inject({ url: `/api/v1/operations/${id}`, headers });
+            expect(outcome.json().data).toMatchObject({ state: "succeeded", result: { resourceId: worldId } });
+          }, { timeout: 10_000, interval: 50 });
+        }
+      }
+      expect((await f.store.list()).filter(record => record.operation.id !== firstImportSwitchId)).toEqual(raw);
+      expect(f.start).toHaveBeenCalledTimes(starts);
+    } finally { await reboot.close(); }
+    if (firstImportSwitchId) {
+      const finished = (await f.journal.scanExisting()).records.find(record => record.intent.operationId === firstImportSwitchId);
+      expect(finished).toMatchObject({ schemaVersion: 10, state: "committed", intent: { worldActivation: {
+        sequence: 1, predecessorTransactionId: null, previousWorldId: f.target.worldId, worldId: imported!.worldId,
+        sourceImportTransactionId: scan.records.find(record => record.intent.operationId === imported!.id)!.transactionId } } });
+      const after = await f.store.list(), reopened = makeApp();
+      try {
+        await reopened.ready(); await reopened.managerRecovery.wait();
+        expect((await reopened.inject({ url: route, headers })).json().data)
+          .toMatchObject({ activeWorldId: imported!.worldId, activationAvailable: true });
+        for (const id of [imported!.id, firstImportSwitchId]) {
+          expect((await reopened.inject({ url: `/api/v1/operations/${id}`, headers })).json().data)
+            .toMatchObject({ state: "succeeded", result: { resourceId: imported!.worldId } });
+        }
+        expect(await f.store.list()).toEqual(after);
+        expect(f.start).toHaveBeenCalledTimes(starts);
+      } finally { await reopened.close(); }
+    }
+  }, 60_000);
+  describe("owned settlement publication", () => {
+    let fixture: Awaited<ReturnType<typeof stoppedSettlementFixture>>;
+    beforeEach(async () => { fixture = await stoppedSettlementFixture(); });
+    it.each(["off", "exact", "admitted-save", "admitted-version", "admitted-layout", "admitted-running", "admitted-unknown",
+      "admitted-during-proof", "no-anchor", "published-proof-drift", "published-physical-drift", "world-drift", "foreign-cause"])("shows the settled catalog through buildApp with initial recovery consumer (%s)", async scenario => {
+      const recover = scenario !== "off";
+      await publishGenerationSettlementCatalog(f.manager, f.server, fixture.candidate, fixture.saved.catalog,
+        () => undefined, async () => {});
+      if (!["no-anchor", "world-drift"].includes(scenario)) {
+        // Coherent admission fixture for the startup decoder, not execution of
+        // the production issuer. The issuer has its own fault/business tests.
+        const library = new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store,
+          registeredExecutionDigest: binding => binding.serverId === f.serverId && binding.rootPath === f.server
+            ? createHash("sha256").update(JSON.stringify(f.adapter.getRegisteredExecutionIdentity!())).digest("hex") : undefined });
+        const proof = await library.inspectSettledGenerationTerminal(f.binding, fixture.saved.stopOperationId, () => undefined, async (evidence, name) => {
+          const stop = evidence.stop.worldLifecycle;
+          if (stop?.action !== "stop") throw new Error("Expected stop");
+          expect(await observeStoppedWorld(f.adapter, f.server, name, stop, () => undefined)).toEqual({
+            treeChecksum: evidence.revision.treeChecksum, propertiesChecksum: evidence.revision.propertiesChecksum,
+            propertiesIdentity: evidence.revision.propertiesIdentity, levelIdentity: evidence.revision.levelIdentity });
+        });
+        expect(proof.validateAdmission(proof.admission)).toBe(true); proof.close();
+        await f.store.createWorldGenerationAdmission(proof.admission);
+      }
+      if (scenario === "world-drift") await writeFile(path.join(f.server, "NewWorld", "level.dat"), testWorldLevel("changed", true, 5023));
+      if (["admitted-save", "admitted-version"].includes(scenario)) {
+        const file = path.join(f.server, "NewWorld", "level.dat"); await rename(file, path.join(f.root, "retained-pre-save-level.dat"));
+        await writeFile(file, testWorldLevel("saved", true, scenario === "admitted-save" ? 5023 : 999999));
+      }
+      if (scenario === "admitted-layout") {
+        const directory = path.join(f.server, "NewWorld", "dimensions", "custom", "realm"); await mkdir(directory, { recursive: true });
+        await writeFile(path.join(directory, "region.bin"), "unverified");
+      }
+      if (["admitted-running", "admitted-unknown"].includes(scenario)) {
+        const status = f.adapter.getStatus.bind(f.adapter);
+        vi.spyOn(f.adapter, "getStatus").mockImplementation(async () => ({ ...await status(),
+          state: scenario === "admitted-running" ? "running" : "unknown", ownership: scenario === "admitted-running" ? "managed" : "unknown" }));
+      }
+      let currentDrift = false;
+      if (scenario === "admitted-during-proof") {
+        const pin = GenerationReadSnapshot.prototype.pinCurrentFile;
+        vi.spyOn(GenerationReadSnapshot.prototype, "pinCurrentFile").mockImplementation(async function (this: GenerationReadSnapshot, ...args) {
+          await pin.apply(this, args);
+          if (!currentDrift && args[0] === path.join(f.server, "NewWorld", "level.dat")) {
+            currentDrift = true; await writeFile(args[0], testWorldLevel("changed-during-proof", true, 5023));
+          }
+        });
+      }
+      if (scenario === "foreign-cause") {
+        const initialize = OperationService.prototype.initialize;
+        vi.spyOn(OperationService.prototype, "initialize").mockImplementation(async function (this: OperationService, ...args) {
+          await initialize.apply(this, args); this.requireRecovery([f.serverId]);
+        });
+      }
+      const raw = await f.store.list(), starts = f.start.mock.calls.length;
+      const app = buildApp({ mode: "local", adapters: [f.adapter], clock, managerRoot: f.manager,
+        transactionJournal: f.journal, operationStore: f.store, activeWorldState: new ActiveWorldStateStore(f.manager, [f.adapter]),
+        backupSchedulerTimers: false, worldActivationExecution: true, worldGenerationSettlementRecovery: recover });
+      try {
+        await app.ready();
+        await app.managerRecovery.wait();
+        const settled = ["exact", "admitted-save", "published-proof-drift", "published-physical-drift"].includes(scenario);
+        const response = await app.inject({ method: "GET", url: `/api/v1/servers/${f.serverId}/world-library`,
+          headers: { host: "127.0.0.1:8080" } });
+        expect(response.statusCode).toBe(200);
+        expect(response.json().data).toMatchObject({ state: "ready", activeWorldId: fixture.saved.worldId,
+          activationAvailable: settled });
+        if (!settled) expect(response.json().data.mutationsAvailable).toBe(false);
+        for (const id of [fixture.saved.preparationOperationId, fixture.saved.executionOperationId,
+          fixture.saved.startOperationId, fixture.saved.stopOperationId]) {
+          const operation = await app.inject({ url: `/api/v1/operations/${id}`, headers: { host: "127.0.0.1:8080" } });
+          expect(operation.statusCode).toBe(200);
+          expect(operation.json().data).toMatchObject({ id, serverId: f.serverId, state: settled ? "succeeded" : "interrupted" });
+        }
+        if (["published-proof-drift", "published-physical-drift"].includes(scenario)) {
+          let latePhysical = false;
+          if (scenario === "published-proof-drift") {
+            const completion = path.join(f.manager, "active-worlds", `${f.serverId}.${f.operation.id}.generation-settlement.completion.json`);
+            await rename(completion, path.join(f.root, "retained-published-completion.json")); await writeFile(completion, "corrupt");
+          } else {
+            const methods = WorldLibraryStore.prototype as unknown as { physical: (binding: { serverId: string; rootPath: string }, name: string) => Promise<string> };
+            const physical = methods.physical; let observations = 0;
+            vi.spyOn(methods, "physical").mockImplementation(async function (this: typeof methods, binding, name) {
+              const identity = await physical.call(this, binding, name);
+              if (binding.serverId === f.serverId && name === "NewWorld" && ++observations === 2) { latePhysical = true; return "f".repeat(64); }
+              return identity;
+            });
+          }
+          const invalid = await app.inject({ url: `/api/v1/servers/${f.serverId}/world-library`, headers: { host: "127.0.0.1:8080" } });
+          expect(invalid.json().data).toMatchObject({ state: "inspection-required", mutationsAvailable: false, activationAvailable: false });
+          if (scenario === "published-physical-drift") expect(latePhysical).toBe(true);
+          for (const id of [fixture.saved.preparationOperationId, fixture.saved.executionOperationId, fixture.saved.startOperationId, fixture.saved.stopOperationId]) {
+            const operation = await app.inject({ url: `/api/v1/operations/${id}`, headers: { host: "127.0.0.1:8080" } });
+            expect(operation.json().data.state).toBe("interrupted");
+          }
+        }
+        expect(await f.store.list()).toEqual(raw);
+        expect(f.start).toHaveBeenCalledTimes(starts);
+        if (scenario === "admitted-during-proof") expect(currentDrift).toBe(true);
+      } finally { await app.close(); }
+    });
+    it("keeps the opted-in startup consumer bounded and joins a held proof on shutdown", async () => {
+      await publishGenerationSettlementCatalog(f.manager, f.server, fixture.candidate, fixture.saved.catalog, () => undefined, async () => {});
+      let release!: () => void;
+      const inspect = WorldLibraryStore.prototype.inspectSettledGenerationTerminal;
+      vi.spyOn(WorldLibraryStore.prototype, "inspectSettledGenerationTerminal").mockImplementation(async function (this: WorldLibraryStore, ...args) {
+        await new Promise<void>(resolve => { release = resolve; });
+        return inspect.apply(this, args);
+      });
+      const app = buildApp({ mode: "local", adapters: [f.adapter], clock, managerRoot: f.manager,
+        transactionJournal: f.journal, operationStore: f.store, activeWorldState: new ActiveWorldStateStore(f.manager, [f.adapter]),
+        backupSchedulerTimers: false, worldGenerationSettlementRecovery: true });
+      const starts = f.start.mock.calls.length;
+      try {
+        await app.ready(); await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+        expect(app.managerRecovery.state).toBe("verifying");
+        vi.spyOn(performance, "now").mockReturnValue(performance.now() + 120_001);
+        expect(() => app.managerRecovery.check()).toThrow("MANAGER_RECOVERY_ABORTED");
+        const response = await app.inject({ url: `/api/v1/servers/${f.serverId}/world-library`, headers: { host: "127.0.0.1:8080" } });
+        expect(response.statusCode).toBe(503); expect(response.json().error.code).toBe("MANAGER_RECOVERY_REQUIRED");
+        let closed = false;
+        const closing = app.close().then(() => { closed = true; });
+        await Promise.resolve(); expect(closed).toBe(false);
+        release(); await closing;
+        expect(f.start).toHaveBeenCalledTimes(starts);
+      } finally { release?.(); await app.close(); }
+    });
+    it.each(["revoked", "world-drift"])("blocks owned settlement publication before writing (%s)", async scenario => {
+      const library = new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store,
+        registeredExecutionDigest: binding => binding.serverId === f.serverId && binding.rootPath === f.server
+          ? createHash("sha256").update(JSON.stringify(f.adapter.getRegisteredExecutionIdentity!())).digest("hex") : undefined });
+      const service = new WorldGenerationService(f.registry, fixture.recovered, f.journal, f.backups, f.manager, library, f.store);
+      const catalog = await readFile(f.catalogFile), starts = f.start.mock.calls.length;
+      try {
+        if (scenario === "world-drift") await writeFile(path.join(f.server, "NewWorld", "level.dat"), testWorldLevel("changed", true, 5023));
+        await expect(service.publishFirstManagedStopSettlement(f.serverId, fixture.saved.stopOperationId, () => {
+          if (scenario === "revoked") throw new Error("revoked");
+          return undefined;
+        })).rejects.toThrow();
+        expect(await readFile(f.catalogFile)).toEqual(catalog);
+        expect(existsSync(path.join(f.manager, "active-worlds", `${f.serverId}.${f.operation.id}.generation-settlement.json`))).toBe(false);
+        expect(f.start).toHaveBeenCalledTimes(starts);
+        expect(fixture.recovered.getServerState(f.serverId).recoveryRequired).toBe(true);
+      } finally { await service.close(); }
+    });
+    it.each(["fresh", "published-retry", "retained-gap"])("publishes the settled catalog through the owned inspection service (%s)", async scenario => {
+    if (scenario !== "fresh") {
+      let interrupted = false;
+      const publish = () => publishGenerationSettlementCatalog(f.manager, f.server, fixture.candidate, fixture.saved.catalog,
+        () => undefined, async phase => {
+          if (scenario === "retained-gap" && phase === "retained") { interrupted = true; throw new Error("injected-retained-gap"); }
+        });
+      if (scenario === "retained-gap") { await expect(publish()).rejects.toThrow("injected-retained-gap"); expect(interrupted).toBe(true); }
+      else await publish();
+    }
+    const library = new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store,
+      registeredExecutionDigest: binding => binding.serverId === f.serverId && binding.rootPath === f.server
+        ? createHash("sha256").update(JSON.stringify(f.adapter.getRegisteredExecutionIdentity!())).digest("hex") : undefined });
+    const service = new WorldGenerationService(f.registry, fixture.recovered, f.journal, f.backups, f.manager, library, f.store);
+    try {
+      const raw = await f.store.list(), starts = f.start.mock.calls.length;
+      await expect(service.publishFirstManagedStopSettlement(f.serverId, fixture.saved.stopOperationId, () => undefined))
+        .resolves.toMatchObject({ catalogPublished: true, recoveryRequired: true, worldId: fixture.saved.worldId });
+      const state = { schemaVersion: 1 as const, serverId: f.serverId, state: "active" as const,
+        worldId: worldIdentity(f.serverId, "NewWorld"), levelName: "NewWorld" };
+      expect(await library.list(f.binding, state)).toMatchObject({ state: "ready", activeWorldId: fixture.saved.worldId });
+      expect(fixture.recovered.getServerState(f.serverId).recoveryRequired).toBe(true);
+      expect(await f.store.list()).toEqual(raw);
+      expect(f.start).toHaveBeenCalledTimes(starts);
+    } finally { await service.close(); }
+    });
+    it("settles a confirmed managed stop through the authenticated API without runtime dispatch", async () => {
+      const sessions = new SessionCore(() => 0);
+      const authentication = new HttpAuthentication(new PasswordVerifier({ version: 1, username: "admin",
+        revision: randomUUID(), salt: "ab".repeat(16), hash: "cd".repeat(64), parameters: SCRYPT_PROFILE }),
+        { ready: () => true, record: async () => {}, close: async () => {} }, sessions);
+      const token = sessions.create("local-http");
+      const app = buildApp({ mode: "local", adapters: [f.adapter], clock, authentication, managerRoot: f.manager,
+        transactionJournal: f.journal, operationStore: f.store, activeWorldState: new ActiveWorldStateStore(f.manager, [f.adapter]),
+        backupSchedulerTimers: false, worldGenerationPreparation: true, worldGenerationExecution: true });
+      const url = `/api/v1/servers/${f.serverId}/worlds/first-managed-settlement`;
+      const headers = { host: "127.0.0.1:8080", origin: "http://127.0.0.1:3000", "x-manager-intent": "local-ui",
+        cookie: `mcsm_local_session=${token.sessionToken}`, "x-csrf-token": token.csrfToken };
+      const payload = { confirm: true, stopOperationId: fixture.saved.stopOperationId };
+      const raw = await f.store.list(), launches = f.start.mock.calls.length;
+      try {
+        const denied = await app.inject({ method: "POST", url, headers: { ...headers, "x-csrf-token": "invalid" }, payload });
+        expect(denied.statusCode).toBe(403);
+        const forged = await app.inject({ method: "POST", url, headers, payload: { ...payload, stopOperationId: randomUUID() } });
+        expect(forged.statusCode).toBe(409);
+        const settled = await app.inject({ method: "POST", url, headers, payload });
+        expect(settled.statusCode, JSON.stringify(settled.json().error)).toBe(200);
+        expect(settled.json().data).toEqual({ serverId: f.serverId, worldId: fixture.saved.worldId,
+          stopOperationId: fixture.saved.stopOperationId, recoveryRequired: false });
+        const catalog = await app.inject({ url: `/api/v1/servers/${f.serverId}/world-library`, headers });
+        expect(catalog.json().data).toMatchObject({ activeWorldId: fixture.saved.worldId, state: "ready", mutationsAvailable: true });
+        expect(await f.store.list()).toEqual(raw);
+        expect(f.start).toHaveBeenCalledTimes(launches);
+      } finally { await app.close(); }
+    });
+    describe("initial recovery release", () => {
+      let states: ActiveWorldStateStore, service: WorldGenerationService, library: WorldLibraryStore;
+      beforeEach(async () => {
+        await publishGenerationSettlementCatalog(f.manager, f.server, fixture.candidate, fixture.saved.catalog, () => undefined, async () => {});
+        library = new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store,
+          registeredExecutionDigest: binding => binding.serverId === f.serverId && binding.rootPath === f.server
+            ? createHash("sha256").update(JSON.stringify(f.adapter.getRegisteredExecutionIdentity!())).digest("hex") : undefined });
+        states = new ActiveWorldStateStore(f.manager, [f.adapter]); await states.initialize();
+        service = new WorldGenerationService(f.registry, fixture.recovered, f.journal, f.backups, f.manager, library, f.store, false, states);
+        const previous = cleanupOwners.get(f.root)!;
+        cleanupOwners.set(f.root, async () => { await service.close(); await previous(); });
+        await service.projectFirstManagedStopSettlement(f.serverId, fixture.saved.stopOperationId, () => undefined);
+      });
+      it.each(["lost-response", "partial", "copy-drift", "rebind", "post-write-drift", "revoke-after-write"])("preserves the durable admission decision and gates on issuer uncertainty (%s)", async scenario => {
+        const file = path.join(f.manager, "operations", `${fixture.saved.stopOperationId}.generation-admission.json`);
+        let authorized = true;
+        const create = f.store.createWorldGenerationAdmission.bind(f.store);
+        const issue = vi.spyOn(f.store, "createWorldGenerationAdmission").mockImplementationOnce(async input => {
+          await create(input);
+          if (scenario === "lost-response") throw new Error("lost-admission-response");
+          if (scenario === "revoke-after-write") authorized = false;
+          if (scenario === "post-write-drift") {
+            const prior = await f.store.read(fixture.saved.executionOperationId);
+            await f.store.save({ ...prior, operation: { ...prior.operation, updatedAt: "2026-10-29T00:00:00.000Z" } });
+          }
+          if (scenario === "rebind") {
+            const bytes = await readFile(file); await rename(file, path.join(f.root, "retained-admission.json")); await writeFile(file, bytes);
+          }
+        });
+        if (scenario === "partial") await writeFile(file, "{partial");
+        if (scenario === "copy-drift") {
+          const inspect = library.inspectSettledGenerationTerminal.bind(library);
+          vi.spyOn(library, "inspectSettledGenerationTerminal").mockImplementationOnce(async (...args) => {
+            const proof = await inspect(...args);
+            return { ...proof, admission: { ...proof.admission, worldId: `worldv2-${randomUUID()}` } };
+          });
+        }
+        await expect(service.releaseFirstManagedStopSettlement(f.serverId, fixture.saved.stopOperationId, () => {
+          if (!authorized) throw new Error("revoked"); return undefined;
+        })).rejects.toThrow();
+        expect(fixture.recovered.getServerState(f.serverId).recoveryRequired).toBe(true);
+        if (["partial", "copy-drift"].includes(scenario)) {
+          expect(issue).not.toHaveBeenCalled();
+          if (scenario === "partial") expect(await readFile(file, "utf8")).toBe("{partial");
+          else expect(existsSync(file)).toBe(false);
+        } else {
+          expect(issue).toHaveBeenCalledOnce();
+          if (scenario === "rebind") await expect(f.store.readWorldGenerationAdmission(fixture.saved.stopOperationId)).rejects.toThrow();
+          else expect(await f.store.readWorldGenerationAdmission(fixture.saved.stopOperationId)).toMatchObject({ worldId: fixture.saved.worldId });
+        }
+        if (["lost-response", "post-write-drift"].includes(scenario)) {
+          const reopened = new OperationService(f.store, clock, f.journal); await reopened.initialize();
+          const recovery = new WorldGenerationService(f.registry, reopened, f.journal, f.backups, f.manager, library, f.store, false, states);
+          try {
+            expect(await recovery.reconcileInitialSettledGeneration(f.serverId, () => undefined)).toMatchObject({
+              state: scenario === "lost-response" ? "settled" : "blocked" });
+            expect(reopened.getServerState(f.serverId).recoveryRequired).toBe(scenario !== "lost-response");
+            expect(issue).toHaveBeenCalledOnce();
+          } finally { await recovery.close(); }
+        }
+      });
+      it.each(["valid", "foreign-cause", "memory-drift"])("releases only the initial generation recovery scope (%s)", async scenario => {
+        const raw = await f.store.list();
+        if (scenario === "foreign-cause") fixture.recovered.requireRecovery([f.serverId]);
+        if (scenario === "memory-drift") states.unregister(f.serverId);
+        const release = () => service.releaseFirstManagedStopSettlement(f.serverId, fixture.saved.stopOperationId, () => undefined);
+        if (scenario !== "valid") {
+          await expect(release()).rejects.toThrow();
+          expect(fixture.recovered.getServerState(f.serverId).recoveryRequired).toBe(true);
+        } else {
+          expect((await release()).every(operation => operation.state === "succeeded")).toBe(true);
+          expect(fixture.recovered.getServerState(f.serverId).recoveryRequired).toBe(false);
+          expect(states.isActive(f.serverId, worldIdentity(f.serverId, "NewWorld"))).toBe(true);
+          expect(await f.store.list()).toEqual(raw);
+          const prior = await f.store.read(fixture.saved.executionOperationId);
+          await f.store.save({ ...prior, operation: { ...prior.operation, updatedAt: "2026-10-29T00:00:00.000Z" } });
+          const outcomes = await fixture.recovered.storedOutcomes();
+          expect(fixture.recovered.getServerState(f.serverId).recoveryRequired).toBe(true);
+          const ids = [fixture.saved.preparationOperationId, fixture.saved.executionOperationId, fixture.saved.startOperationId, fixture.saved.stopOperationId];
+          expect(ids.every(id => fixture.recovered.get(id)?.state === "interrupted" && outcomes.find(value => value.id === id)?.state === "interrupted")).toBe(true);
+        }
+      });
+    });
+    describe("terminal projection", () => {
+      beforeEach(async () => {
+        await publishGenerationSettlementCatalog(f.manager, f.server, fixture.candidate, fixture.saved.catalog,
+          () => undefined, async () => {});
+      });
+      it.each(["valid", "post-publish-drift", "raw-drift", "slot-window", "slot-change", "slot-rebind", "wrong-guard", "revoked", "missing-confirmation"])("projects only a fully closed generation chain (%s)", async scenario => {
+        const library = new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store,
+          registeredExecutionDigest: binding => binding.serverId === f.serverId && binding.rootPath === f.server
+            ? createHash("sha256").update(JSON.stringify(f.adapter.getRegisteredExecutionIdentity!())).digest("hex") : undefined });
+        const service = new WorldGenerationService(f.registry, fixture.recovered, f.journal, f.backups, f.manager, library, f.store);
+        const raw = await f.store.list(), events: string[] = [], ids = [fixture.saved.preparationOperationId,
+          fixture.saved.executionOperationId, fixture.saved.startOperationId, fixture.saved.stopOperationId];
+        const unsubscribe = fixture.recovered.subscribe(operation => {
+          expect(ids.every(id => fixture.recovered.get(id)?.state === "succeeded")).toBe(true);
+          events.push(operation.id);
+        });
+        let authorized = true;
+        let slotWindowInjected = false;
+        if (scenario === "slot-window") {
+          const read = privateFiles.readPrivatePropertiesFile;
+          vi.spyOn(privateFiles, "readPrivatePropertiesFile").mockImplementation(async (...args) => {
+            const saved = await read(...args);
+            if (!slotWindowInjected && args[0] === path.join(f.manager, "active-worlds", `${f.serverId}.json`)) {
+              slotWindowInjected = true;
+              await rename(args[0], path.join(f.root, "retained-window-active-slot.json"));
+              await writeFile(args[0], saved.bytes);
+            }
+            return saved;
+          });
+        }
+        const inspect = library.inspectSettledGenerationTerminal.bind(library);
+        if (["raw-drift", "slot-change", "slot-rebind", "wrong-guard", "revoked"].includes(scenario)) vi.spyOn(library, "inspectSettledGenerationTerminal").mockImplementationOnce(async (...args) => {
+          const proof = await inspect(...args);
+          return { ...proof, guardBackupId: scenario === "wrong-guard" ? randomUUID() : proof.guardBackupId, recheck: async () => {
+            await proof.recheck();
+            if (scenario === "revoked") authorized = false;
+            if (scenario === "raw-drift") {
+              const original = await f.store.read(fixture.saved.executionOperationId);
+              await f.store.save({ ...original, operation: { ...original.operation, updatedAt: "2026-10-29T00:00:00.000Z" } });
+            }
+            if (["slot-change", "slot-rebind"].includes(scenario)) {
+              const file = path.join(f.manager, "active-worlds", `${f.serverId}.json`), bytes = await readFile(file);
+              if (scenario === "slot-rebind") {
+                await rename(file, path.join(f.root, "retained-original-active-slot.json"));
+                await writeFile(file, bytes);
+              } else {
+                const value = JSON.parse(bytes.toString()); value.levelName = "OtherWorld";
+                await writeFile(file, JSON.stringify(value) + "\n");
+              }
+            }
+          } };
+        });
+        if (scenario === "missing-confirmation") await rename(path.join(f.manager, "operations", `${fixture.saved.stopOperationId}.stop-confirmation.json`),
+          path.join(f.root, "retained-confirmation.json"));
+        try {
+          const project = () => service.projectFirstManagedStopSettlement(f.serverId, fixture.saved.stopOperationId, () => {
+            if (!authorized) throw new Error("revoked"); return undefined;
+          });
+          if (!["valid", "post-publish-drift"].includes(scenario)) {
+            await expect(project()).rejects.toThrow();
+            expect(ids.every(id => fixture.recovered.get(id)?.state === "interrupted")).toBe(true);
+            expect(events).toEqual([]);
+          } else {
+            const projected = await project();
+            expect(projected.map(value => value.id)).toEqual(ids);
+            expect(projected.every(value => value.state === "succeeded")).toBe(true);
+            expect(events).toEqual(ids);
+            const outcomes = await fixture.recovered.storedOutcomes();
+            for (const operation of projected) {
+              expect(fixture.recovered.get(operation.id)).toEqual(operation);
+              expect(outcomes.find(item => item.id === operation.id)).toEqual(operation);
+            }
+            expect(projected[0]!.result).toEqual(raw.find(record => record.operation.id === ids[0])!.operation.result);
+            expect(await f.store.list()).toEqual(raw);
+            const execute = vi.fn(), preflight = vi.fn(), lifetime = vi.fn(() => () => undefined);
+            const prior = raw.find(record => record.operation.id === ids[1])!;
+            expect(await fixture.recovered.requestGenerationExecution(f.serverId, prior.idempotencyKey.toUpperCase(), f.target,
+              execute, preflight, () => undefined, lifetime)).toEqual(projected[1]);
+            expect(execute).not.toHaveBeenCalled(); expect(preflight).not.toHaveBeenCalled(); expect(lifetime).not.toHaveBeenCalled();
+            if (scenario === "post-publish-drift") {
+              await f.store.save({ ...prior, operation: { ...prior.operation, updatedAt: "2026-10-29T00:00:00.000Z" } });
+              const drifted = await fixture.recovered.storedOutcomes();
+              expect(ids.every(id => fixture.recovered.get(id)?.state === "interrupted" &&
+                drifted.find(value => value.id === id)?.state === "interrupted")).toBe(true);
+            }
+            const reopened = new OperationService(f.store, clock, f.journal); await reopened.initialize();
+            expect(ids.every(id => reopened.get(id)?.state === "interrupted")).toBe(true);
+          }
+          expect(fixture.recovered.getServerState(f.serverId).recoveryRequired).toBe(true);
+          if (scenario === "slot-window") expect(slotWindowInjected).toBe(true);
+        } finally { unsubscribe(); await service.close(); }
+      });
+    });
+  });
+  it.each(["valid", "changed-original", "changed-payload", "unpinned", "running", "late-directory", "late-issue", "after-proof-payload", "history-after-save", "history-payload-change", "other-instance-update"])("verifies original generation protection as activation provenance (%s)", async scenario => {
+    const fixture = await stoppedSettlementFixture();
+    await publishGenerationSettlementCatalog(f.manager, f.binding.rootPath, fixture.candidate, fixture.saved.catalog, () => undefined, async () => {});
+    const ordinary = new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store,
+      registeredExecutionDigest: () => createHash("sha256").update(JSON.stringify(f.adapter.getRegisteredExecutionIdentity!())).digest("hex") });
+    const bytes = await readFile(f.catalogFile), catalog = JSON.parse(bytes.toString()), previous = catalog.entries[0];
+    const parent = await f.journal.get(f.serverId, f.target.preparationTransactionId);
+    const backup = await f.backups.exportSource(f.serverId, parent.intent.worldChange!.guardBackupId);
+    if (["changed-original", "history-after-save"].includes(scenario)) await writeFile(path.join(f.server, previous.levelName, "level.dat"), testWorldLevel("changed", true, 5023));
+    if (["changed-payload", "history-payload-change"].includes(scenario)) await writeFile(path.join(backup.directory, "payload", previous.levelName, "level.dat"), testWorldLevel("changed", true, 5023));
+    if (scenario === "unpinned") vi.spyOn(f.backups, "exportSource").mockResolvedValue({ ...backup, manifest: { ...backup.manifest, pinned: false } });
+    if (scenario === "running") vi.spyOn(f.adapter, "getStatus").mockResolvedValue({ ...await f.adapter.getStatus(), state: "running", ownership: "managed" });
+    let changedLate = false;
+    if (scenario === "late-directory") {
+      const binding = ordinary.activationBinding.bind(ordinary); let reads = 0;
+      vi.spyOn(ordinary, "activationBinding").mockImplementation(async (...args) => {
+        const result = await binding(...args);
+        if (++reads === 2) {
+          const directory = path.join(f.server, previous.levelName), level = await readFile(path.join(directory, "level.dat"));
+          await rename(directory, directory + "-retained"); await mkdir(directory); await writeFile(path.join(directory, "level.dat"), level);
+          changedLate = true;
+        }
+        return result;
+      });
+    }
+    let scans = 0;
+    const sourceJournal = scenario === "late-issue" || scenario === "other-instance-update" ? { scan: async () => {
+      const scan = await f.journal.scan(); scans++; changedLate = scans === 2;
+      if (scenario === "other-instance-update") return scans < 2 ? scan : {
+        ...scan, records: [...scan.records, { ...scan.records[0]!, transactionId: randomUUID(),
+          intent: { ...scan.records[0]!.intent, serverId: "other", operationId: randomUUID() } }]
+      };
+      return { ...scan, issues: [{ serverId: scans === 1 ? "other" : f.serverId, reason: "injected-issue" }] as typeof scan.issues };
+    } } : f.journal;
+    const launches = f.start.mock.calls.length;
+    const verify = () => verifyGenerationActivationSource(f.adapter, f.manager, ordinary, sourceJournal, f.backups,
+      previous.worldId, createHash("sha256").update(bytes).digest("hex"), () => undefined);
+    if (scenario === "history-after-save") {
+      const history = await verifyGenerationActivationHistoryProtection(f.adapter, f.manager, ordinary, f.journal, f.backups, () => undefined);
+      expect(history.inspectionOnly).toBe(true); expect(history.candidate.genesis.worldId).toBe(f.target.worldId);
+      await expect(history.recheckProtection()).resolves.toBeUndefined();
+      // Immutable historical protection alone must not grant eligibility to use
+      // the now-different live world as a first-generation source.
+      await expect(verify()).rejects.toThrow();
+    } else if (scenario === "history-payload-change") {
+      await expect(verifyGenerationActivationHistoryProtection(f.adapter, f.manager, ordinary, f.journal, f.backups, () => undefined)).rejects.toThrow();
+    } else if (scenario === "valid" || scenario === "other-instance-update") {
+      const proof = await verify();
+      expect(proof).toMatchObject({ inspectionOnly: true, source: { kind: "generation-guard", guardBackupId: backup.manifest.id } });
+      expect(Object.isFrozen(proof.source)).toBe(true); expect(Object.isFrozen(proof.candidate)).toBe(true);
+      await expect(proof.recheckProtection()).resolves.toBeUndefined();
+    } else if (scenario === "after-proof-payload") {
+      const proof = await verify();
+      await writeFile(path.join(backup.directory, "payload", previous.levelName, "level.dat"), testWorldLevel("changed-after-proof", true, 5023));
+      await expect(proof.recheckProtection()).rejects.toThrow();
+    }
+    else await expect(verify()).rejects.toThrow();
+    if (scenario.startsWith("late-")) expect(changedLate).toBe(true);
+    expect(f.start).toHaveBeenCalledTimes(launches);
+    expect(fixture.recovered.getServerState(f.serverId).recoveryRequired).toBe(true);
+  });
+  it.each(["valid", "retirement-without-journal", "missing-provider", "conflicting-settlement", "activated-import", "missing-import-birth", "reuse-start-id", "reuse-stop-id", "late-completion-drift"])("reads a published schema8 catalog (%s)", async scenario => {
+    const fixture = await stoppedSettlementFixture(), phases: string[] = [];
+    await publishGenerationSettlementCatalog(f.manager, f.binding.rootPath, fixture.candidate, fixture.saved.catalog, () => undefined,
+      async phase => { phases.push(phase); });
+    expect(phases).toEqual(["before", "before", "retained", "published", "published"]);
+    const snapshot = { schemaVersion: 1 as const, serverId: f.serverId, state: "active" as const,
+      worldId: worldIdentity(f.serverId, "NewWorld"), levelName: "NewWorld" };
+    if (["activated-import", "missing-import-birth", "reuse-start-id", "reuse-stop-id"].includes(scenario)) {
+      const at = clock.now().toISOString(), value = JSON.parse(await readFile(f.catalogFile, "utf8")), name = "Imported";
+      const target = path.join(f.server, name), id = `worldv2-${randomUUID()}`, importOperationId = randomUUID(), uploadId = randomUUID();
+      await mkdir(target); await writeFile(path.join(target, "level.dat"), testWorldLevel("imported", true, 5023));
+      const directoryIdentity = await backupDirectoryIdentity(target), objectIdentity = await directoryObjectIdentity(target);
+      const content = restoreFiles.restoreFilesChecksum(await restoreFiles.inventoryRestoreTree(target));
+      const revision = createHash("sha256").update(await readFile(f.catalogFile)).digest("hex");
+      const birth = await f.journal.createIntent({ operationId: importOperationId, serverId: f.serverId, kind: "world-library-import",
+        scope: "world-set", resourceId: id, allowStop: false, originalState: "stopped", createdAt: at, paths: [
+          { role: "source", namespace: "manager", relativePath: `world-imports/${uploadId}/world` },
+          { role: "target", namespace: "server", relativePath: name },
+          { role: "staging", namespace: "server", relativePath: `.manager-world-library-${importOperationId}` }],
+        worldLibraryImport: { rootIdentity: value.rootIdentity, worldId: id, targetName: name, currentWorldId: fixture.saved.worldId,
+          currentWorldRevision: "a".repeat(64), libraryRevision: revision, propertiesChecksum: "b".repeat(64), uploadId,
+          uploadRevision: "c".repeat(64), importedChecksum: content, minecraftVersion: "26.3", workspaceName: `.manager-world-library-${importOperationId}` } });
+      for (const checkpoint of ["identity-intent-persisted", "independent-workspace-created", "independent-world-staged", "independent-world-install-intent", "independent-world-installed", "independent-identity-installed"]) {
+        await f.journal.appendCheckpoint(f.serverId, birth.transactionId, { name: checkpoint, recordedAt: at,
+          details: { resourceId: id, checksumSha256: content, filesystemIdentity: objectIdentity } });
+      }
+      await f.journal.setState(f.serverId, birth.transactionId, "committed", at);
+      value.entries.push({ worldId: id, levelName: name, state: "present", origin: "import", createdAt: at,
+        legacySlotId: null, legacyBackupAssociation: "unverified", directoryIdentity, operationId: importOperationId,
+        replacesWorldId: null, admissionRevision: revision });
+      const operationId = scenario === "reuse-start-id" ? fixture.saved.startOperationId : scenario === "reuse-stop-id" ? fixture.saved.stopOperationId : randomUUID(), guardBackupId = randomUUID();
+      const activation = await f.journal.createIntent({ operationId, serverId: f.serverId, kind: "world-activate", scope: "world-set",
+        resourceId: id, allowStop: false, originalState: "stopped", createdAt: at, paths: [
+          { role: "source", namespace: "server", relativePath: "NewWorld" }, { role: "target", namespace: "server", relativePath: name },
+          { role: "staging", namespace: "server", relativePath: `.manager-world-activate-${operationId}` },
+          { role: "rollback", namespace: "manager", relativePath: `backups/${f.serverId}/${guardBackupId}` }], worldActivation: {
+          rootIdentity: value.rootIdentity, catalogId: value.catalogId, worldId: id, previousWorldId: fixture.saved.worldId,
+          previousName: "NewWorld", nextName: name, libraryRevision: revision, currentWorldRevision: "a".repeat(64),
+          targetWorldRevision: "b".repeat(64), currentContentChecksum: "c".repeat(64), targetContentChecksum: content,
+          currentDirectoryIdentity: fixture.saved.worldDirectoryIdentity, targetDirectoryIdentity: directoryIdentity,
+          sourceImportTransactionId: birth.transactionId, sourceImportChecksum: content, predecessorTransactionId: null,
+          sequence: 1, guardBackupId, propertiesBefore: "d".repeat(64), propertiesAfter: "e".repeat(64),
+          workspaceName: `.manager-world-activate-${operationId}` } });
+      const committed = await f.journal.setState(f.serverId, activation.transactionId, "committed", at);
+      const digest = (input: unknown) => createHash("sha256").update(JSON.stringify(input)).digest("hex");
+      value.transitionHead = { sequence: 1, transactionId: committed.transactionId, intentDigest: digest(committed.intent),
+        previousDigest: digest([]), state: "committed", recordDigest: digest([committed]) };
+      await writeFile(f.catalogFile, JSON.stringify(value) + "\n");
+      snapshot.levelName = name; snapshot.worldId = worldIdentity(f.serverId, name);
+      if (scenario === "missing-import-birth") await rename(path.join(f.manager, "transactions", `${f.serverId}.${birth.transactionId}.json`), path.join(f.root, "retained-import-birth.json"));
+    }
+    if (scenario === "retirement-without-journal") {
+      const value = JSON.parse(await readFile(f.catalogFile, "utf8")); value.entries[0].state = "retired";
+      await writeFile(f.catalogFile, JSON.stringify(value) + "\n");
+    }
+    if (scenario === "conflicting-settlement") await writeFile(fixture.file, JSON.stringify({ ...fixture.saved, serverId: "other" }));
+    let lateChanged = false;
+    if (scenario === "late-completion-drift") {
+      const read = privateFiles.readPrivatePropertiesFile; let catalogReads = 0;
+      vi.spyOn(privateFiles, "readPrivatePropertiesFile").mockImplementation(async (...args) => {
+        const saved = await read(...args);
+        if (args[0] === f.catalogFile && ++catalogReads === 3) {
+          await writeFile(path.join(f.manager, "active-worlds", `${f.serverId}.${f.operation.id}.generation-settlement.completion.json`), "late-completion-drift");
+          lateChanged = true;
+        }
+        return saved;
+      });
+    }
+    const ordinary = new WorldLibraryStore(f.manager, clock, scenario === "missing-provider" ? undefined : {
+      journal: f.journal, receipts: f.store, registeredExecutionDigest: binding => binding.serverId === f.serverId && binding.rootPath === f.binding.rootPath
+        ? createHash("sha256").update(JSON.stringify(f.adapter.getRegisteredExecutionIdentity!())).digest("hex") : undefined });
+    expect((await ordinary.list(f.binding, snapshot)).state).toBe(["valid", "activated-import"].includes(scenario) ? "ready" : "inspection-required");
+    if (scenario === "activated-import") {
+      const revision = createHash("sha256").update(await readFile(f.catalogFile)).digest("hex");
+      // A valid committed successor alone cannot stand in for durable admission.
+      await expect(ordinary.inspectSuccessorAdmission(f.binding, revision)).rejects.toThrow();
+    }
+    if (scenario === "valid") {
+      const generation = await ordinary.generationHistoryForReplacement(f.binding);
+      expect(generation).toBeDefined();
+      const bytes = await readFile(f.catalogFile), catalog = JSON.parse(bytes.toString()), previous = catalog.entries[1];
+      await expect(ordinary.activationBinding(f.binding, previous.worldId, createHash("sha256").update(bytes).digest("hex")))
+        .resolves.toMatchObject({ origin: "generation", levelName: previous.levelName, directoryIdentity: previous.directoryIdentity });
+      const operationId = randomUUID();
+      const replacement = { schemaVersion: 13, intent: { serverId: f.serverId, operationId, kind: "world-replace",
+        worldReplacement: { approval: { schemaVersion: 1 }, libraryRevision: createHash("sha256").update(bytes).digest("hex"),
+          rootIdentity: catalog.rootIdentity, catalogId: catalog.catalogId, sequence: 1, predecessorTransactionId: null,
+          previousWorldId: previous.worldId, levelName: previous.levelName, confirmationName: previous.levelName,
+          currentDirectoryIdentity: previous.directoryIdentity, worldId: `worldv2-${randomUUID()}`, guardBackupId: randomUUID() } }
+      } as unknown as TransactionJournalRecord;
+      expect(() => verifyReplacementCatalogSnapshot(bytes, replacement, [], generation)).not.toThrow();
+      expect(() => verifyReplacementCatalogSnapshot(bytes, replacement, [])).toThrow();
+      generation!.bytes.fill(0);
+      const fresh = await ordinary.generationHistoryForReplacement(f.binding);
+      expect(() => verifyReplacementCatalogSnapshot(bytes, replacement, [], fresh)).not.toThrow();
+      fresh!.expected.worldId = `worldv2-${randomUUID()}`;
+      expect(() => verifyReplacementCatalogSnapshot(bytes, replacement, [], fresh)).toThrow();
+    }
+    if (scenario === "late-completion-drift") expect(lateChanged).toBe(true);
+    expect(fixture.recovered.getServerState(f.serverId).recoveryRequired).toBe(true);
+  });
+});
+
 describe("initial maturity startup classification", () => {
   it("observes publication metadata without rename, sync, durability or readiness claims", async () => {
     const f = await maturePhysicalFixture(undefined, false);
@@ -1025,6 +2137,9 @@ describe("initial maturity startup classification", () => {
             const stopped = await f.inspector.stopFirstManagedWorld(f.serverId, result.id, key, () => undefined);
             expect(stopRuntime).toHaveBeenCalledTimes(previousStops + 1);
             expect(await f.store.readWorldStopSeal(stopped.id)).toMatchObject({ stopOperationId: stopped.id });
+            expect(await f.ops.readStartupWorldStopCandidate(f.serverId)).toMatchObject({
+              start: { operation: { id: result.id } }, stop: { operation: { id: stopped.id } }
+            });
             const recovered = new OperationService(new JsonOperationStore(f.manager), clock, f.journal);
             await recovered.initialize();
             expect(await recovered.readStartupWorldStopCandidate(f.serverId)).toMatchObject({

@@ -3,11 +3,12 @@ import { useMutation } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api, errorMessage } from '../api';
 
-type Pending = { phase: 'start-sent' | 'running' | 'stop-sent' | 'stopped'; key: string; startOperationId?: string };
+type Pending = { phase: 'start-sent' | 'running' | 'stop-sent' | 'stopped' | 'settled'; key: string;
+  startOperationId?: string; stopOperationId?: string };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
-export function FirstManagedWorld({ serverId, executionOperationId, resumeOnly = false }: {
-  serverId: string; executionOperationId: string; resumeOnly?: boolean;
+export function FirstManagedWorld({ serverId, executionOperationId, worldId, resumeOnly = false, onComplete }: {
+  serverId: string; executionOperationId: string; worldId?: string; resumeOnly?: boolean; onComplete?: () => void;
 }) {
   const { t } = useTranslation();
   const storageKey = `lt.firstManagedWorld.${serverId}.${executionOperationId}`;
@@ -17,8 +18,9 @@ export function FirstManagedWorld({ serverId, executionOperationId, resumeOnly =
       const raw = sessionStorage.getItem(storageKey);
       if (!raw) return null;
       const value = JSON.parse(raw) as Pending;
-      if (!value || !['start-sent', 'running', 'stop-sent', 'stopped'].includes(value.phase) || !uuid.test(value.key) ||
-          value.phase !== 'start-sent' && (typeof value.startOperationId !== 'string' || !uuid.test(value.startOperationId))) {
+      if (!value || !['start-sent', 'running', 'stop-sent', 'stopped', 'settled'].includes(value.phase) || !uuid.test(value.key) ||
+          value.phase !== 'start-sent' && (typeof value.startOperationId !== 'string' || !uuid.test(value.startOperationId)) ||
+          value.stopOperationId !== undefined && !uuid.test(value.stopOperationId) || value.phase === 'settled' && !value.stopOperationId) {
         return { phase: 'start-sent', key: '' };
       }
       return value;
@@ -46,9 +48,16 @@ export function FirstManagedWorld({ serverId, executionOperationId, resumeOnly =
     return { request, operation };
   }, onSuccess: ({ request, operation }) => {
     if (!mounted.current) return;
-    save({ phase: request.phase === 'start-sent' ? 'running' : 'stopped', key: request.key,
-      startOperationId: request.phase === 'start-sent' ? operation.id : request.startOperationId! });
+    if (request.phase === 'start-sent') save({ phase: 'running', key: request.key, startOperationId: operation.id });
+    else save({ ...request, phase: 'stopped', stopOperationId: operation.id });
   }, onSettled: () => { sending.current = false; } });
+  const settlement = useMutation({ retry: false, mutationFn: async (request: Pending) => {
+    const { data } = await api.settleFirstManagedWorld(serverId, request.stopOperationId!);
+    if (data.serverId !== serverId || data.worldId !== worldId || data.stopOperationId !== request.stopOperationId || data.recoveryRequired !== false) {
+      throw new Error(t('worldv2.firstManaged.unknown'));
+    }
+    return { ...request, phase: 'settled' as const };
+  }, onSuccess: value => { if (mounted.current) save(value); }, onSettled: () => { sending.current = false; } });
   const submit = (phase: 'start-sent' | 'stop-sent') => {
     if (sending.current || blocked || action.isPending) return;
     if (phase === 'start-sent' ? pending !== null : pending?.phase !== 'running') return;
@@ -68,9 +77,22 @@ export function FirstManagedWorld({ serverId, executionOperationId, resumeOnly =
       <button className="button button--secondary" disabled={blocked || action.isPending}
         onClick={() => submit('stop-sent')}>{t('worldv2.firstManaged.stop')}</button>
     </> : null}
-    {pending?.phase === 'stopped' ? <p role="status">{t('worldv2.firstManaged.stopped')}</p> : null}
-    {action.isPending ? <p role="status">{t('worldv2.checking')}</p> : null}
+    {pending?.phase === 'stopped' ? <>
+      <p role="status">{t('worldv2.firstManaged.stopped')}</p>
+      {worldId && pending.stopOperationId ? <button className="button button--secondary" disabled={blocked || settlement.isPending}
+        onClick={() => {
+          if (blocked || sending.current) return;
+          sending.current = true;
+          settlement.mutate(pending);
+        }}>{t('worldv2.firstManaged.settle')}</button> : null}
+    </> : null}
+    {pending?.phase === 'settled' ? <>
+      <p role="status">{t('worldv2.firstManaged.settled')}</p>
+      {onComplete ? <button className="button button--secondary" onClick={onComplete}>{t('worldv2.done')}</button> : null}
+    </> : null}
+    {action.isPending || settlement.isPending ? <p role="status">{t('worldv2.checking')}</p> : null}
     {unknown && !action.isPending || blocked ? <p role="alert">{t('worldv2.firstManaged.unknown')}</p> : null}
     {action.error ? <p role="alert" className="inline-warning">{errorMessage(action.error)}</p> : null}
+    {settlement.error ? <p role="alert" className="inline-warning">{errorMessage(settlement.error)}</p> : null}
   </div>;
 }

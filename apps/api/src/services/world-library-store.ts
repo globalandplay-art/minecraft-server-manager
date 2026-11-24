@@ -19,10 +19,14 @@ import { matchesWorldLifecycleStop, validWorldLifecycleStopSeal } from "./world-
 import { readGenerationBirth } from "./world-generation-birth.js";
 import { orderedActivationHistory } from "./world-activation-history.js";
 import { activationTransitionEvents, projectWorldTransitions, projectWorldTransitionsFromGenesis, type WorldTransitionEvent } from "./world-transition-history.js";
-import { orderedWorldTransitionRecords, verifyReplacementAdmissionPrefix, worldTransitionEvent } from "./world-transition-records.js";
+import { generationTransitionSeed, orderedWorldTransitionRecords, verifyReplacementAdmissionPrefix, worldTransitionEvent } from "./world-transition-records.js";
 import { inspectIssuedGenerationReference } from "./world-generation-reference-issuer.js";
 import { generationReferenceObjectWitness } from "./world-generation-genesis-reference.js";
 import { inspectInitialMaturityPublicationMetadata } from "./world-generation-maturity-publication.js";
+import { matchesWorldGenerationSettlement, type WorldGenerationSettlement } from "./world-generation-settlement.js";
+import { validWorldGenerationAdmissionInput, type WorldGenerationAdmissionInput } from "./world-generation-admission.js";
+import { generationReadSnapshot, GenerationReadSnapshot } from "./world-generation-read-snapshot.js";
+import { inspectGenerationSettlementPublication, publishGenerationSettlementCatalog } from "./world-generation-settlement-publication.js";
 
 const hashSchema = Type.String({ pattern: "^[0-9a-f]{64}$" });
 const storedEntrySchema = Type.Object({ ...worldLibraryEntrySchema.properties,
@@ -40,40 +44,61 @@ const activationHeadSchema = Type.Object({ sequence: Type.Integer({ minimum: 1 }
   recordDigest: Type.Union([hashSchema, Type.Null()]) }, { additionalProperties: false });
 const generationSchema = Type.Object({ reservation: worldGenerationReservationSchema, intentDigest: hashSchema, recordDigest: hashSchema }, { additionalProperties: false });
 const publicationSchema = Type.Object({ birthChecksum: hashSchema, birthIdentity: hashSchema, entryDigest: hashSchema, admissionRevision: hashSchema }, { additionalProperties: false });
-const recordSchema = Type.Object({ ...anchorSchema.properties, schemaVersion: Type.Union([Type.Literal(1), Type.Literal(2), Type.Literal(3), Type.Literal(4), Type.Literal(5), Type.Literal(6)]),
+const genesisSchema = Type.Object({ executionOperationId: worldGenerationExecutionSchema.properties.executionOperationId,
+  worldId: worldLibraryEntrySchema.properties.worldId,
+  issuer: Type.Object({ checksum: hashSchema, objectIdentity: hashSchema }, { additionalProperties: false })
+}, { additionalProperties: false });
+const settlementReferenceSchema = Type.Object({ stopOperationId: worldGenerationExecutionSchema.properties.executionOperationId,
+  checksum: hashSchema, objectIdentity: hashSchema,
+  publication: Type.Object({ checksum: hashSchema, objectIdentity: hashSchema }, { additionalProperties: false })
+}, { additionalProperties: false });
+const recordSchema = Type.Object({ ...anchorSchema.properties, schemaVersion: Type.Union([Type.Literal(1), Type.Literal(2), Type.Literal(3), Type.Literal(4), Type.Literal(5), Type.Literal(6), Type.Literal(8)]),
   rootIdentity: hashSchema, entries: Type.Array(storedEntrySchema, { maxItems: 1000 }),
   activationHead: Type.Optional(activationHeadSchema), transitionHead: Type.Optional(activationHeadSchema), generation: Type.Optional(generationSchema),
-  generationExecution: Type.Optional(worldGenerationExecutionSchema), generationPublication: Type.Optional(publicationSchema)
+  generationExecution: Type.Optional(worldGenerationExecutionSchema), generationPublication: Type.Optional(publicationSchema),
+  generationGenesis: Type.Optional(genesisSchema), generationSettlement: Type.Optional(settlementReferenceSchema)
 }, { additionalProperties: false });
 // Deliberately separate: all ordinary readers/mutators still accept ONLY1..6.
 const initialMatureSchema = Type.Object({ ...anchorSchema.properties, schemaVersion: Type.Literal(7),
   entries: Type.Array(storedEntrySchema, { minItems: 2, maxItems: 2 }),
-  generationGenesis: Type.Object({ executionOperationId: worldGenerationExecutionSchema.properties.executionOperationId,
-    worldId: worldLibraryEntrySchema.properties.worldId,
-    issuer: Type.Object({ checksum: hashSchema, objectIdentity: hashSchema }, { additionalProperties: false })
-  }, { additionalProperties: false })
+  generationGenesis: genesisSchema
 }, { additionalProperties: false });
 type StoredEntry = WorldLibraryEntry & { directoryIdentity: string; operationId: string | null; replacesWorldId: string | null; admissionRevision: string | null };
 type InitialMatureCatalog = Static<typeof initialMatureSchema>;
 type CatalogLifecycleEvidence = NonNullable<Awaited<ReturnType<typeof readWorldLifecycleStopEvidence>>>;
+type GenerationReadMode = boolean | "successor";
+export type GenerationHistoryInput = { bytes: Uint8Array; expected: Parameters<typeof inspectGenerationGenesisSnapshot>[1];
+  pendingImportOperationIds?: readonly string[]; closePublication?: () => void;
+  historicalAdmission?: WorldGenerationAdmissionInput;
+  terminalEvidence?: { catalog: { checksum: string; objectIdentity: string }; completion: { checksum: string; objectIdentity: string };
+    activeSlot: { checksum: string; objectIdentity: string }; initialCatalog: InitialMatureCatalog } };
+type CatalogRead = { record: LibraryRecord; revision: string; fileIdentity: string; generationHistory?: GenerationHistoryInput };
 type ActivationHead = { sequence: number; transactionId: string; intentDigest: string; previousDigest: string; state: "pending" | "committed"; recordDigest: string | null };
-type LibraryRecord = { schemaVersion: 1 | 2 | 3 | 4 | 5 | 6; serverId: string; catalogId: string; rootIdentity: string; entries: StoredEntry[];
+type LibraryRecord = { schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 8; serverId: string; catalogId: string; rootIdentity: string; entries: StoredEntry[];
   activationHead?: ActivationHead; transitionHead?: ActivationHead;
   generation?: { reservation: WorldGenerationReservation; intentDigest: string; recordDigest: string };
   generationExecution?: WorldGenerationExecution;
-  generationPublication?: { birthChecksum: string; birthIdentity: string; entryDigest: string; admissionRevision: string } };
+  generationPublication?: { birthChecksum: string; birthIdentity: string; entryDigest: string; admissionRevision: string };
+  generationGenesis?: Static<typeof genesisSchema>; generationSettlement?: Static<typeof settlementReferenceSchema> };
 const headOf = (record: LibraryRecord): ActivationHead | undefined => record.generation ? {
   sequence: 1, transactionId: record.generation.reservation.transactionId, intentDigest: record.generation.intentDigest,
   previousDigest: digest("[]"), state: "pending", recordDigest: null
 } : record.transitionHead ?? record.activationHead;
 const withTransitionHead = (record: LibraryRecord, head: ActivationHead): LibraryRecord => {
-  const next: LibraryRecord = { ...record, schemaVersion: 3, transitionHead: head };
+  const next: LibraryRecord = { ...record, schemaVersion: record.schemaVersion === 8 ? 8 : 3, transitionHead: head };
   delete next.activationHead;
   return next;
 };
-const withExistingHead = (record: LibraryRecord, head: ActivationHead): LibraryRecord => record.schemaVersion === 3
+const withExistingHead = (record: LibraryRecord, head: ActivationHead): LibraryRecord => [3, 8].includes(record.schemaVersion)
   ? withTransitionHead(record, head) : { ...record, activationHead: head };
 type Binding = { serverId: string; rootPath: string };
+export type SettledGenerationCatalogProof = {
+  journal: Pick<TransactionJournalStore, "scan" | "scanExisting">;
+  receipts: Pick<OperationStore, "list" | "read" | "readWorldLaunchSeal" | "readWorldStopSeal" |
+    "readWorldStopConfirmation" | "readWorldGenerationSettlement" | "readWorldGenerationAdmission">;
+  registeredExecutionDigest: (binding: Binding) => string | undefined;
+  onInvalid?: (serverId: string) => void;
+};
 const unsafe = () => new DomainError(409, "RECOVERY_REQUIRED", "World identity requires inspection", "world-library-identity-unverified", true);
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const validName = (value: string) => value.length <= 128 && !value.startsWith(".") &&
@@ -83,10 +108,14 @@ export const allocateWorldIdentity = () => `worldv2-${randomUUID()}`;
 
 function checkRecordStructure(record: LibraryRecord, serverId: string): void {
   const head = headOf(record);
-  if ((record.schemaVersion >= 4) !== (record.generation !== undefined) ||
-      (record.schemaVersion >= 5) !== (record.generationExecution !== undefined) ||
+  const reservedGeneration = [4, 5, 6].includes(record.schemaVersion);
+  if ((record.schemaVersion === 8) !== (record.generationGenesis !== undefined && record.generationSettlement !== undefined) ||
+      (record.schemaVersion !== 8 && (record.generationGenesis !== undefined || record.generationSettlement !== undefined)) ||
+      (record.schemaVersion === 8 && record.activationHead !== undefined) ||
+      reservedGeneration !== (record.generation !== undefined) ||
+      [5, 6].includes(record.schemaVersion) !== (record.generationExecution !== undefined) ||
       (record.schemaVersion === 6) !== (record.generationPublication !== undefined) ||
-      ((record.schemaVersion >= 4) && (record.activationHead !== undefined || record.transitionHead !== undefined)) ||
+      (reservedGeneration && (record.activationHead !== undefined || record.transitionHead !== undefined)) ||
       (record.schemaVersion === 1 && head !== undefined) ||
       (record.schemaVersion === 2 && (!record.activationHead || record.transitionHead !== undefined)) ||
       (record.schemaVersion === 3 && (!record.transitionHead || record.activationHead !== undefined)) || (head &&
@@ -113,7 +142,9 @@ function checkRecordStructure(record: LibraryRecord, serverId: string): void {
   }
   const ids = new Set<string>(), liveNames = new Set<string>(), operations = new Set<string>();
   for (const entry of record.entries) {
-    if (entry.origin === "generation" && (record.schemaVersion !== 6 || entry !== record.entries[1])) throw unsafe();
+    if (entry.origin === "generation" && !((record.schemaVersion === 6 && entry === record.entries[1]) ||
+        (record.schemaVersion === 8 && entry.worldId === record.generationGenesis?.worldId &&
+          entry.operationId === record.generationGenesis.executionOperationId))) throw unsafe();
     if (!validName(entry.levelName) || ids.has(entry.worldId) ||
         (entry.origin === "legacy-observation" ? entry.operationId !== null || entry.replacesWorldId !== null || entry.admissionRevision !== null || entry.legacySlotId !== worldIdentity(serverId, entry.levelName)
           : !entry.operationId || !uuid.test(entry.operationId) || entry.admissionRevision === null || entry.legacySlotId !== null) ||
@@ -194,12 +225,6 @@ export function projectGenerationWorldHistory(bytes: Uint8Array,
   return projectGenerationSeedHistory(seed, events);
 }
 
-function generationTransitionSeed(seed: ReturnType<typeof inspectGenerationGenesisSnapshot>) {
-  return { serverId: seed.serverId, catalogId: seed.catalogId, rootIdentity: seed.rootIdentity, activeWorldId: seed.worldId,
-    worlds: [{ worldId: seed.previousWorldId, levelName: seed.previousLevelName, directoryIdentity: seed.previousDirectoryIdentity },
-      { worldId: seed.worldId, levelName: seed.levelName, directoryIdentity: seed.directoryIdentity }] };
-}
-
 function projectGenerationSeedHistory(seed: ReturnType<typeof inspectGenerationGenesisSnapshot>, events: readonly WorldTransitionEvent[]) {
   if (!Array.isArray(events) || events.length > 10_000 || events.some(event => !event || event.transactionId === seed.preparationTransactionId ||
       event.operationId === seed.preparationOperationId || event.operationId === seed.executionOperationId ||
@@ -214,7 +239,7 @@ function projectGenerationSeedHistory(seed: ReturnType<typeof inspectGenerationG
 export function projectGenerationJournalHistory(bytes: Uint8Array,
   expected: Parameters<typeof inspectGenerationGenesisSnapshot>[1], input: readonly TransactionJournalRecord[]) {
   const seed = inspectGenerationGenesisSnapshot(bytes, expected);
-  const records = orderedWorldTransitionRecords(seed.serverId, input, generationTransitionSeed(seed));
+  const records = orderedWorldTransitionRecords(seed.serverId, input, generationTransitionSeed(seed), seed);
   const projection = projectGenerationSeedHistory(seed, records.map(worldTransitionEvent));
   return { records, projection, inspectionOnly: true as const };
 }
@@ -222,7 +247,7 @@ export function projectGenerationJournalHistory(bytes: Uint8Array,
 /** Pure admission-catalog snapshot proof. No current filesystem/anchor or active
  * state proof and no recovery authority. Snapshot bytes are not returned. */
 export function verifyReplacementCatalogSnapshot(bytes: Uint8Array, original: TransactionJournalRecord,
-  originalPrefix: readonly TransactionJournalRecord[]): void {
+  originalPrefix: readonly TransactionJournalRecord[], generation?: GenerationHistoryInput): void {
   const copy = Buffer.from(bytes);
   try {
     const intent = structuredClone(original), value = intent.intent.worldReplacement, prefix = structuredClone(originalPrefix);
@@ -232,16 +257,22 @@ export function verifyReplacementCatalogSnapshot(bytes: Uint8Array, original: Tr
     if (!copy.equals(Buffer.from(text, "utf8")) || !Value.Check(recordSchema, parsed) ||
         (text !== JSON.stringify(parsed) && text !== JSON.stringify(parsed) + "\n")) throw unsafe();
     const catalog = parsed as LibraryRecord; checkRecordStructure(catalog, intent.intent.serverId);
+    if ((catalog.schemaVersion === 8) !== (generation !== undefined)) throw unsafe();
     if (catalog.rootIdentity !== value.rootIdentity || catalog.catalogId !== value.catalogId || catalog.entries.length >= 1000) throw unsafe();
-    const history = orderedWorldTransitionRecords(intent.intent.serverId, prefix), events = history.map(worldTransitionEvent), head = headOf(catalog), last = history.at(-1);
+    const generated = generation ? projectGenerationJournalHistory(generation.bytes, generation.expected, prefix) : undefined;
+    if (generated && (catalog.generationGenesis?.executionOperationId !== generated.projection.genesis.executionOperationId ||
+        catalog.generationGenesis.worldId !== generated.projection.genesis.worldId || catalog.catalogId !== generated.projection.genesis.catalogId ||
+        catalog.rootIdentity !== generated.projection.genesis.rootIdentity)) throw unsafe();
+    const history = generated?.records ?? orderedWorldTransitionRecords(intent.intent.serverId, prefix);
+    const events = history.map(worldTransitionEvent), head = headOf(catalog), last = history.at(-1);
     if (last ? !head || head.state !== "committed" || head.sequence !== history.length || head.transactionId !== last.transactionId ||
         head.intentDigest !== digest(JSON.stringify(last.intent)) || head.previousDigest !== digest(JSON.stringify(history.slice(0, -1))) ||
         head.recordDigest !== digest(JSON.stringify(history)) : head !== undefined) throw unsafe();
-    if ((events.some(event => event.kind === "replacement") && catalog.schemaVersion !== 3) ||
+    if ((events.some(event => event.kind === "replacement") && ![3, 8].includes(catalog.schemaVersion)) ||
         events.some(event => event.rootIdentity !== value.rootIdentity || event.catalogId !== value.catalogId.toLowerCase()) ||
         value.sequence !== history.length + 1 || (last ? value.predecessorTransactionId !== last.transactionId ||
           value.previousWorldId !== events.at(-1)!.next.worldId : value.predecessorTransactionId !== null)) throw unsafe();
-    const projected = projectWorldTransitions(intent.intent.serverId, events);
+    const projected = generated?.projection ?? projectWorldTransitions(intent.intent.serverId, events);
     for (const world of projected.worlds) {
       const entry = catalog.entries.find(item => item.worldId === world.worldId);
       if (!entry || entry.levelName !== world.levelName || entry.directoryIdentity !== world.directoryIdentity || entry.state !== world.state) throw unsafe();
@@ -276,7 +307,7 @@ export class WorldLibraryStore {
   readonly #observed = new Map<string, string>();
   readonly #newDirectories = new Set<string>();
   #tail: Promise<void> = Promise.resolve();
-  constructor(managerRoot: string, private readonly clock: Clock) {
+  constructor(managerRoot: string, private readonly clock: Clock, private readonly settledProof?: SettledGenerationCatalogProof) {
     this.#root = path.join(path.resolve(managerRoot), "world-library");
   }
 
@@ -309,7 +340,8 @@ export class WorldLibraryStore {
     return directory;
   }
 
-  private async read(binding: Binding): Promise<{ record: LibraryRecord; revision: string; fileIdentity: string } | null> {
+  private async read(binding: Binding, terminal: GenerationReadMode = false): Promise<CatalogRead | null> {
+    try {
     const directory = await this.directory(binding);
     let file;
     try { file = await readPrivatePropertiesFile(path.join(directory, "state.json"), 1024 * 1024); }
@@ -326,6 +358,7 @@ export class WorldLibraryStore {
     if (!Value.Check(recordSchema, parsed)) throw unsafe();
     const record = parsed as LibraryRecord;
     checkRecordStructure(record, binding.serverId);
+    const generationHistory = record.schemaVersion === 8 ? await this.inspectSettledCatalogHistory(binding, record, terminal) : undefined;
     if (record.generationExecution) await this.readExecutionAnchor(binding, record.generationExecution);
     if (record.generationPublication) {
       const birth = await this.birthRecord(binding);
@@ -341,7 +374,245 @@ export class WorldLibraryStore {
     const observed = this.#observed.get(binding.serverId);
     if (observed && observed !== revision) throw unsafe();
     this.#observed.set(binding.serverId, revision);
-    return { record, revision, fileIdentity: file.identity };
+    if (record.schemaVersion === 8) {
+      const final = await readPrivatePropertiesFile(path.join(directory, "state.json"), 1024 * 1024);
+      try { if (final.checksum !== revision || final.identity !== file.identity) throw unsafe(); }
+      finally { final.bytes.fill(0); }
+    }
+    generationHistory?.closePublication?.();
+    return { record, revision, fileIdentity: file.identity, ...(generationHistory ? { generationHistory } : {}) };
+    } catch (error) {
+      this.settledProof?.onInvalid?.(binding.serverId);
+      throw error;
+    }
+  }
+
+  private async inspectSettledCatalogHistory(binding: Binding, record: LibraryRecord, terminal: GenerationReadMode = false): Promise<GenerationHistoryInput> {
+    const proof = this.settledProof, ref = record.generationSettlement, genesis = record.generationGenesis;
+    if (!proof || !ref || !genesis || !proof.receipts.readWorldGenerationSettlement || !proof.receipts.readWorldStopConfirmation) throw unsafe();
+    const registered = proof.registeredExecutionDigest(binding);
+    const guard = (): undefined => {
+      if (!registered || proof.registeredExecutionDigest(binding) !== registered) throw unsafe();
+      return undefined;
+    };
+    guard();
+    const sealPath = path.join(path.dirname(this.#root), "operations", `${ref.stopOperationId}.generation-settlement.json`);
+    const sealObject = await generationReferenceObjectWitness(sealPath);
+    const file = await readPrivatePropertiesFile(sealPath, 8192);
+    let settlement: WorldGenerationSettlement;
+    try {
+      settlement = await proof.receipts.readWorldGenerationSettlement(ref.stopOperationId);
+      if (file.checksum !== ref.checksum || sealObject !== ref.objectIdentity ||
+          !file.bytes.equals(Buffer.from(JSON.stringify(settlement) + "\n")) ||
+          await generationReferenceObjectWitness(sealPath) !== sealObject) throw unsafe();
+    } finally { file.bytes.fill(0); }
+    const lifecycle = await readWorldLifecycleStopEvidence(proof.receipts, settlement.startOperationId, ref.stopOperationId);
+    const confirmation = await proof.receipts.readWorldStopConfirmation(ref.stopOperationId);
+    if (!lifecycle || !matchesWorldGenerationSettlement(settlement, lifecycle, confirmation) ||
+        settlement.serverId !== binding.serverId || settlement.catalogId !== record.catalogId || settlement.rootIdentity !== record.rootIdentity ||
+        settlement.registeredExecutionDigest !== registered || settlement.executionOperationId !== genesis.executionOperationId ||
+        settlement.worldId !== genesis.worldId) throw unsafe();
+    const checked = await this.inspectMaturityCatalog(binding, registered!, proof.journal, proof.receipts, guard, lifecycle, genesis.executionOperationId);
+    await this.inspectMaturityPublication(binding, checked, guard, async () => {
+      if (JSON.stringify(await readWorldLifecycleStopEvidence(proof.receipts, settlement.startOperationId, ref.stopOperationId)) !== JSON.stringify(lifecycle)) throw unsafe();
+    }, true);
+    const original = checked.evidence.issued.reference.reference;
+    if (JSON.stringify(checked.result.catalog.generationGenesis) !== JSON.stringify(genesis) ||
+        checked.result.revision !== settlement.catalog.checksum || checked.result.objectIdentity !== settlement.catalog.objectIdentity ||
+        checked.evidence.parent.intent.operationId !== settlement.preparationOperationId ||
+        original.snapshot.checksum !== settlement.genesis.checksum ||
+        checked.evidence.issued.reference.objects.snapshot !== settlement.genesis.objectIdentity) throw unsafe();
+    const scan = await proof.journal.scanExisting();
+    const parent = scan.records.filter(item => item.intent.serverId === binding.serverId && item.intent.operationId === settlement.preparationOperationId);
+    if (scan.issues.some(issue => !issue.serverId || issue.serverId === binding.serverId) || parent.length !== 1 ||
+        digest(JSON.stringify({ locationIdentity: scan.locationIdentity, records: parent.map(item => digest(JSON.stringify(item))).sort() })) !== settlement.journalDigest) throw unsafe();
+    for (const originalEntry of checked.result.catalog.entries) {
+      const current = record.entries.find(entry => entry.worldId === originalEntry.worldId);
+      if (!current || JSON.stringify({ ...current, state: originalEntry.state }) !== JSON.stringify(originalEntry)) throw unsafe();
+    }
+    if ((await proof.receipts.list()).filter(item => item.operation.serverId === binding.serverId && item.worldLifecycle).length !== 2) throw unsafe();
+    const historyInput = { bytes: Buffer.from(JSON.stringify(checked.evidence.snapshot) + "\n"), expected: {
+      serverId: binding.serverId, catalogRevision: original.snapshot.checksum, worldId: genesis.worldId,
+      executionOperationId: genesis.executionOperationId, recordDigest: original.recordDigest } };
+    const pendingImportOperationIds = await this.auditSettledCurrentCatalog(binding, record, historyInput, scan.records, settlement);
+    const terminalRecords = terminal ? await Promise.all([settlement.preparationOperationId, settlement.executionOperationId,
+      settlement.startOperationId, settlement.stopOperationId].map(id => proof.receipts.read!(id))) : undefined;
+    let terminalActive: { checksum: string; objectIdentity: string } | undefined;
+    if (terminal === true) {
+      const slotPath = path.join(path.dirname(this.#root), "active-worlds", `${binding.serverId}.json`);
+      const slotObject = await generationReferenceObjectWitness(slotPath);
+      const slot = await readPrivatePropertiesFile(slotPath, 16 * 1024), installed = checked.evidence.issued.installedSlot;
+      try {
+        const expected = { schemaVersion: 1, serverId: binding.serverId, state: "active",
+          levelName: checked.evidence.issued.seed.levelName, worldId: worldIdentity(binding.serverId, checked.evidence.issued.seed.levelName) };
+        const text = slot.bytes.toString("utf8"), value: unknown = JSON.parse(text);
+        if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 5 ||
+            Object.entries(expected).some(([key, entry]) => (value as Record<string, unknown>)[key] !== entry) ||
+            slot.checksum !== installed.checksum || slot.identity !== installed.identity ||
+            (text !== JSON.stringify(value) && text !== JSON.stringify(value) + "\n") ||
+            await generationReferenceObjectWitness(slotPath) !== slotObject) throw unsafe();
+        terminalActive = { checksum: slot.checksum, objectIdentity: slotObject };
+      } finally { slot.bytes.fill(0); }
+    }
+    const historical = terminal === "successor" ? await this.readHistoricalAdmission(binding, ref.stopOperationId) : undefined;
+    const publication = await inspectGenerationSettlementPublication(path.dirname(this.#root), binding.rootPath,
+      { ...record, schemaVersion: 8 as const, generationGenesis: genesis, generationSettlement: ref },
+      { ...checked.result.catalog, schemaVersion: 8 as const, generationSettlement: ref }, settlement.catalog, guard, terminalRecords, terminalActive, historical?.witness);
+    if (historical) {
+      const ids = [settlement.preparationOperationId, settlement.executionOperationId, settlement.startOperationId, settlement.stopOperationId];
+      const saved = historical.admission;
+      const head = headOf(record);
+      const importOnly = !head && scan.records.some(item => item.intent.serverId === binding.serverId &&
+        item.schemaVersion === 9 && item.state === "committed" && item.intent.worldLibraryImport);
+      if ((!importOnly && head?.state !== "committed") || pendingImportOperationIds.length || !ref.publication ||
+          saved.serverId !== settlement.serverId || saved.worldId !== settlement.worldId || saved.catalogId !== settlement.catalogId ||
+          saved.rootIdentity !== settlement.rootIdentity || saved.registeredExecutionDigest !== settlement.registeredExecutionDigest ||
+          saved.guardBackupId !== checked.evidence.issued.seed.guardBackupId ||
+          saved.preparationOperationId !== ids[0] || saved.executionOperationId !== ids[1] ||
+          saved.startOperationId !== ids[2] || saved.stopOperationId !== ids[3] ||
+          saved.settlement.checksum !== ref.checksum || saved.settlement.objectIdentity !== ref.objectIdentity ||
+          JSON.stringify(saved.catalog) !== JSON.stringify(publication.initialCatalog) ||
+          JSON.stringify(saved.publication) !== JSON.stringify(ref.publication) ||
+          JSON.stringify(saved.completion) !== JSON.stringify(publication.completion) ||
+          JSON.stringify(saved.genesis) !== JSON.stringify(settlement.genesis) ||
+          saved.activeSlot.checksum !== checked.evidence.issued.installedSlot.checksum ||
+          !terminalRecords || saved.rawRecords.some((raw, index) => raw.operationId !== ids[index] ||
+            raw.digest !== digest(JSON.stringify(terminalRecords[index])))) throw unsafe();
+    }
+    const final = await readPrivatePropertiesFile(sealPath, 8192);
+    try { if (final.checksum !== file.checksum || final.identity !== file.identity || await generationReferenceObjectWitness(sealPath) !== sealObject) throw unsafe(); }
+    finally { final.bytes.fill(0); }
+    guard();
+    return { ...historyInput, pendingImportOperationIds, closePublication: publication.close,
+      ...(historical ? { historicalAdmission: historical.admission } : {}),
+      ...(terminalActive ? { terminalEvidence: { catalog: publication.catalog, completion: publication.completion, activeSlot: terminalActive,
+        initialCatalog: structuredClone(checked.result.catalog) } } : {}) };
+  }
+
+  private async readHistoricalAdmission(binding: Binding, stopId: string) {
+    const receipts = this.settledProof?.receipts;
+    if (!receipts?.readWorldGenerationAdmission) throw unsafe();
+    const { objectIdentity, ...admission } = await receipts.readWorldGenerationAdmission(stopId);
+    const file = path.join(path.dirname(this.#root), "operations", `${stopId}.generation-admission.json`);
+    const saved = await readPrivatePropertiesFile(file, 64 * 1024);
+    try {
+      // Own the exact serialized admission before the publication fence pins it.
+      const value = JSON.parse(saved.bytes.toString("utf8"));
+      const { objectIdentity: savedObject, ...input } = value;
+      if (!validWorldGenerationAdmissionInput(admission) || admission.serverId !== binding.serverId || savedObject !== objectIdentity ||
+          !saved.bytes.equals(Buffer.from(JSON.stringify(value) + "\n")) ||
+          JSON.stringify(input) !== JSON.stringify(admission) ||
+          await generationReferenceObjectWitness(file) !== objectIdentity) throw unsafe();
+      return { admission, witness: { checksum: saved.checksum, objectIdentity } };
+    } finally { saved.bytes.fill(0); }
+  }
+
+  /** Historical admission for a committed successor catalog. Current slot
+   * eligibility and the recovery cause set are verified by the consumer. */
+  async inspectSuccessorAdmission(binding: Binding, expectedRevision: string) {
+    const target = structuredClone(binding);
+    return this.exclusive(async () => {
+      const current = await this.read(target, "successor");
+      const history = current?.generationHistory;
+      if (!current || current.revision !== expectedRevision || !history?.historicalAdmission || !history.closePublication) throw unsafe();
+      history.closePublication();
+      return { admission: structuredClone(history.historicalAdmission), close: history.closePublication, inspectionOnly: true as const };
+    });
+  }
+
+  private async auditSettledCurrentCatalog(binding: Binding, record: LibraryRecord, input: GenerationHistoryInput,
+    allRecords: readonly TransactionJournalRecord[], settlement: WorldGenerationSettlement) {
+    const scoped = allRecords.filter(item => item.intent.serverId === binding.serverId), head = headOf(record);
+    const pendingImports = scoped.filter(item => item.intent.worldLibraryImport && item.state !== "committed");
+    if (pendingImports.some(item => item.state !== "active")) throw unsafe();
+    const activeTransitions = scoped.filter(item => item.state === "active" && (item.intent.worldActivation || item.intent.worldReplacement));
+    const pending = head?.state === "pending" ? scoped.filter(item => item.transactionId.toLowerCase() === head.transactionId.toLowerCase()) : activeTransitions;
+    if (pending.length > 1 || (head?.state === "pending" && (pending.length !== 1 || !["active", "committed"].includes(pending[0]!.state))) ||
+        activeTransitions.some(item => item !== pending[0])) throw unsafe();
+    const prefix = scoped.filter(item => item !== pending[0]);
+    const { records: history, projection } = projectGenerationJournalHistory(input.bytes, input.expected, prefix);
+    if (history.some(item => [settlement.preparationOperationId, settlement.executionOperationId, settlement.startOperationId,
+      settlement.stopOperationId].includes(item.intent.operationId.toLowerCase()))) throw unsafe();
+    for (const item of history) {
+      const activation = item.intent.worldActivation;
+      if (!activation || activation.sourceGuard || activation.sourceGeneration) continue;
+      const sources = scoped.filter(record => record.transactionId.toLowerCase() === activation.sourceImportTransactionId?.toLowerCase());
+      if (sources.length !== 1 || sources[0]!.schemaVersion !== 9 || sources[0]!.state !== "committed" ||
+          sources[0]!.intent.worldLibraryImport?.worldId !== activation.worldId ||
+          sources[0]!.intent.worldLibraryImport?.importedChecksum !== activation.sourceImportChecksum) throw unsafe();
+    }
+    if (head?.state !== "pending") this.checkHead(head, history);
+    if (pending.length) {
+      const next = pending[0]!, value = next.intent.worldActivation ?? next.intent.worldReplacement, last = history.at(-1);
+      if (!value || value.catalogId !== record.catalogId || value.rootIdentity !== record.rootIdentity ||
+          value.sequence !== history.length + 1 ||
+          (head?.state === "pending" ? head.sequence !== value.sequence || head.intentDigest !== digest(JSON.stringify(next.intent)) ||
+            head.previousDigest !== digest(JSON.stringify(history)) || head.recordDigest !== null : value.libraryRevision !== digest(JSON.stringify(record) + "\n")) ||
+          (value.predecessorTransactionId?.toLowerCase() ?? null) !== (last?.transactionId.toLowerCase() ?? null) ||
+          value.previousWorldId !== projection.activeWorldId ||
+          [settlement.preparationOperationId, settlement.executionOperationId, settlement.startOperationId, settlement.stopOperationId].includes(next.intent.operationId.toLowerCase()) ||
+          next.transactionId.toLowerCase() === projection.genesis.preparationTransactionId || value.guardBackupId.toLowerCase() === projection.genesis.guardBackupId) throw unsafe();
+      if (next.state === "committed") projectGenerationJournalHistory(input.bytes, input.expected, scoped);
+    }
+    for (const world of projection.worlds) {
+      const entry = record.entries.find(item => item.worldId === world.worldId);
+      if (!entry || entry.levelName !== world.levelName || entry.directoryIdentity !== world.directoryIdentity || entry.state !== world.state) throw unsafe();
+    }
+    for (const entry of record.entries) {
+      if (entry.state === "retired" && !projection.retiredWorldIds.includes(entry.worldId)) throw unsafe();
+      if (entry.replacesWorldId !== null) {
+        const owners = history.filter(item => item.intent.worldReplacement?.worldId === entry.worldId);
+        if (owners.length !== 1 || owners[0]!.intent.operationId.toLowerCase() !== entry.operationId ||
+            owners[0]!.intent.worldReplacement!.previousWorldId !== entry.replacesWorldId ||
+            owners[0]!.intent.worldReplacement!.libraryRevision !== entry.admissionRevision) throw unsafe();
+      }
+      if (entry.origin === "import" && entry.replacesWorldId === null) {
+        const births = scoped.filter(item => item.intent.worldLibraryImport?.worldId === entry.worldId);
+        const birth = births[0], imported = birth?.intent.worldLibraryImport;
+        if (entry.origin !== "import" || entry.replacesWorldId !== null || births.length !== 1 ||
+            birth?.schemaVersion !== 9 || !["committed", "active"].includes(birth.state) || birth.intent.operationId !== entry.operationId ||
+            imported?.rootIdentity !== record.rootIdentity || imported.targetName !== entry.levelName || imported.libraryRevision !== entry.admissionRevision) throw unsafe();
+        if (birth.state === "active") {
+          if (entry.state !== "present") throw unsafe();
+          const names = ["identity-intent-persisted", "independent-workspace-created", "independent-world-staged", "independent-world-install-intent", "independent-world-installed", "independent-identity-installed"];
+          if (![5, 6].includes(birth.checkpoints.length) || birth.checkpoints.some((point, index) => point.name !== names[index] ||
+              point.sequence !== index + 1 || (index === 0 || index === 3 ? point.details !== undefined : point.details?.resourceId !== entry.worldId))) throw unsafe();
+          const workspace = birth.checkpoints[1]!.details!, identity = birth.checkpoints[5]?.details;
+          const staged = birth.checkpoints[2]!.details!, installed = birth.checkpoints[4]!.details!;
+          if (staged.checksumSha256 !== imported.importedChecksum || installed.checksumSha256 !== imported.importedChecksum ||
+              !staged.filesystemIdentity || staged.filesystemIdentity !== installed.filesystemIdentity ||
+              !workspace.filesystemIdentity || workspace.checksumSha256 !== undefined || identity &&
+                (identity.checksumSha256 !== imported.importedChecksum || identity.filesystemIdentity !== undefined) ||
+              await directoryObjectIdentity(path.join(binding.rootPath, imported.workspaceName)) !== workspace.filesystemIdentity ||
+              await directoryObjectIdentity(path.join(binding.rootPath, entry.levelName)) !== installed.filesystemIdentity) throw unsafe();
+        }
+      } else if (!projection.worlds.some(world => world.worldId === entry.worldId)) throw unsafe();
+      // A pending identity-changing transaction exposes no ordinary ready view.
+      // Its owning executor independently verifies staged/preserved objects.
+      if (head?.state !== "pending" && entry.state === "present" && await this.physical(binding, entry.levelName) !== entry.directoryIdentity) throw unsafe();
+    }
+    for (const birth of scoped.filter(item => item.state === "committed" && item.intent.worldLibraryImport)) {
+      if (!record.entries.some(entry => entry.worldId === birth.intent.worldLibraryImport!.worldId && entry.operationId === birth.intent.operationId)) throw unsafe();
+    }
+    return [...pendingImports.map(item => item.intent.operationId), ...(head?.state !== "pending" ? pending.map(item => item.intent.operationId) : [])];
+  }
+
+  private transitionHistory(current: CatalogRead, records: readonly TransactionJournalRecord[]) {
+    if (current.generationHistory) return projectGenerationJournalHistory(current.generationHistory.bytes, current.generationHistory.expected, records);
+    const ordered = orderedWorldTransitionRecords(current.record.serverId, records);
+    return { records: ordered, projection: projectWorldTransitions(current.record.serverId, ordered.map(worldTransitionEvent)), inspectionOnly: true as const };
+  }
+
+  /** Backend-only immutable history input. Acquired under the owning instance
+   * lease from the fully verified catalog, never from a request or snapshot. */
+  async generationHistoryForReplacement(binding: Binding, auditRecords?: readonly TransactionJournalRecord[]) {
+    return this.exclusive(async () => {
+      const current = await this.read(binding);
+      if (!current) throw unsafe();
+      if (auditRecords) this.checkActivationHead(binding.serverId, current, auditRecords);
+      const history = current.generationHistory;
+      return history ? { bytes: Uint8Array.from(history.bytes), expected: structuredClone(history.expected) } : undefined;
+    });
   }
 
   private async physical(binding: Binding, levelName: string): Promise<string> {
@@ -357,6 +628,10 @@ export class WorldLibraryStore {
   }
 
   private async commit(binding: Binding, record: LibraryRecord, previous: string | null, expectedFileIdentity?: string): Promise<string> {
+    return (await this.commitWithReadback(binding, record, previous, expectedFileIdentity)).revision;
+  }
+
+  private async commitWithReadback(binding: Binding, record: LibraryRecord, previous: string | null, expectedFileIdentity?: string) {
     const current = await this.read(binding);
     if ((current?.revision ?? null) !== previous || (expectedFileIdentity !== undefined && current?.fileIdentity !== expectedFileIdentity) || record.entries.length > 1000 ||
         record.rootIdentity !== await backupDirectoryIdentity(binding.rootPath)) throw unsafe();
@@ -379,7 +654,7 @@ export class WorldLibraryStore {
     const saved = await this.read(binding);
     if (!saved || saved.revision !== digest(JSON.stringify(record) + "\n")) throw unsafe();
     this.#newDirectories.delete(binding.serverId);
-    return saved.revision;
+    return { revision: saved.revision, fileIdentity: saved.fileIdentity };
   }
 
   /** One-time observation only after the legacy reconciler has accepted active state. */
@@ -745,7 +1020,7 @@ export class WorldLibraryStore {
 
   private async initialMaturityEvidence(binding: Binding, executionId: string, issuerProof: unknown,
     registeredExecutionDigest: string, journal: Pick<TransactionJournalStore, "scan">, receipts: Pick<OperationStore, "list">,
-    authorize: () => undefined, lifecycle?: CatalogLifecycleEvidence) {
+    authorize: () => undefined, lifecycle?: CatalogLifecycleEvidence, historicalSettlement = false) {
     const guard = () => {
       if (typeof authorize !== "function") throw unsafe();
       const result: unknown = authorize();
@@ -766,8 +1041,10 @@ export class WorldLibraryStore {
         snapshot = JSON.parse(saved.bytes.toString("utf8")) as LibraryRecord;
       } finally { saved.bytes.fill(0); }
       guard();
-      const scan = await journal.scan(), scoped = scan.records.filter(record => record.intent.serverId === binding.serverId), parent = scoped[0];
-      if (scan.issues.some(issue => !issue.serverId || issue.serverId === binding.serverId) || scoped.length !== 1 || !parent ||
+      const scan = await journal.scan(), scoped = scan.records.filter(record => record.intent.serverId === binding.serverId);
+      const parents = historicalSettlement ? scoped.filter(record => record.intent.operationId === issued.seed.preparationOperationId) : scoped;
+      const parent = parents[0];
+      if (scan.issues.some(issue => !issue.serverId || issue.serverId === binding.serverId) || parents.length !== 1 || !parent ||
           digest(JSON.stringify(parent)) !== original.recordDigest) throw unsafe();
       const g = verifyPublishedSnapshot(snapshot, parent);
       if (g.serverId !== binding.serverId || g.operationId !== issued.seed.preparationOperationId || g.worldId !== original.worldId ||
@@ -789,9 +1066,9 @@ export class WorldLibraryStore {
       }
       const otherPending = currentReceipts.some(record => record.operation.serverId === binding.serverId &&
         !allowed.has(record.operation.id) && ((lifecycle && record.worldLifecycle !== undefined) ||
-          ["queued", "running", "interrupted"].includes(record.operation.state)));
+          (!historicalSettlement && ["queued", "running", "interrupted"].includes(record.operation.state))));
       if (otherPending) throw unsafe(); guard();
-      return { snapshot, issued, birth, parent: structuredClone(parent), recordsDigest: digest(JSON.stringify(scoped)) };
+      return { snapshot, issued, birth, parent: structuredClone(parent), recordsDigest: digest(JSON.stringify(parents)) };
     };
     const initial = await read();
     return { ...initial, guard, recheck: async () => { if (JSON.stringify(await read()) !== JSON.stringify(initial)) throw unsafe(); } };
@@ -846,7 +1123,7 @@ export class WorldLibraryStore {
   }
 
   private async inspectMaturityPublication(binding: Binding, checked: Awaited<ReturnType<WorldLibraryStore["inspectMaturityCatalog"]>>,
-    authorize: () => undefined, recheckLifecycle: () => Promise<void>) {
+    authorize: () => undefined, recheckLifecycle: () => Promise<void>, retainedBeforeSettlement: boolean | "retained-gap" = false) {
     const { result, evidence } = checked;
     const { catalogId, rootIdentity, generationGenesis } = result.catalog;
     await inspectInitialMaturityPublicationMetadata(path.dirname(this.#root), binding, {
@@ -858,14 +1135,17 @@ export class WorldLibraryStore {
     }, async () => {
       await evidence.recheck();
       await recheckLifecycle();
-    }, authorize);
+    }, authorize, retainedBeforeSettlement);
   }
 
   private async inspectMaturityCatalog(binding: Binding, registeredExecutionDigest: string,
     journal: Pick<TransactionJournalStore, "scan">, receipts: Pick<OperationStore, "list">, authorize: () => undefined,
-    lifecycle?: CatalogLifecycleEvidence) {
+    lifecycle?: CatalogLifecycleEvidence, retainedExecutionId?: string) {
       const directory = await this.directory(binding), directoryIdentity = await backupDirectoryIdentity(directory);
-      const file = path.join(directory, "state.json"), object = await generationReferenceObjectWitness(file);
+      if (retainedExecutionId !== undefined && !uuid.test(retainedExecutionId)) throw unsafe();
+      const file = retainedExecutionId === undefined ? path.join(directory, "state.json") :
+        path.join(path.dirname(this.#root), "active-worlds", `${binding.serverId}.${retainedExecutionId}.generation-settled-before.json`);
+      const object = await generationReferenceObjectWitness(file);
       const saved = await readPrivatePropertiesFile(file, 1024 * 1024);
       let catalog: InitialMatureCatalog;
       try {
@@ -873,6 +1153,7 @@ export class WorldLibraryStore {
         if (!saved.bytes.equals(Buffer.from(text, "utf8")) || !Value.Check(initialMatureSchema, value) ||
             text !== JSON.stringify(value) + "\n" || value.serverId !== binding.serverId) throw unsafe();
         catalog = structuredClone(value);
+        if (retainedExecutionId !== undefined && catalog.generationGenesis.executionOperationId !== retainedExecutionId) throw unsafe();
       } finally { saved.bytes.fill(0); }
       if (lifecycle) {
         const stop = lifecycle.stop.worldLifecycle;
@@ -886,7 +1167,7 @@ export class WorldLibraryStore {
             lifecycle.revision.stopIntentDigest !== digest(JSON.stringify(lifecycle.stop))) throw unsafe();
       }
       const evidence = await this.initialMaturityEvidence(binding, catalog.generationGenesis.executionOperationId,
-        catalog.generationGenesis.issuer, registeredExecutionDigest, journal, receipts, authorize, lifecycle);
+        catalog.generationGenesis.issuer, registeredExecutionDigest, journal, receipts, authorize, lifecycle, retainedExecutionId !== undefined);
       if (catalog.catalogId !== evidence.snapshot.catalogId || catalog.rootIdentity !== evidence.snapshot.rootIdentity ||
           catalog.generationGenesis.worldId !== evidence.issued.seed.worldId ||
           JSON.stringify(catalog.entries) !== JSON.stringify(evidence.snapshot.entries)) throw unsafe();
@@ -944,6 +1225,154 @@ export class WorldLibraryStore {
         genesis: { checksum: checked.evidence.issued.reference.reference.snapshot.checksum,
           objectIdentity: checked.evidence.issued.reference.objects.snapshot }, inspectionOnly: true as const };
     }).catch(() => { throw unsafe(); });
+  }
+
+  /** Explicit backend publication under the owning stopped-instance inspection
+   * lease. Physical validation is supplied by the existing lifecycle verifier.
+   * This publishes a readable catalog only, never terminal status or unlock. */
+  async publishStoppedGenerationSettlement(binding: Binding, stopOperationId: string,
+    authorize: () => undefined, verifyPhysical: (evidence: CatalogLifecycleEvidence, levelName: string) => Promise<void>) {
+    binding = structuredClone(binding);
+    return this.exclusive(async () => {
+      const proof = this.settledProof, registered = proof?.registeredExecutionDigest(binding);
+      if (!proof || !registered || !proof.receipts.readWorldGenerationSettlement || !proof.receipts.readWorldStopConfirmation) throw unsafe();
+      const guard = (): undefined => {
+        const result: unknown = authorize();
+        if (result !== undefined) { void Promise.resolve(result).catch(() => undefined); throw unsafe(); }
+        if (proof.registeredExecutionDigest(binding) !== registered) throw unsafe();
+        return undefined;
+      };
+      guard();
+      const settlement = await proof.receipts.readWorldGenerationSettlement(stopOperationId);
+      const lifecycle = await readWorldLifecycleStopEvidence(proof.receipts, settlement.startOperationId, stopOperationId);
+      if (!lifecycle || settlement.serverId !== binding.serverId || settlement.stopOperationId !== stopOperationId ||
+          settlement.registeredExecutionDigest !== registered ||
+          !matchesWorldGenerationSettlement(settlement, lifecycle, await proof.receipts.readWorldStopConfirmation(stopOperationId))) throw unsafe();
+      const sealPath = path.join(path.dirname(this.#root), "operations", `${stopOperationId}.generation-settlement.json`);
+      const sealed = await readPrivatePropertiesFile(sealPath, 8192), objectIdentity = await generationReferenceObjectWitness(sealPath);
+      try { if (!sealed.bytes.equals(Buffer.from(JSON.stringify(settlement) + "\n"))) throw unsafe(); }
+      finally { sealed.bytes.fill(0); }
+      const retainedFile = path.join(path.dirname(this.#root), "active-worlds",
+        `${binding.serverId}.${settlement.executionOperationId}.generation-settled-before.json`);
+      let retained = false;
+      try { await lstat(retainedFile); retained = true; }
+      catch (error) { if (!missingFile(error)) throw error; }
+      if (retained) {
+        // Read-only source selection, not continuation authority. The publisher
+        // below validates the exact canonical intent and all phase controls
+        // before performing any write or rename.
+        await lstat(path.join(path.dirname(this.#root), "active-worlds",
+          `${binding.serverId}.${settlement.executionOperationId}.generation-settlement.json`));
+      }
+      const initial = await this.inspectMaturityCatalog(binding, registered, proof.journal, proof.receipts, guard, lifecycle,
+        retained ? settlement.executionOperationId : undefined);
+      if (initial.result.revision !== settlement.catalog.checksum || initial.result.objectIdentity !== settlement.catalog.objectIdentity ||
+          initial.result.catalog.generationGenesis.executionOperationId !== settlement.executionOperationId ||
+          initial.evidence.parent.intent.operationId !== settlement.preparationOperationId ||
+          initial.evidence.issued.reference.reference.snapshot.checksum !== settlement.genesis.checksum ||
+          initial.evidence.issued.reference.objects.snapshot !== settlement.genesis.objectIdentity) throw unsafe();
+      const entry = initial.result.catalog.entries.find(item => item.worldId === settlement.worldId && item.state === "present");
+      if (!entry) throw unsafe();
+      const check = async (phase: "before" | "retained" | "published") => {
+        guard();
+        const checked = await this.inspectMaturityCatalog(binding, registered, proof.journal, proof.receipts, guard, lifecycle,
+          phase === "before" ? undefined : settlement.executionOperationId);
+        if (JSON.stringify(checked.result) !== JSON.stringify(initial.result)) throw unsafe();
+        await this.inspectMaturityPublication(binding, checked, guard, async () => {
+          if (JSON.stringify(await readWorldLifecycleStopEvidence(proof.receipts, settlement.startOperationId, stopOperationId)) !== JSON.stringify(lifecycle)) throw unsafe();
+        }, phase === "retained" ? "retained-gap" : phase === "published");
+        if (JSON.stringify(await proof.receipts.readWorldGenerationSettlement!(stopOperationId)) !== JSON.stringify(settlement) ||
+            !matchesWorldGenerationSettlement(settlement, lifecycle, await proof.receipts.readWorldStopConfirmation!(stopOperationId))) throw unsafe();
+        await verifyPhysical(structuredClone(lifecycle), entry.levelName);
+        guard();
+      };
+      const candidate = { ...initial.result.catalog, schemaVersion: 8 as const,
+        generationSettlement: { stopOperationId, checksum: sealed.checksum, objectIdentity } };
+      await publishGenerationSettlementCatalog(path.dirname(this.#root), binding.rootPath, candidate, settlement.catalog, guard, check);
+      const file = await readPrivatePropertiesFile(path.join(this.#root, binding.serverId, "state.json"), 1024 * 1024);
+      file.bytes.fill(0);
+      // The dedicated publisher changes this store's observed revision only
+      // after its evidence protocol completed. Normal read still revalidates it.
+      this.#observed.set(binding.serverId, file.checksum);
+      const current = await this.read(binding);
+      if (!current || current.record.schemaVersion !== 8) throw unsafe();
+      await verifyPhysical(structuredClone(lifecycle), entry.levelName);
+      guard(); current.generationHistory?.closePublication?.();
+      return { serverId: binding.serverId, worldId: settlement.worldId, stopOperationId,
+        catalogRevision: current.revision, catalogPublished: true as const, recoveryRequired: true as const };
+    }).catch(() => { throw unsafe(); });
+  }
+
+  /** Dedicated terminal projection input. The caller retains its instance
+   * inspection lease; this read-only proof never releases recovery. */
+  async inspectSettledGenerationTerminal(binding: Binding, stopOperationId: string, authorize: () => undefined,
+    verifyPhysical: (evidence: CatalogLifecycleEvidence, levelName: string) => Promise<void>, requireAdmission = false) {
+    binding = structuredClone(binding);
+    const proof = this.settledProof;
+    if (!proof?.receipts.readWorldGenerationSettlement) throw unsafe();
+    let baseline: string | undefined, expectedSettlement: WorldGenerationSettlement | undefined;
+    let finalClose: (() => void) | undefined, guardBackupId: string | undefined, levelName: string | undefined;
+    let admission: WorldGenerationAdmissionInput | undefined;
+    let admissionPresent = false;
+    const recheck = () => this.exclusive(async () => {
+      authorize();
+      const current = await this.read(binding, true), genesis = current?.generationHistory;
+      if (!current || current.record.schemaVersion !== 8 || !genesis || headOf(current.record) ||
+          current.record.generationSettlement?.stopOperationId !== stopOperationId ||
+          genesis.pendingImportOperationIds?.length || (baseline !== undefined && baseline !== current.revision)) throw unsafe();
+      const settlement = await proof.receipts.readWorldGenerationSettlement!(stopOperationId);
+      if (expectedSettlement && JSON.stringify(expectedSettlement) !== JSON.stringify(settlement)) throw unsafe();
+      const lifecycle = await readWorldLifecycleStopEvidence(proof.receipts, settlement.startOperationId, stopOperationId);
+      const entry = current.record.entries.find(item => item.worldId === settlement.worldId && item.state === "present");
+      if (!lifecycle || !entry) throw unsafe();
+      const seed = inspectGenerationGenesisSnapshot(genesis.bytes, genesis.expected);
+      if (guardBackupId !== undefined && guardBackupId !== seed.guardBackupId) throw unsafe();
+      const terminal = genesis.terminalEvidence, reference = current.record.generationSettlement;
+      if (!terminal || !reference?.publication) throw unsafe();
+      const ids = [settlement.preparationOperationId, settlement.executionOperationId, settlement.startOperationId, settlement.stopOperationId] as const;
+      const raw = await Promise.all(ids.map(id => proof.receipts.read!(id)));
+      const candidate: WorldGenerationAdmissionInput = { schemaVersion: 1, phase: "generation-management-admitted",
+        serverId: settlement.serverId, worldId: settlement.worldId, catalogId: settlement.catalogId, rootIdentity: settlement.rootIdentity,
+        registeredExecutionDigest: settlement.registeredExecutionDigest, guardBackupId: seed.guardBackupId,
+        preparationOperationId: ids[0], executionOperationId: ids[1], startOperationId: ids[2], stopOperationId: ids[3],
+        settlement: { checksum: reference.checksum, objectIdentity: reference.objectIdentity }, catalog: terminal.catalog,
+        publication: reference.publication, completion: terminal.completion, genesis: settlement.genesis, activeSlot: terminal.activeSlot,
+        rawRecords: raw.map((record, index) => ({ operationId: ids[index]!, digest: digest(JSON.stringify(record)) })) as WorldGenerationAdmissionInput["rawRecords"] };
+      if (!validWorldGenerationAdmissionInput(candidate) || (admission && JSON.stringify(admission) !== JSON.stringify(candidate))) throw unsafe();
+      let close = genesis.closePublication;
+      let present = false;
+      const admissionFile = path.join(path.dirname(this.#root), "operations", `${stopOperationId}.generation-admission.json`);
+      let admissionExists = false;
+      try { await lstat(admissionFile); admissionExists = true; }
+      catch (error) { if (!missingFile(error)) throw error; }
+      if (admissionExists) {
+        if (!proof.receipts.readWorldGenerationAdmission) throw unsafe();
+        const saved = await proof.receipts.readWorldGenerationAdmission(stopOperationId);
+        const { objectIdentity, ...input } = saved;
+        if (JSON.stringify(input) !== JSON.stringify(candidate)) throw unsafe();
+        const file = await readPrivatePropertiesFile(admissionFile, 64 * 1024);
+        try {
+          if (!file.bytes.equals(Buffer.from(JSON.stringify(saved) + "\n")) || await generationReferenceObjectWitness(admissionFile) !== objectIdentity) throw unsafe();
+          const closed = await inspectGenerationSettlementPublication(path.dirname(this.#root), binding.rootPath,
+            { ...current.record, schemaVersion: 8 as const, generationGenesis: current.record.generationGenesis!, generationSettlement: reference },
+            { ...terminal.initialCatalog, schemaVersion: 8 as const, generationSettlement: reference }, settlement.catalog, authorize,
+            raw, terminal.activeSlot, { checksum: file.checksum, objectIdentity });
+          close = closed.close; present = true;
+        } finally { file.bytes.fill(0); }
+      }
+      if (requireAdmission && !present) throw unsafe();
+      await verifyPhysical(lifecycle, entry.levelName);
+      authorize(); genesis.closePublication?.(); close?.();
+      baseline = current.revision; expectedSettlement = structuredClone(settlement);
+      guardBackupId = seed.guardBackupId; levelName = entry.levelName; finalClose = close; admission = structuredClone(candidate); admissionPresent = present;
+    });
+    await recheck();
+    if (!expectedSettlement || !guardBackupId || !finalClose || !levelName || !admission) throw unsafe();
+    return { settlement: structuredClone(expectedSettlement), guardBackupId, levelName, admission: structuredClone(admission),
+      hasAdmission: () => admissionPresent,
+      validateAdmission: (value: unknown) => validWorldGenerationAdmissionInput(value) && JSON.stringify(value) === JSON.stringify(admission), recheck, close: () => {
+      authorize(); if (!finalClose) throw unsafe(); finalClose();
+    } };
   }
 
   /** Publish a pending entry only during the original verified live execution.
@@ -1021,14 +1450,17 @@ export class WorldLibraryStore {
           value.libraryRevision !== expectedRevision ||
           intent.state !== "active" || intent.checkpoints.length !== 0 || value.catalogId !== current.record.catalogId ||
           value.rootIdentity !== current.record.rootIdentity) throw unsafe();
-      const history = orderedActivationHistory(binding.serverId, committedHistory), head = headOf(current.record);
+      const history = current.generationHistory ? this.transitionHistory(current, committedHistory).records : orderedActivationHistory(binding.serverId, committedHistory);
+      const head = headOf(current.record);
       this.checkHead(head, history);
       const previous = history.at(-1);
       if (value.sequence !== history.length + 1 || (previous ? value.predecessorTransactionId !== previous.transactionId ||
-          value.previousWorldId !== previous.intent.worldActivation!.worldId : value.predecessorTransactionId !== null)) throw unsafe();
+          value.previousWorldId !== (current.generationHistory ? worldTransitionEvent(previous).next.worldId : previous.intent.worldActivation!.worldId)
+          : value.predecessorTransactionId !== null)) throw unsafe();
       // Validate the proposed transition structurally without asserting that it
       // has physically completed or publishing a committed journal record.
-      orderedActivationHistory(binding.serverId, [...history, { ...intent, state: "committed" }]);
+      if (current.generationHistory) this.transitionHistory(current, [...history, { ...intent, state: "committed" }]);
+      else orderedActivationHistory(binding.serverId, [...history, { ...intent, state: "committed" }]);
       for (const [id, name, directory] of [[value.previousWorldId, value.previousName, value.currentDirectoryIdentity],
         [value.worldId, value.nextName, value.targetDirectoryIdentity]]) {
         const entry = current.record.entries.find(item => item.worldId === id && item.state === "present");
@@ -1080,7 +1512,7 @@ export class WorldLibraryStore {
           !uuid.test(value.guardBackupId.toLowerCase()) || !value.worldId.startsWith("worldv2-") || !uuid.test(value.worldId.slice(8)) ||
           current.record.entries.length >= 1000 || current.record.entries.some(entry => entry.worldId === value.worldId ||
             entry.operationId === intent.intent.operationId.toLowerCase())) throw unsafe();
-      const history = orderedWorldTransitionRecords(binding.serverId, records), events = history.map(worldTransitionEvent);
+      const history = this.transitionHistory(current, records).records, events = history.map(worldTransitionEvent);
       this.checkHead(headOf(current.record), history);
       const last = events.at(-1);
       if (value.sequence !== history.length + 1 || (last ? value.predecessorTransactionId?.toLowerCase() !== last.transactionId ||
@@ -1103,7 +1535,10 @@ export class WorldLibraryStore {
    * before this publication leaves pending evidence, never an accepted prefix. */
   async completeReplacement(binding: Binding, expectedRevision: string, originalRecords: readonly TransactionJournalRecord[],
     installed: { phase: "installed-files"; recordDigest: string; recheck: () => Promise<void> }): Promise<string> {
-    const records = structuredClone(originalRecords), history = orderedWorldTransitionRecords(binding.serverId, records), last = history.at(-1);
+    const records = structuredClone(originalRecords);
+    const initial = await this.exclusive(() => this.read(binding));
+    if (!initial) throw unsafe();
+    const history = this.transitionHistory(initial, records).records, last = history.at(-1);
     const value = last?.intent.worldReplacement;
     if (!last || last.schemaVersion !== 13 || !value?.approval || installed.phase !== "installed-files" ||
         installed.recordDigest !== digest(JSON.stringify(last)) || typeof installed.recheck !== "function") throw unsafe();
@@ -1113,7 +1548,7 @@ export class WorldLibraryStore {
     await verify();
     const published = await this.exclusive(async () => {
       const current = await this.read(binding), head = current ? headOf(current.record) : undefined;
-      if (!current || current.revision !== expectedRevision || current.record.schemaVersion !== 3 || !head || head.state !== "pending" ||
+      if (!current || current.revision !== expectedRevision || ![3, 8].includes(current.record.schemaVersion) || !head || head.state !== "pending" ||
           head.sequence !== history.length || head.transactionId !== last.transactionId || head.intentDigest !== digest(JSON.stringify(last.intent)) ||
           head.previousDigest !== digest(JSON.stringify(history.slice(0, -1))) || value.catalogId !== current.record.catalogId ||
           value.rootIdentity !== current.record.rootIdentity) throw unsafe();
@@ -1123,7 +1558,7 @@ export class WorldLibraryStore {
       try {
         const checkpoint = markers("replacement-catalog-before-verified");
         if (copy.identity !== checkpoint.filesystemIdentity || copy.checksum !== checkpoint.checksumSha256) throw unsafe();
-        verifyReplacementCatalogSnapshot(copy.bytes, last, history.slice(0, -1));
+        verifyReplacementCatalogSnapshot(copy.bytes, last, history.slice(0, -1), current.generationHistory);
         const before = JSON.parse(copy.bytes.toString("utf8")) as LibraryRecord;
         if (JSON.stringify(before.entries) !== JSON.stringify(current.record.entries)) throw unsafe();
       } finally { copy.bytes.fill(0); }
@@ -1135,11 +1570,8 @@ export class WorldLibraryStore {
       entries.push({ worldId: value.worldId, levelName: value.levelName, state: "present", origin: "import", createdAt: this.clock.now().toISOString(),
         legacySlotId: null, legacyBackupAssociation: "unverified", directoryIdentity: nextDirectory, operationId: last.intent.operationId.toLowerCase(),
         replacesWorldId: value.previousWorldId, admissionRevision: value.libraryRevision });
-      const revision = await this.commit(binding, withTransitionHead({ ...current.record, entries }, { ...head, state: "committed", recordDigest: digest(JSON.stringify(history)) }),
+      return this.commitWithReadback(binding, withTransitionHead({ ...current.record, entries }, { ...head, state: "committed", recordDigest: digest(JSON.stringify(history)) }),
         current.revision, current.fileIdentity);
-      const readback = await this.read(binding);
-      if (!readback || readback.revision !== revision) throw unsafe();
-      return { revision, fileIdentity: readback.fileIdentity };
     });
     try {
       await verify();
@@ -1161,9 +1593,11 @@ export class WorldLibraryStore {
   /** Activation-only publication remains separate from schema13 replacement. */
   async completeActivation(binding: Binding, expectedRevision: string, records: readonly TransactionJournalRecord[]): Promise<string> {
     return this.exclusive(async () => {
-      const current = await this.read(binding), history = orderedActivationHistory(binding.serverId, records), last = history.at(-1);
+      const current = await this.read(binding);
+      if (!current) throw unsafe();
+      const history = current.generationHistory ? this.transitionHistory(current, records).records : orderedActivationHistory(binding.serverId, records), last = history.at(-1);
       const head = current ? headOf(current.record) : undefined;
-      if (!current || current.revision !== expectedRevision || !last || !head || head.state !== "pending" ||
+      if (current.revision !== expectedRevision || !last?.intent.worldActivation || !head || head.state !== "pending" ||
           head.sequence !== history.length || head.transactionId !== last.transactionId ||
           head.intentDigest !== digest(JSON.stringify(last.intent)) || head.previousDigest !== digest(JSON.stringify(history.slice(0, -1))) ||
           last.intent.worldActivation!.catalogId !== current.record.catalogId ||
@@ -1192,9 +1626,11 @@ export class WorldLibraryStore {
   async invalidateReplacement(binding: Binding, expectedRevision: string, original: readonly TransactionJournalRecord[]): Promise<void> {
     const records = structuredClone(original);
     return this.exclusive(async () => {
-      const current = await this.read(binding), history = orderedWorldTransitionRecords(binding.serverId, records), last = history.at(-1);
+      const current = await this.read(binding);
+      if (!current) throw unsafe();
+      const history = this.transitionHistory(current, records).records, last = history.at(-1);
       const head = current ? headOf(current.record) : undefined, value = last?.intent.worldReplacement;
-      if (!current || current.revision !== expectedRevision || current.record.schemaVersion !== 3 || !last || !value || !head ||
+      if (current.revision !== expectedRevision || ![3, 8].includes(current.record.schemaVersion) || !last || !value || !head ||
           value.catalogId !== current.record.catalogId || value.rootIdentity !== current.record.rootIdentity ||
           head.sequence !== history.length || head.transactionId !== last.transactionId ||
           head.intentDigest !== digest(JSON.stringify(last.intent)) || head.previousDigest !== digest(JSON.stringify(history.slice(0, -1))) ||
@@ -1218,11 +1654,17 @@ export class WorldLibraryStore {
     return this.exclusive(async () => {
       const current = await this.read(binding);
       if (!current) throw unsafe();
-      const history = orderedActivationHistory(binding.serverId, records);
-      if (history.some(record => record.intent.worldActivation!.catalogId !== current.record.catalogId ||
-          record.intent.worldActivation!.rootIdentity !== current.record.rootIdentity)) throw unsafe();
-      this.checkHead(headOf(current.record), history);
+      this.checkActivationHead(binding.serverId, current, records);
     });
+  }
+
+  private checkActivationHead(serverId: string, current: CatalogRead, records: readonly TransactionJournalRecord[]): void {
+    const history = current.generationHistory ? this.transitionHistory(current, records).records : orderedActivationHistory(serverId, records);
+    if (history.some(record => {
+      const event = current.generationHistory ? worldTransitionEvent(record) : record.intent.worldActivation!;
+      return event.catalogId !== current.record.catalogId || event.rootIdentity !== current.record.rootIdentity;
+    })) throw unsafe();
+    this.checkHead(headOf(current.record), history);
   }
 
   /** Compatibility observation for the forthcoming unified transition reader.
@@ -1234,6 +1676,9 @@ export class WorldLibraryStore {
     return this.exclusive(async () => {
       const current = await this.read(binding);
       if (!current) throw unsafe();
+      // Generation catalogs need their verified immutable genesis. This
+      // activation-only compatibility view cannot supply that projection.
+      if (current.generationHistory) throw unsafe();
       const events = activationTransitionEvents(binding.serverId, records);
       if (events.some(event => event.catalogId !== current.record.catalogId.toLowerCase() || event.rootIdentity !== current.record.rootIdentity)) throw unsafe();
       this.checkHead(headOf(current.record), orderedActivationHistory(binding.serverId, records));
@@ -1247,15 +1692,14 @@ export class WorldLibraryStore {
    * preserved directories, uploads and live state require separate verification.
    * This cannot clear a recovery cause or enable replacement execution.
    */
-  async projectTransitionHistory(binding: Binding, records: readonly TransactionJournalRecord[]) {
-    return this.exclusive(async () => {
+  async projectTransitionHistory(binding: Binding, records: readonly TransactionJournalRecord[], reuseGenerationMetadata = false) {
+    const project = async () => {
       const current = await this.read(binding);
       if (!current) throw unsafe();
-      const history = orderedWorldTransitionRecords(binding.serverId, records), events = history.map(worldTransitionEvent);
-      if ((events.some(event => event.kind === "replacement") && current.record.schemaVersion !== 3) ||
+      const { records: history, projection: projected } = this.transitionHistory(current, records), events = history.map(worldTransitionEvent);
+      if ((events.some(event => event.kind === "replacement") && ![3, 8].includes(current.record.schemaVersion)) ||
           events.some(event => event.catalogId !== current.record.catalogId.toLowerCase() || event.rootIdentity !== current.record.rootIdentity)) throw unsafe();
       this.checkHead(headOf(current.record), history);
-      const projected = projectWorldTransitions(binding.serverId, events);
       for (const world of projected.worlds) {
         const entry = current.record.entries.find(item => item.worldId === world.worldId);
         if (!entry || entry.levelName !== world.levelName || entry.directoryIdentity !== world.directoryIdentity || entry.state !== world.state) throw unsafe();
@@ -1279,39 +1723,87 @@ export class WorldLibraryStore {
       }
       if ((await this.read(binding))?.revision !== current.revision) throw unsafe();
       return projected;
-    });
+    };
+    return this.exclusive(() => reuseGenerationMetadata ? this.withGenerationMetadataSnapshot(binding, project) : project());
   }
 
   /** Backend-only journal binding. Never serialize catalog/physical ownership. */
   async activationBinding(binding: Binding, worldId: string, expectedRevision: string) {
-    return this.exclusive(async () => {
+    return (await this.readActivationBindings(binding, [worldId], expectedRevision))[0]!;
+  }
+
+  async activationBindingPair(binding: Binding, currentId: string, targetId: string, expectedRevision: string,
+    auditRecords?: readonly TransactionJournalRecord[]) {
+    const entries = await this.readActivationBindings(binding, [currentId, targetId], expectedRevision, true, auditRecords);
+    return [entries[0]!, entries[1]!] as const;
+  }
+
+  private async readActivationBindings(binding: Binding, worldIds: readonly string[], expectedRevision: string, snapshotMetadata = false,
+    auditRecords?: readonly TransactionJournalRecord[]) {
+    const resolve = async () => {
       const saved = await this.read(binding);
-      const entry = saved?.record.entries.find(item => item.worldId === worldId && item.state === "present");
-      if (!saved || saved.record.generation || saved.revision !== expectedRevision || !entry || entry.origin === "generation" ||
-          await this.physical(binding, entry.levelName) !== entry.directoryIdentity) throw unsafe();
-      return { catalogId: saved.record.catalogId, directoryIdentity: entry.directoryIdentity,
-        operationId: entry.operationId, levelName: entry.levelName, origin: entry.origin };
-    });
+      if (!saved || saved.record.generation || saved.revision !== expectedRevision) throw unsafe();
+      const entries = [];
+      for (const worldId of worldIds) {
+        const entry = saved.record.entries.find(item => item.worldId === worldId && item.state === "present");
+        if (!entry || entry.origin === "generation" && !saved.generationHistory ||
+            await this.physical(binding, entry.levelName) !== entry.directoryIdentity) throw unsafe();
+        entries.push({ catalogId: saved.record.catalogId, directoryIdentity: entry.directoryIdentity,
+          operationId: entry.operationId, levelName: entry.levelName, origin: entry.origin });
+      }
+      if (auditRecords) this.checkActivationHead(binding.serverId, saved, auditRecords);
+      return entries;
+    };
+    return this.exclusive(() => snapshotMetadata ? this.withGenerationMetadataSnapshot(binding, resolve) : resolve());
   }
 
   /** Backend preflight binding for later queued/journaled operations. No filesystem path
    * or content is returned; callers must still hold/recheck the shared instance lease.
    */
-  async resolve(binding: Binding, worldId: string, expectedLibraryRevision: string): Promise<{
-    worldId: string; levelName: string; worldRevision: string;
-  }> {
-    return this.exclusive(async () => {
+  async resolve(binding: Binding, worldId: string, expectedLibraryRevision: string, reuseGenerationMetadata = false) {
+    return (await this.resolveEntries(binding, [worldId], expectedLibraryRevision, reuseGenerationMetadata))[0]!;
+  }
+
+  async resolveActivationPair(binding: Binding, currentId: string, targetId: string, expectedLibraryRevision: string) {
+    const entries = await this.resolveEntries(binding, [currentId, targetId], expectedLibraryRevision, true);
+    return [entries[0]!, entries[1]!] as const;
+  }
+
+  /** Read-only verification after publication. Both readings use one private
+   * metadata snapshot with a final file fence; world contents are read fresh. */
+  async verifyPublishedGenerationActivation(binding: Binding, currentId: string, targetId: string,
+    expectedRevision: string, active: ActiveWorldState | null): Promise<void> {
+    await this.withGenerationMetadataSnapshot(binding, async () => {
+      // The subsequent list runs the full catalog read and checks the same
+      // revision after both level.dat and directory identity checks.
+      await this.resolveEntries(binding, [currentId, targetId], expectedRevision, true, false);
+      const published = await this.list(binding, active);
+      if (published.revision !== expectedRevision || published.activeWorldId !== targetId) throw unsafe();
+    });
+  }
+
+  private async resolveEntries(binding: Binding, worldIds: readonly string[], expectedLibraryRevision: string,
+    snapshotMetadata = false, verifyFinalRevision = true) {
+    const resolve = async () => {
       const current = await this.read(binding);
       if (!current || current.record.generation || current.revision !== expectedLibraryRevision) throw unsafe();
-      const entry = current.record.entries.find(item => item.worldId === worldId && item.state === "present");
-      if (!entry || await this.physical(binding, entry.levelName) !== entry.directoryIdentity) throw unsafe();
-      const level = await readPrivatePropertiesFile(path.join(binding.rootPath, entry.levelName, "level.dat"), 8 * 1024 * 1024);
-      const checksum = level.checksum; level.bytes.fill(0);
-      if (await this.physical(binding, entry.levelName) !== entry.directoryIdentity ||
-          (await this.read(binding))?.revision !== expectedLibraryRevision) throw unsafe();
-      return { worldId, levelName: entry.levelName,
-        worldRevision: digest(`world-revision-v2\0${worldId}\0${entry.directoryIdentity}\0${checksum}`) };
-    });
+      const results = [];
+      for (const worldId of worldIds) {
+        const entry = current.record.entries.find(item => item.worldId === worldId && item.state === "present");
+        if (!entry || await this.physical(binding, entry.levelName) !== entry.directoryIdentity) throw unsafe();
+        const level = await readPrivatePropertiesFile(path.join(binding.rootPath, entry.levelName, "level.dat"), 8 * 1024 * 1024);
+        const checksum = level.checksum; level.bytes.fill(0);
+        results.push({ worldId, levelName: entry.levelName,
+          worldRevision: digest(`world-revision-v2\0${worldId}\0${entry.directoryIdentity}\0${checksum}`) });
+      }
+      for (const item of results) {
+        const entry = current.record.entries.find(entry => entry.worldId === item.worldId)!;
+        if (await this.physical(binding, item.levelName) !== entry.directoryIdentity) throw unsafe();
+      }
+      if (verifyFinalRevision && (await this.read(binding))?.revision !== expectedLibraryRevision) throw unsafe();
+      return results;
+    };
+    return this.exclusive(() => snapshotMetadata ? this.withGenerationMetadataSnapshot(binding, resolve) : resolve());
   }
 
   /** Independent journal evidence prevents an older/missing catalog from silently
@@ -1431,12 +1923,53 @@ export class WorldLibraryStore {
     });
   }
 
+  private async withGenerationMetadataSnapshot<T>(binding: Binding, action: () => Promise<T>, failure?: () => T): Promise<T> {
+    if (generationReadSnapshot.getStore()) return action();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u.test(binding.serverId)) return action();
+    let snapshot: GenerationReadSnapshot | undefined;
+    try {
+      // Source selection only, never authority. The real read still validates
+      // schema, registered binding and every historical link inside this cycle.
+      const file = await readPrivatePropertiesFile(path.join(this.#root, binding.serverId, "state.json"), 1024 * 1024);
+      try {
+        const value = JSON.parse(file.bytes.toString("utf8"));
+        if (value?.schemaVersion === 8 && uuid.test(value.generationSettlement?.stopOperationId ?? "")) {
+          snapshot = new GenerationReadSnapshot(path.dirname(this.#root), binding.serverId, value.generationSettlement.stopOperationId);
+        }
+      } finally { file.bytes.fill(0); }
+    } catch { /* Legacy/unknown state follows the unchanged fail-closed reader. */ }
+    if (!snapshot) return action();
+    try {
+      let result: T;
+      try { result = await snapshot.run(action); }
+      catch (error) {
+        if (!failure) throw error;
+        this.settledProof?.onInvalid?.(binding.serverId);
+        return failure();
+      }
+      try { snapshot.close(); }
+      catch (error) {
+        this.settledProof?.onInvalid?.(binding.serverId);
+        if (!failure) throw error;
+        return failure();
+      }
+      return result;
+    }
+    finally { snapshot.dispose(); }
+  }
+
+  private async withListSnapshot(binding: Binding, failed: WorldLibraryResponse["data"], action: () => Promise<WorldLibraryResponse["data"]>) {
+    return this.withGenerationMetadataSnapshot(binding, action, () => failed);
+  }
+
   async list(binding: Binding, active: ActiveWorldState | null, proof?: { journal: Pick<TransactionJournalStore, "scan">; receipts: Pick<OperationStore, "list">;
-    registeredExecutionDigest?: string; assertCurrent?: () => undefined; readLifecycle?: () => Promise<CatalogLifecycleEvidence | undefined> }): Promise<WorldLibraryResponse["data"]> {
+    registeredExecutionDigest?: string; assertCurrent?: () => undefined; readLifecycle?: () => Promise<CatalogLifecycleEvidence | undefined> },
+    ownedPendingImportOperationId?: string): Promise<WorldLibraryResponse["data"]> {
     binding = structuredClone(binding); active = structuredClone(active);
     return this.exclusive(async () => {
       const failed: WorldLibraryResponse["data"] = { serverId: binding.serverId, state: "inspection-required", reason: "identity-unverified",
         revision: null, activeWorldId: null, items: [], mutationsAvailable: false };
+      return this.withListSnapshot(binding, failed, async () => {
       try {
         let current: Awaited<ReturnType<WorldLibraryStore["read"]>>;
         try { current = await this.read(binding); }
@@ -1470,6 +2003,12 @@ export class WorldLibraryStore {
             items: final.result.catalog.entries.map(entry => ({ worldId: entry.worldId, levelName: entry.levelName, state: entry.state,
               origin: entry.origin, createdAt: entry.createdAt, legacySlotId: entry.legacySlotId, legacyBackupAssociation: entry.legacyBackupAssociation })) };
         }
+        const invalidCurrent = () => {
+          if (current?.record.schemaVersion === 8) this.settledProof?.onInvalid?.(binding.serverId);
+          return failed;
+        };
+        const pendingImports = current?.generationHistory?.pendingImportOperationIds ?? [];
+        if (pendingImports.length && (pendingImports.length !== 1 || pendingImports[0] !== ownedPendingImportOperationId)) return failed;
         if (current?.record.schemaVersion === 6) {
           if (!proof) return failed;
           const prepared = await this.publishedPreparation(binding, proof.journal, proof.receipts), g = prepared.reservation;
@@ -1481,25 +2020,28 @@ export class WorldLibraryStore {
             items: current.record.entries.map(entry => ({ worldId: entry.worldId, levelName: entry.levelName, state: entry.state,
               origin: entry.origin, createdAt: entry.createdAt, legacySlotId: entry.legacySlotId, legacyBackupAssociation: entry.legacyBackupAssociation })) };
         }
-        if (!current || headOf(current.record)?.state === "pending" || !active || active.serverId !== binding.serverId) return failed;
+        if (!current || headOf(current.record)?.state === "pending") return failed;
+        if (!active || active.serverId !== binding.serverId) return invalidCurrent();
         for (const entry of current.record.entries.filter(item => item.state === "present")) {
-          if (await this.physical(binding, entry.levelName) !== entry.directoryIdentity) return failed;
+          if (await this.physical(binding, entry.levelName) !== entry.directoryIdentity) return invalidCurrent();
         }
         if (proof?.assertCurrent) {
           proof.assertCurrent();
           const final = await this.read(binding);
-          if (!final || final.revision !== current.revision || final.fileIdentity !== current.fileIdentity) return failed;
+          if (!final || final.revision !== current.revision || final.fileIdentity !== current.fileIdentity) return invalidCurrent();
           proof.assertCurrent();
         }
         const selected = active.state === "active" ? current.record.entries.find(entry =>
           entry.state === "present" && entry.levelName === active.levelName) : undefined;
-        if (active.state === "active" && !selected) return failed;
+        if (active.state === "active" && !selected) return invalidCurrent();
+        current.generationHistory?.closePublication?.();
         return { serverId: binding.serverId, state: "ready", reason: null, revision: current.revision,
           activeWorldId: selected?.worldId ?? null, mutationsAvailable: false,
           items: current.record.entries.map(entry => ({ worldId: entry.worldId, levelName: entry.levelName,
             state: entry.state, origin: entry.origin, createdAt: entry.createdAt,
             legacySlotId: entry.legacySlotId, legacyBackupAssociation: entry.legacyBackupAssociation })) };
-      } catch { return failed; }
+      } catch { this.settledProof?.onInvalid?.(binding.serverId); return failed; }
+      });
     });
   }
 }

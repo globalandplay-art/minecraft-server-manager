@@ -1,15 +1,28 @@
 # Codex Operating Goal and Model Routing
 
-## Current user-approved acceptance override (2026-10-26)
+## Current risk-based delivery and review
 
-The user disabled Astra for subsequent LT acceptance and requested GPT-6.1 Sol.
-Use an independent GPT-6.1 Sol High reviewer for every applicable advanced
-safety, transaction/recovery and final acceptance Gate, including Worlds &
-Backups V2. This supersedes conflicting future Astra requirements below, not
-historical records or their attribution. Preserve all Gate content, safety
-invariants, test coverage and time limits. No writer self-signoff; unavailable
-required Sol High means PENDING. No automatic account/model setting changes,
-Git publication or P7 work are authorized by this override.
+[AGENTS.md](../AGENTS.md) defines the active engineering priorities, severity
+rules and test scope. Review complete safety boundaries with independent
+GPT-6.1 Sol High. Group related changes into one review and rerun review only
+when a follow-up materially affects that boundary or its evidence. Use
+focused self-checks for routine UI, documentation and mechanical changes.
+Keep required independent reviews PENDING when the reviewer is unavailable.
+
+Fix P1 and core-flow P2 findings before delivery. Record the impact, scope
+and workaround for a deferred P2. Record non-blocking P3 as technical debt.
+Bounded delivery depends on working behavior, credible tests and the
+applicable safety review. All-zero findings are no longer a universal
+requirement. Preserve test limits, failed evidence and past review results.
+The sections below retain earlier routing and attribution where they differ.
+P7 stays STOPPED. Do not invoke Astra or publish Git changes.
+
+## Historical user-approved acceptance override (2026-10-26)
+
+The user replaced Astra with independent GPT-6.1 Sol High for applicable
+advanced safety, transaction recovery and final acceptance reviews,
+including Worlds & Backups V2. Apply the current risk-based rules above to
+new reviews and retain historical attribution.
 
 ## M3-only explicit user exception (2026-10-24)
 

@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readdir, realpath, rename } from "node:fs/promises";
 import path from "node:path";
+import type { BigIntStats } from "node:fs";
 
 import { Value } from "@sinclair/typebox/value";
 import { operationSchema, type Operation } from "@mcsm/contracts";
 import { validGenerationExecutionReceipt, type WorldGenerationExecution } from "./world-generation-execution.js";
 import { validWorldGenerationSettlement, type WorldGenerationSettlement } from "./world-generation-settlement.js";
+import { validWorldGenerationAdmission, validWorldGenerationAdmissionInput, type WorldGenerationAdmission, type WorldGenerationAdmissionInput } from "./world-generation-admission.js";
+import { syncRestoreDirectory } from "./restore-files.js";
 import { matchesWorldLifecycleStop, validWorldLifecycleLaunchSeal, validWorldLifecycleReceipt, validWorldLifecycleStopSeal,
   validWorldLifecycleStopConfirmation, type WorldLifecycleStopConfirmation,
   type WorldLifecycleLaunchSeal, type WorldLifecycleReceipt, type WorldLifecycleStopSeal } from "./world-lifecycle-receipt.js";
@@ -30,6 +33,8 @@ export interface OperationStore {
   readWorldStopConfirmation?(operationId: string): Promise<WorldLifecycleStopConfirmation>;
   createWorldGenerationSettlement?(settlement: WorldGenerationSettlement): Promise<void>;
   readWorldGenerationSettlement?(operationId: string): Promise<WorldGenerationSettlement>;
+  createWorldGenerationAdmission?(admission: WorldGenerationAdmissionInput): Promise<void>;
+  readWorldGenerationAdmission?(operationId: string): Promise<WorldGenerationAdmission>;
   initialize(): Promise<void>;
   list(): Promise<StoredOperation[]>;
   save(record: StoredOperation): Promise<void>;
@@ -111,7 +116,7 @@ export class JsonOperationStore implements OperationStore {
     return value;
   }
 
-  async #readJson(name: string): Promise<unknown> {
+  async #readJson(name: string, canonical = false): Promise<unknown> {
     const file = path.join(this.#directory, name);
     const info = await lstat(file, { bigint: true });
     const matches = (current: typeof info) => current.isFile() && current.nlink === 1n &&
@@ -128,8 +133,11 @@ export class JsonOperationStore implements OperationStore {
       if (bytesRead !== buffer.length || !matches(await handle.stat({ bigint: true })) ||
           !matches(await lstat(file, { bigint: true }))) throw new Error("Invalid operation record");
       raw = buffer.toString("utf8");
+      if (canonical && !buffer.equals(Buffer.from(raw, "utf8"))) throw new Error("Invalid operation encoding");
     } finally { await handle.close(); }
-    return JSON.parse(raw) as unknown;
+    const value: unknown = JSON.parse(raw);
+    if (canonical && raw !== JSON.stringify(value) + "\n") throw new Error("Invalid canonical operation record");
+    return value;
   }
 
   async create(record: StoredOperation): Promise<void> {
@@ -183,6 +191,30 @@ export class JsonOperationStore implements OperationStore {
     return settlement;
   }
 
+  async createWorldGenerationAdmission(admission: WorldGenerationAdmissionInput): Promise<void> {
+    const retained = structuredClone(admission);
+    if (!validWorldGenerationAdmissionInput(retained)) throw new Error("Invalid world generation admission");
+    await this.#createJson(`${retained.stopOperationId}.generation-admission.json`, retained, stat => ({ ...retained,
+      objectIdentity: createHash("sha256").update(`${stat.dev}\0${stat.ino}\0${stat.birthtimeNs}`).digest("hex") }));
+    await syncRestoreDirectory(this.#directory);
+    const saved = await this.readWorldGenerationAdmission(retained.stopOperationId);
+    if (JSON.stringify(saved) !== JSON.stringify({ ...retained, objectIdentity: saved.objectIdentity })) {
+      throw new Error("World generation admission readback changed");
+    }
+  }
+
+  async readWorldGenerationAdmission(operationId: string): Promise<WorldGenerationAdmission> {
+    if (!/^[0-9a-f-]{36}$/u.test(operationId)) throw new Error("Invalid operation ID");
+    await this.#validateDirectories();
+    const file = path.join(this.#directory, `${operationId}.generation-admission.json`);
+    const witness = async () => { const stat = await lstat(file, { bigint: true });
+      return createHash("sha256").update(`${stat.dev}\0${stat.ino}\0${stat.birthtimeNs}`).digest("hex"); };
+    const before = await witness(), admission = await this.#readJson(`${operationId}.generation-admission.json`, true);
+    if (!validWorldGenerationAdmission(admission) || admission.stopOperationId !== operationId || admission.objectIdentity !== before ||
+        await witness() !== before) throw new Error("Invalid world generation admission");
+    return admission;
+  }
+
   async readWorldStopConfirmation(operationId: string): Promise<WorldLifecycleStopConfirmation> {
     if (!/^[0-9a-f-]{36}$/u.test(operationId)) throw new Error("Invalid operation ID");
     await this.#validateDirectories();
@@ -193,12 +225,16 @@ export class JsonOperationStore implements OperationStore {
     return confirmation;
   }
 
-  async #createJson(name: string, value: unknown): Promise<void> {
-    const payload = JSON.stringify(value) + "\n";
+  async #createJson(name: string, value: unknown, bindObject?: (stat: BigIntStats) => unknown): Promise<void> {
+    let payload = JSON.stringify(value) + "\n";
     if (Buffer.byteLength(payload) > 64 * 1024) throw new Error("Invalid operation record");
     await this.#validateDirectories();
     const handle = await open(path.join(this.#directory, name), "wx", 0o600);
     try {
+      if (bindObject) {
+        payload = JSON.stringify(bindObject(await handle.stat({ bigint: true }))) + "\n";
+        if (Buffer.byteLength(payload) > 64 * 1024) throw new Error("Invalid operation record");
+      }
       await handle.writeFile(payload, "utf8");
       await handle.sync();
     } finally { await handle.close(); }

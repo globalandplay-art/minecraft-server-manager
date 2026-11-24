@@ -9,6 +9,8 @@ for (const width of [360, 768, 1440]) {
     const serverId = `replace-${width}`, base = `/api/v1/servers/${serverId}/world-library`;
     const before = await request.get(base); expect(before.ok()).toBe(true); const previousId = (await before.json()).data.activeWorldId;
     await page.goto(`/worlds?server=${serverId}`);
+    await expect(page.getByText('World management Beta', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Read prepared generation target', exact: true })).toBeDisabled();
     await page.getByRole('button', { name: '选择此暂存规划导入', exact: true }).click();
     await page.getByText('Replace current world (confirmation required)', { exact: true }).click();
     await page.getByRole('button', { name: 'Check replacement plan', exact: true }).click();

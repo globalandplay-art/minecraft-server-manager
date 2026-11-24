@@ -1,6 +1,6 @@
 import { DomainError } from "./domain-errors.js";
 import { safeRestorePath } from "./restore-files.js";
-import { orderedActivationHistory } from "./world-activation-history.js";
+import { orderedActivationHistory, type GenerationActivationOrigin } from "./world-activation-history.js";
 import type { TransactionJournalRecord } from "./transaction-journal.js";
 
 /** Historical catalog/path-bound directory identity. This is NOT the rename-
@@ -34,10 +34,10 @@ const validWorld = (world: TransitionWorld) => world && worldId.test(world.world
  * The original schema1/2 journal bytes and head digest remain authoritative;
  * callers may not use these normalized events to replace their verification.
  */
-export function activationTransitionEvents(serverId: string, records: readonly TransactionJournalRecord[]): WorldTransitionEvent[] {
+export function activationTransitionEvents(serverId: string, records: readonly TransactionJournalRecord[], generation?: GenerationActivationOrigin): WorldTransitionEvent[] {
   if (records.some(record => record.intent.serverId === serverId &&
       ((record.intent.kind as string) === "world-replace" || "worldReplacement" in record.intent))) throw invalid();
-  return orderedActivationHistory(serverId, records).map(record => {
+  return orderedActivationHistory(serverId, records, generation).map(record => {
     const value = record.intent.worldActivation!;
     return { kind: "activation", serverId, transactionId: record.transactionId.toLowerCase(), operationId: record.intent.operationId.toLowerCase(),
       guardBackupId: value.guardBackupId.toLowerCase(), rootIdentity: value.rootIdentity, catalogId: value.catalogId.toLowerCase(),

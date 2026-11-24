@@ -1,4 +1,25 @@
-# 2026-10-25 Worlds V2 identity observation (IN PROGRESS)
+# Worlds & Backups V2 Phase 1 Beta
+
+The normal local Manager exposes the existing world library, ZIP import,
+protected replacement and activation routes. Availability still depends on
+the selected instance, live state and recovery evidence. Generation execution
+routes are mounted only when local authentication is configured. Experimental
+generation preparation is scoped to stopped Vanilla 26.3 instances with
+one eligible original world and no retained instance transaction history. Other
+profiles retain their existing world-create behavior.
+
+The authenticated generation flow uses the existing `worlds/create-plan`,
+`worlds`, `worlds/generation-target`, `worlds/generate`,
+`worlds/generation-finalize`, and `worlds/first-managed-start` and
+`worlds/first-managed-stop` routes under the same instance. The explicit
+`POST /api/v1/servers/:serverId/worlds/first-managed-settlement` accepts
+`{stopOperationId, confirm:true}`. A 200 confirms the exact world and stop
+operation were verified and the corresponding recovery cause released.
+Session, CSRF, Origin and live admission checks apply. A missing or uncertain
+result may leave recovery in effect. Inspect the operation and world catalog
+before acting again.
+
+## Historical 2026-10-25 Worlds V2 identity observation
 
 ## 2026-10-27 first-replacement candidate (default disabled)
 

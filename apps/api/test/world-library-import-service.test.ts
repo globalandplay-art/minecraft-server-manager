@@ -283,6 +283,21 @@ describe("independent world import executor (isolated files, Fake Minecraft adap
     };
     return { ...f, originalId, backups, protection, plans, controller, activate };
   }
+  it.each([false, true])("rejects unrelated generation proof before intent (history protection=%s)", async protectedHistory => {
+    const f = await activationFixture();
+    const before = await readFile(f.catalogFile), config = await readFile(path.join(f.server, "server.properties"));
+    const recheck = vi.fn(async () => {}), provider = vi.fn(async () => ({
+      source: { kind: "generation-guard" }, candidate: undefined, recheckProtection: recheck
+    }) as never);
+    const protection = protectedHistory ? new WorldActivationHistoryProtection(f.registry, f.journal, f.library, f.backups, f.manager) : undefined;
+    const controller = new WorldActivationService(f.registry, f.operations, f.journal, f.library, f.activation, f.states,
+      f.backups, f.manager, clock, undefined, protection, provider);
+    await expect(controller.activate(f.adapter.serverId, f.approval, randomUUID())).rejects.toThrow();
+    expect(provider).toHaveBeenCalledTimes(1); expect(recheck).not.toHaveBeenCalled();
+    expect((await f.journal.scan()).records.some(record => record.intent.worldActivation)).toBe(false);
+    expect(await readFile(f.catalogFile)).toEqual(before); expect(await readFile(path.join(f.server, "server.properties"))).toEqual(config);
+    expect(f.start).not.toHaveBeenCalled(); expect(f.stop).not.toHaveBeenCalled();
+  });
   it("executes an unmounted guarded round trip to the original world without reverting legitimate saves", async () => {
     const events: Array<{ label: string; startMs: number; durationMs: number }> = [], origin = performance.now();
     const measure = async <T,>(label: string, action: () => Promise<T>): Promise<T> => {
@@ -452,11 +467,23 @@ describe("independent world import executor (isolated files, Fake Minecraft adap
     expect(f.start).not.toHaveBeenCalled(); expect(f.stop).not.toHaveBeenCalled();
   });
   it.each(["activation-commit-persisted", "activation-head-completed"].flatMap(boundary =>
-    ["guard", "copy", "world", "checkpoint"].map(damage => ({ boundary, damage }))))("refuses success after $damage corruption at $boundary", async ({ boundary, damage }) => {
+    (boundary === "activation-commit-persisted" ? ["guard", "copy", "world", "checkpoint", "scan"] :
+      ["guard", "copy", "world", "checkpoint"]).map(damage => ({ boundary, damage }))))("refuses success after $damage corruption at $boundary", async ({ boundary, damage }) => {
     const mutation: { run?: () => Promise<void> } = {};
     const f = await guardedActivationFixture(async point => { if (point === boundary) await mutation.run?.(); });
     mutation.run = async () => {
       const record = (await f.journal.scan()).records.find(item => item.intent.worldActivation)!, w = record.intent.worldActivation!;
+      if (damage === "scan") {
+        const scan = f.journal.scan.bind(f.journal);
+        vi.spyOn(f.journal, "scan").mockImplementationOnce(async () => {
+          const observed = await scan();
+          const committed = observed.records.find(item => item.transactionId === record.transactionId)!;
+          const installed = committed.checkpoints.find(item => item.name === "activation-config-installed")!;
+          Object.assign(installed.details!, { checksumSha256: "0".repeat(64) });
+          return observed;
+        });
+        return;
+      }
       if (damage === "checkpoint") {
         const changed = structuredClone(record), point = changed.checkpoints.find(item => item.name === "activation-config-installed")!;
         Object.assign(point.details!, { checksumSha256: "0".repeat(64) });

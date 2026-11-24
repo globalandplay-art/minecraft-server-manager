@@ -55,8 +55,8 @@ export class WorldCreateService {
       timer = setTimeout(() => reject(new DomainError(409, "CLEANUP_BLOCKED", "World preparation cleanup is not confirmed", "world-create-close-deadline", true)), 5000);
     })]); } finally { if (timer) clearTimeout(timer); }
   }
-  private async rootIdentity(adapter: LocalMinecraftServerAdapter): Promise<string> {
-    if (this.generation) return backupDirectoryIdentity(adapter.plan.rootPath);
+  private async rootIdentity(adapter: LocalMinecraftServerAdapter, generated = false): Promise<string> {
+    if (generated) return backupDirectoryIdentity(adapter.plan.rootPath);
     await plainRestoreDirectory(adapter.plan.rootPath);
     const canonical = await realpath(adapter.plan.rootPath); const info = await lstat(canonical, { bigint: true });
     return hash(`world-create-root-v1\0${process.platform === "win32" ? canonical.toLowerCase() : canonical}\0${info.dev}\0${info.ino}\0${info.birthtimeNs}`);
@@ -70,6 +70,31 @@ export class WorldCreateService {
     if ((await lstat(file)).nlink !== 1) throw conflict();
     return readBoundedRegularFile(file, SERVER_PROPERTIES_LIMIT, "server.properties");
   }
+  private async generationPlan(adapter: LocalMinecraftServerAdapter, currentName: string, current: ReturnType<WorldState["snapshot"]>) {
+    if (!this.generation || adapter.plan.serverInfo.minecraftVersion !== "26.3") return undefined;
+    const { serverId } = adapter;
+    await this.stopped(adapter);
+    const profile = await adapter.getServerInfo();
+    if (profile.type !== "vanilla" || profile.minecraftVersion !== "26.3") throw conflict();
+    if (current?.state !== "active" || current.levelName !== currentName || current.worldId !== worldIdentity(serverId, currentName)) throw conflict();
+    const scan = await this.journal.scan();
+    if (scan.issues.some(issue => !issue.serverId || issue.serverId === serverId) || scan.records.some(record => record.intent.serverId === serverId)) throw recovery();
+    const library = await this.generation.library.list({ serverId, rootPath: adapter.plan.rootPath }, current);
+    if (library.state !== "ready" || !library.revision || !library.activeWorldId || library.items.length !== 1 ||
+        library.items[0]?.origin !== "legacy-observation" || library.items[0].levelName !== currentName) throw conflict();
+    return library;
+  }
+  async canExecutePlan(adapter: LocalMinecraftServerAdapter, currentName: string, running: boolean): Promise<boolean> {
+    if (!this.generation || adapter.plan.serverInfo.minecraftVersion !== "26.3") return true;
+    if (running) return false;
+    try {
+      await this.generationPlan(adapter, currentName, this.states.snapshot(adapter.serverId));
+      return true;
+    } catch (error) {
+      if (error instanceof DomainError && error.statusCode === 409) return false;
+      throw error;
+    }
+  }
   private async check(serverId: string, body: WorldCreateRequest) {
     const plan = await new WorldCreatePlanService(this.registry, this.operations).plan(serverId, body);
     const adapter = this.registry.getLocal(serverId)!;
@@ -77,17 +102,7 @@ export class WorldCreateService {
     const current = this.states.snapshot(serverId);
     if (current?.state !== "active" || current.levelName !== plan.currentWorldName || current.worldId !== worldIdentity(serverId, plan.currentWorldName)) throw conflict();
     if (plan.requiresStop && !body.allowStop) throw new DomainError(409, "SERVER_MUST_BE_STOPPED", "需要明确允许停服", "allow-stop-required");
-    let library: Awaited<ReturnType<WorldLibraryStore["list"]>> | undefined;
-    if (this.generation) {
-      await this.stopped(adapter);
-      const profile = await adapter.getServerInfo();
-      if (profile.type !== "vanilla" || profile.minecraftVersion !== "26.3") throw conflict();
-      const scan = await this.journal.scan();
-      if (scan.issues.some(issue => !issue.serverId || issue.serverId === serverId) || scan.records.some(record => record.intent.serverId === serverId)) throw recovery();
-      library = await this.generation.library.list({ serverId, rootPath: adapter.plan.rootPath }, current);
-      if (library.state !== "ready" || !library.revision || !library.activeWorldId || library.items.length !== 1 ||
-          library.items[0]?.origin !== "legacy-observation" || library.items[0].levelName !== plan.currentWorldName) throw conflict();
-    }
+    const library = await this.generationPlan(adapter, plan.currentWorldName, current);
     return { adapter, plan, library };
   }
   private async checkpoint(record: TransactionJournalRecord, name: string, details?: { checksumSha256: string; resourceId?: string }): Promise<void> {
@@ -147,11 +162,11 @@ export class WorldCreateService {
       finally { properties.bytes.fill(0); }
       try { generation = proposeWorldGenerationReservation({ serverId, operationId: ctx.operationId, transactionId,
         previousWorldId: library.activeWorldId, catalogId: binding.catalogId, catalogRevision: library.revision,
-        rootIdentity: await this.rootIdentity(adapter), previousName: plan.currentWorldName, nextName: body.name,
+        rootIdentity: await this.rootIdentity(adapter, true), previousName: plan.currentWorldName, nextName: body.name,
         propertiesBefore: hash(before), propertiesAfter: hash(after), activeStateRevision: active.checksum, guardBackupId }); }
       finally { active.bytes.fill(0); }
     }
-    const preparedRootIdentity = await this.rootIdentity(adapter);
+    const preparedRootIdentity = await this.rootIdentity(adapter, Boolean(generation));
     const assertOpen = () => { if (generation && (ctx.signal.aborted || this.#closing)) throw recovery(); };
     assertOpen();
     const record = await this.journal.createIntent({ transactionId, operationId: ctx.operationId, serverId, kind: "world-create", scope: "world-set",
@@ -186,7 +201,7 @@ export class WorldCreateService {
       if (!generation) return;
       if (pending && !pendingActive) throw recovery();
       await checkGeneration(); await this.stopped(adapter); await this.checkTarget(adapter, body.name);
-      if (await this.rootIdentity(adapter) !== generation.rootIdentity ||
+      if (await this.rootIdentity(adapter, true) !== generation.rootIdentity ||
           await backupDirectoryIdentity(path.join(adapter.plan.rootPath, plan.currentWorldName)) !== previousDirectoryIdentity ||
           await backupDirectoryIdentity(path.join(adapter.plan.rootPath, workspaceName)) !== workspaceIdentity) throw recovery();
       const checkFile = async (file: string, checksum: string, identity: string | undefined) => {
@@ -220,7 +235,7 @@ export class WorldCreateService {
       if (plan.requiresStop) { await ctx.onStep("stopping"); await adapter.stop(ctx); }
       await this.stopped(adapter);
       if (hash(await this.properties(adapter)) !== hash(before)) throw conflict();
-      if (await this.rootIdentity(adapter) !== record.intent.worldChange!.rootIdentity) throw recovery();
+      if (await this.rootIdentity(adapter, Boolean(generation)) !== record.intent.worldChange!.rootIdentity) throw recovery();
       await this.checkTarget(adapter, body.name);
       if ((parseProperties(before).get("level-name") ?? "world") !== plan.currentWorldName) throw conflict();
       await this.checkpoint(record, "stop-confirmed", { checksumSha256: await readWorldRevision(serverId, plan.currentWorldName, path.join(adapter.plan.rootPath, plan.currentWorldName)) });
@@ -244,7 +259,7 @@ export class WorldCreateService {
       }
       await this.checkpoint(record, "config-ready");
       await this.stopped(adapter); await this.checkTarget(adapter, body.name);
-      if (hash(await this.properties(adapter)) !== hash(before) || await this.rootIdentity(adapter) !== record.intent.worldChange!.rootIdentity) throw conflict();
+      if (hash(await this.properties(adapter)) !== hash(before) || await this.rootIdentity(adapter, Boolean(generation)) !== record.intent.worldChange!.rootIdentity) throw conflict();
       if (!generation) await this.verifyGuard(adapter, record);
       await this.checkpoint(record, "config-switch-intent");
       await ctx.onStep("switching-world-config");
@@ -271,7 +286,7 @@ export class WorldCreateService {
       }
       await this.checkpoint(record, "active-state-installed");
       await this.stopped(adapter);
-      if (hash(await this.properties(adapter)) !== hash(after) || await this.rootIdentity(adapter) !== record.intent.worldChange!.rootIdentity) throw recovery();
+      if (hash(await this.properties(adapter)) !== hash(after) || await this.rootIdentity(adapter, Boolean(generation)) !== record.intent.worldChange!.rootIdentity) throw recovery();
       if (!generation) await this.verifyGuard(adapter, record);
       await this.inject?.("before-commit");
       await verifyControls(true, true, true);

@@ -6,8 +6,11 @@ import type { Clock } from "../clock.js";
 import type { RuntimeOperationContext } from "../infra/runtime-contract.js";
 import { DomainError } from "./domain-errors.js";
 import { readWorldLifecycleStopEvidence, worldStopConfirmation, type OperationStore, type StoredOperation } from "./operation-store.js";
-import type { JournalScanResult } from "./transaction-journal.js";
+import type { JournalScanResult, TransactionJournalRecord } from "./transaction-journal.js";
+import { matchesWorldGenerationSettlement, type WorldGenerationSettlement } from "./world-generation-settlement.js";
+import type { WorldGenerationAdmissionInput } from "./world-generation-admission.js";
 import { worldIdentity, type ProtectedGenerationRecovery } from "./active-world-state-store.js";
+import type { ActiveWorldStateStore } from "./active-world-state-store.js";
 import { generationExecutionRequest, generationKeyDigest, readGenerationExecution, readGenerationExecutionTarget, validGenerationExecutionReceipt,
   type GenerationExecutionTarget } from "./world-generation-execution.js";
 import { matchesWorldLifecycleStop, validWorldLifecycleLaunchSeal, validWorldLifecycleReceipt, validWorldLifecycleStopSeal,
@@ -24,6 +27,24 @@ type OwnedWorldStartDispatch = (context: Pick<RuntimeOperationContext, "operatio
 const unverifiedOwnedStart = () => new DomainError(409, "RECOVERY_REQUIRED", "World start intent requires inspection", "world-start-intent-unverified", true);
 type StoppedRevision = Omit<WorldLifecycleStopSeal, "schemaVersion" | "stopOperationId" | "stopIntentDigest">;
 const recordDigest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function generationSuccessorResource(record: TransactionJournalRecord) {
+  if (record.state !== "committed") return undefined;
+  const { intent, schemaVersion } = record;
+  if (schemaVersion === 9 && intent.kind === "world-library-import" && intent.worldLibraryImport) {
+    return { kind: intent.kind, worldId: intent.worldLibraryImport.worldId };
+  }
+  if ([10, 11, 15].includes(schemaVersion) && intent.kind === "world-activate" && intent.worldActivation) {
+    return { kind: intent.kind, worldId: intent.worldActivation.worldId };
+  }
+  if (schemaVersion === 13 && intent.kind === "world-replace" && intent.worldReplacement?.approval) {
+    return { kind: intent.kind, worldId: intent.worldReplacement.worldId };
+  }
+  return undefined;
+}
+function generationSuccessorCauses(record: TransactionJournalRecord): string[] {
+  const id = record.intent.operationId;
+  return record.schemaVersion === 13 ? [`operation:${id}`, `replacement-unverified:${id}`] : [`operation:${id}`];
+}
 /** Trusted backend checks only; Promise-returning callbacks are not an admission boundary. */
 export type OperationAdmission = () => undefined;
 
@@ -35,6 +56,13 @@ export type ReplacementOutcomeProof = {
   verifiedImports?: readonly { operationId: string; transactionId: string; worldId: string; recordDigest: string }[];
 };
 type OperationListener = (operation: Operation) => void;
+export type GenerationTerminalProof = { settlement: WorldGenerationSettlement; guardBackupId: string;
+  recheck: () => Promise<void>; close: () => void;
+  admission?: WorldGenerationAdmissionInput; validateAdmission?: (value: unknown) => boolean; hasAdmission?: () => boolean;
+  activeAcceptance?: ReturnType<ActiveWorldStateStore["prepareSettledGenerationAcceptance"]> };
+export type GenerationSuccessorTerminalProof = GenerationTerminalProof & {
+  successorOperations: readonly { operationId: string; transactionId: string; journalDigest: string; receiptDigest: string }[];
+};
 
 export interface OperationServerState {
   readonly activeOperationId: string | null;
@@ -45,6 +73,8 @@ export class OperationService {
   readonly #store: OperationStore;
   readonly #clock: Clock;
   readonly #records = new Map<string, StoredOperation>();
+  readonly #generationTerminal = new Map<string, { rawDigest: string; operation: Operation; chainId: string }>();
+  readonly #invalidGenerationTerminal = new Set<string>();
   readonly #idempotency = new Map<string, StoredOperation>();
   readonly #activeByServer = new Map<string, string>();
   readonly #recoveryServers = new Set<string>();
@@ -78,6 +108,8 @@ export class OperationService {
   }
 
   async initialize(check = () => {}): Promise<void> {
+    this.#generationTerminal.clear();
+    this.#invalidGenerationTerminal.clear();
     this.#startupStops.clear();
     this.#firstManagedStarts.clear();
     this.#generationStartupScan = undefined; this.#generationSlots.clear();
@@ -99,6 +131,14 @@ export class OperationService {
       checkConfirmation: (evidence: NonNullable<Awaited<ReturnType<typeof readWorldLifecycleStopEvidence>>>,
         write: boolean, requireSchema2?: boolean) => Promise<boolean>) => Promise<T>,
     allowHistoricalGeneration = false): Promise<T> {
+    return this.withStartupWorldStopInspection(serverId, admission, inspect, allowHistoricalGeneration);
+  }
+
+  private async withStartupWorldStopInspection<T>(serverId: string, admission: OperationAdmission,
+    inspect: (assertCurrent: OperationAdmission, historicalGeneration: boolean,
+      checkConfirmation: (evidence: NonNullable<Awaited<ReturnType<typeof readWorldLifecycleStopEvidence>>>,
+        write: boolean, requireSchema2?: boolean) => Promise<boolean>) => Promise<T>,
+    allowHistoricalGeneration = false, finalize?: () => void, successor = false): Promise<T> {
     const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "World stop evidence requires inspection", "world-stop-startup-unverified", true);
     const candidate = this.#startupStops.get(serverId);
     if (!candidate) throw fail();
@@ -120,12 +160,15 @@ export class OperationService {
       if (causes.size !== 2) {
         const scan = this.#generationStartupScan;
         const parents = scan?.records.filter(record => record.intent.serverId === serverId) ?? [];
-        const parent = parents[0], generation = parent?.intent.worldChange?.generation;
+        const generationParents = successor ? parents.filter(record => record.schemaVersion === 14) : parents;
+        const parent = generationParents[0], generation = parent?.intent.worldChange?.generation;
+        const transitions = successor ? parents.filter(record => record !== parent) : [];
         const stop = this.#records.get(candidate.stopId)?.worldLifecycle;
         if (!allowHistoricalGeneration || !scan || scan.recoveryServerIds.has(serverId) ||
-            scan.issues.some(issue => !issue.serverId || issue.serverId === serverId) || parents.length !== 1 ||
+            scan.issues.some(issue => !issue.serverId || issue.serverId === serverId) || generationParents.length !== 1 ||
             parent?.schemaVersion !== 14 || parent.state !== "committed" || !generation || stop?.action !== "stop" ||
             stop.worldId !== generation.worldId || stop.rootIdentity !== generation.rootIdentity) throw fail();
+        if (successor && (!transitions.length || transitions.some(record => !generationSuccessorResource(record)))) throw fail();
         const executions = [...this.#records.values()].filter(record => record.worldGenerationExecution?.serverId === serverId);
         const execution = executions[0], binding = execution?.worldGenerationExecution;
         if (executions.length !== 1 || !execution || !validGenerationExecutionReceipt(execution) || !binding ||
@@ -134,8 +177,10 @@ export class OperationService {
             binding.preparedRecordDigest !== recordDigest(parent)) throw fail();
         const ids = [parent.intent.operationId, execution.operation.id];
         const allowed = new Set([...lifecycleCauses, `generation-slot:${ids[0]}`,
-          ...ids.flatMap(id => [`generation-unverified:${id}`, `operation:${id}`, `journal:${id}`])]);
+          ...ids.flatMap(id => [`generation-unverified:${id}`, `operation:${id}`, `journal:${id}`]),
+          ...transitions.flatMap(generationSuccessorCauses)]);
         if (ids.some(id => !causes.has(`generation-unverified:${id}`)) || [...causes].some(cause => !allowed.has(cause))) throw fail();
+        if (transitions.some(record => generationSuccessorCauses(record).some(cause => !causes.has(cause)))) throw fail();
         historicalGeneration = true;
       }
       scope = current;
@@ -175,7 +220,9 @@ export class OperationService {
               current.recoveryServerIds.has(serverId) ||
               current.issues.some(issue => !issue.serverId || issue.serverId === serverId) ||
               recordDigest(records) !== recordDigest(scopedJournal(baseline))) throw fail();
-          journalDigest = recordDigest({ locationIdentity: current.locationIdentity, records });
+          const confirmed = successor ? current.records.filter(record => record.intent.serverId === serverId && record.schemaVersion === 14)
+            .map(recordDigest).sort() : records;
+          journalDigest = recordDigest({ locationIdentity: current.locationIdentity, records: confirmed });
         } else if (historicalGeneration) throw fail();
         let scoped: StoredOperation[];
         try { scoped = (await this.#store.list()).filter(record => record.operation.serverId === serverId && record.worldLifecycle !== undefined); }
@@ -222,7 +269,7 @@ export class OperationService {
       return result;
     } finally {
       await this.#mutate(async () => {
-        try { if (succeeded) assertCurrent(); }
+        try { if (succeeded) { assertCurrent(); finalize?.(); } }
         finally { open = false; this.#exclusiveLocks.delete(serverId); }
       });
     }
@@ -351,7 +398,11 @@ export class OperationService {
       const verifiedWorldId = !unsafeCompletion && terminal?.state === "committed" ? terminal.intent.worldActivation?.worldId ?? terminal.intent.worldLibraryImport?.worldId : undefined;
       // Generation CAS/completion bind the original receipts. Restart status
       // stays fail-closed through causes/get(), never by rewriting that evidence.
-      const immutableGeneration = Boolean(record.worldLifecycle) || validGenerationExecutionReceipt(record) || Boolean(terminal?.schemaVersion === 14 &&
+      const committedSuccessor = terminal && generationSuccessorResource(terminal)?.kind === record.operation.kind &&
+        terminal.intent.serverId === record.operation.serverId &&
+        transactionScan?.records.some(item => item.schemaVersion === 14 && item.state === "committed" &&
+          item.intent.serverId === record.operation.serverId && item.intent.worldChange?.generation);
+      const immutableGeneration = Boolean(committedSuccessor) || Boolean(record.worldLifecycle) || validGenerationExecutionReceipt(record) || Boolean(terminal?.schemaVersion === 14 &&
         terminal.intent.worldChange?.generation && terminal.intent.kind === "world-create" && record.operation.kind === "world-create" &&
         terminal.intent.serverId === record.operation.serverId && terminal.intent.operationId === record.operation.id);
       if (!immutableGeneration && (unsafeCompletion || record.operation.state === "queued" || record.operation.state === "running" || (record.operation.state === "interrupted" && terminal) ||
@@ -430,13 +481,34 @@ export class OperationService {
   get(operationId: string): Operation | undefined {
     const record = this.#records.get(operationId);
     if (!record) return undefined;
+    return this.visibleStoredOperation(record);
+  }
+
+  private visibleStoredOperation(record: StoredOperation): Operation {
+    const operationId = record.operation.id, projected = this.#generationTerminal.get(operationId);
+    if (projected && projected.rawDigest === recordDigest(record)) return structuredClone(projected.operation);
+    if (projected) this.invalidateGenerationProjection(projected.chainId);
     const operation = structuredClone(record.operation);
-    if ((["whitelist-change", "world-replace", "world-library-import"].includes(operation.kind) && this.#recoveryCauses.get(operation.serverId)?.has(`operation:${operationId}`)) ||
+    if ((["whitelist-change", "world-replace", "world-library-import", "world-activate"].includes(operation.kind) && this.#recoveryCauses.get(operation.serverId)?.has(`operation:${operationId}`)) ||
         this.#recoveryCauses.get(operation.serverId)?.has(`generation-unverified:${operationId}`) ||
-        this.#recoveryCauses.get(operation.serverId)?.has(`world-lifecycle-unverified:${operationId}`)) {
+        this.#recoveryCauses.get(operation.serverId)?.has(`world-lifecycle-unverified:${operationId}`) || this.#invalidGenerationTerminal.has(operationId)) {
       return { ...operation, state: "interrupted", step: "recovery-required", error: { code: "RECOVERY_REQUIRED", message: operation.kind === "whitelist-change" ? "白名单结果需要独立核验" : "世界操作结果需要独立核验" } };
     }
     return operation;
+  }
+
+  private invalidateGenerationProjection(chainId: string) {
+    for (const [id, value] of this.#generationTerminal) if (value.chainId === chainId) {
+      this.#addRecovery(value.operation.serverId, `generation-settlement-unverified:${chainId}`);
+      this.#generationTerminal.delete(id); this.#invalidGenerationTerminal.add(id);
+    }
+  }
+
+  /** A trusted catalog observer reports a failed proof, not a requested list
+   * of causes. Derive affected chains only from this instance's installed view. */
+  invalidateSettledGeneration(serverId: string): void {
+    const chains = new Set([...this.#generationTerminal.values()].filter(value => value.operation.serverId === serverId).map(value => value.chainId));
+    for (const chain of chains) this.invalidateGenerationProjection(chain);
   }
 
   getServerState(serverId: string): OperationServerState {
@@ -504,7 +576,153 @@ export class OperationService {
 
   async storedOutcomes(): Promise<Operation[]> {
     await this.#store.initialize();
-    return (await this.#store.list()).map((record) => record.operation);
+    const records = await this.#store.list();
+    for (const [id, projected] of this.#generationTerminal) {
+      const raw = records.find(record => record.operation.id === id);
+      if (!raw || recordDigest(raw) !== projected.rawDigest) this.invalidateGenerationProjection(projected.chainId);
+    }
+    return records.map(record => {
+      const projected = this.#generationTerminal.get(record.operation.id);
+      return projected || this.#invalidGenerationTerminal.has(record.operation.id) || record.operation.kind === "world-activate"
+        ? this.visibleStoredOperation(record) : record.operation;
+    });
+  }
+
+  /** Dedicated projection only. The trusted verifier must retain its owner and
+   * perform full catalog/physical proof; no raw writes or recovery release. */
+  async projectFirstManagedSettlement(serverId: string, stopId: string, admission: OperationAdmission,
+    withVerifiedProof: () => Promise<GenerationTerminalProof>): Promise<Operation[]> {
+    return this.consumeFirstManagedSettlement(serverId, stopId, admission, withVerifiedProof, false, false);
+  }
+
+  async releaseFirstManagedSettlement(serverId: string, stopId: string, admission: OperationAdmission,
+    withVerifiedProof: () => Promise<GenerationTerminalProof>): Promise<Operation[]> {
+    return this.consumeFirstManagedSettlement(serverId, stopId, admission, withVerifiedProof, true, true);
+  }
+
+  async restoreFirstManagedSettlement(serverId: string, stopId: string, admission: OperationAdmission,
+    withVerifiedProof: () => Promise<GenerationTerminalProof>): Promise<Operation[]> {
+    return this.consumeFirstManagedSettlement(serverId, stopId, admission, withVerifiedProof, true, false);
+  }
+
+  /** Dedicated startup path for a fully verified committed activation chain. */
+  async restoreGenerationSuccessorSettlement(serverId: string, stopId: string, admission: OperationAdmission,
+    withVerifiedProof: (assertCurrent: OperationAdmission) => Promise<GenerationSuccessorTerminalProof>): Promise<Operation[]> {
+    return this.consumeFirstManagedSettlement(serverId, stopId, admission, withVerifiedProof, true, false, true);
+  }
+
+  private async consumeFirstManagedSettlement(serverId: string, stopId: string, admission: OperationAdmission,
+    withVerifiedProof: (assertCurrent: OperationAdmission) => Promise<GenerationTerminalProof>, release: boolean, issueAdmission: boolean,
+    successor = false): Promise<Operation[]> {
+    let finalize: (() => void) | undefined;
+    return this.withStartupWorldStopInspection(serverId, admission, async (assertCurrent, historical, checkConfirmation) => {
+      const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Generation terminal proof requires inspection", "generation-terminal-unverified", true);
+      const evidence = await this.readStartupWorldStopCandidate(serverId);
+      if (!historical || !evidence || evidence.stop.operation.id !== stopId || !await checkConfirmation(evidence, false, true) ||
+          !this.#store.read || !this.#store.readWorldGenerationSettlement || !this.#store.readWorldStopConfirmation) throw fail();
+      const proof = await withVerifiedProof(assertCurrent), settlement = structuredClone(proof.settlement);
+      if (release && (!proof.admission || !proof.validateAdmission?.(proof.admission) || !proof.hasAdmission ||
+          (!issueAdmission && !proof.hasAdmission()))) throw fail();
+      const saved = await this.#store.readWorldGenerationSettlement(stopId);
+      if (recordDigest(saved) !== recordDigest(settlement) || settlement.serverId !== serverId ||
+          !matchesWorldGenerationSettlement(settlement, evidence, await this.#store.readWorldStopConfirmation(stopId))) throw fail();
+      const ids = [settlement.preparationOperationId, settlement.executionOperationId, settlement.startOperationId, stopId];
+      const records = await Promise.all(ids.map(id => this.#store.read!(id)));
+      const installed = ids.some(id => this.#generationTerminal.has(id));
+      if (release && (!proof.activeAcceptance || (issueAdmission || installed) && ids.some((id, index) => {
+        const projected = this.#generationTerminal.get(id);
+        return projected?.chainId !== stopId || projected.rawDigest !== recordDigest(records[index]);
+      }))) throw fail();
+      const [parent, execution, start, stop] = records;
+      const preparation = this.#generationStartupScan?.records.find(item => item.intent.serverId === serverId &&
+        item.intent.operationId === settlement.preparationOperationId);
+      const binding = execution?.worldGenerationExecution;
+      if (!parent || !execution || !start || !stop || parent.worldGenerationExecution || parent.worldLifecycle ||
+          parent.operation.kind !== "world-create" || preparation?.schemaVersion !== 14 || preparation.state !== "committed" ||
+          preparation.intent.worldChange?.generation?.guardBackupId !== proof.guardBackupId ||
+          parent.operation.result?.resourceId !== proof.guardBackupId || parent.operation.result.rollbackAvailable !== false ||
+          !validGenerationExecutionReceipt(execution) || !binding || binding.preparationOperationId !== parent.operation.id ||
+          binding.preparationTransactionId !== preparation.transactionId || binding.preparedRecordDigest !== recordDigest(preparation) ||
+          binding.worldId !== settlement.worldId || binding.registeredExecutionDigest !== settlement.registeredExecutionDigest ||
+          recordDigest(start) !== recordDigest(evidence.start) || recordDigest(stop) !== recordDigest(evidence.stop) ||
+          records.some((record, index) => record.operation.serverId !== serverId || record.operation.id !== ids[index] ||
+            recordDigest(this.#records.get(ids[index]!)) !== recordDigest(record))) throw fail();
+      const updatedAt = this.#clock.now().toISOString();
+      const projected = records.map((record, index): Operation => ({ ...structuredClone(record.operation), state: "succeeded",
+        step: "completed", updatedAt, error: null,
+        result: index === 0 ? structuredClone(parent.operation.result!) : { resourceId: settlement.worldId, rollbackAvailable: false } }));
+      const successorCauses: string[] = [];
+      if (successor) {
+        const reported = (proof as GenerationSuccessorTerminalProof).successorOperations;
+        const transitions = this.#generationStartupScan?.records.filter(item => item.intent.serverId === serverId && generationSuccessorResource(item)) ?? [];
+        if (!Array.isArray(reported) || !transitions.length || reported.length !== transitions.length ||
+            new Set(reported.map(item => item.operationId)).size !== reported.length) throw fail();
+        for (const item of transitions) {
+          const id = item.intent.operationId, observed = reported.find(value => value.operationId === id);
+          const receipt = await this.#store.read(id);
+          const { kind, worldId } = generationSuccessorResource(item)!;
+          const result = receipt.operation.result;
+          if (!observed || observed.transactionId !== item.transactionId || observed.journalDigest !== recordDigest(item) ||
+              observed.receiptDigest !== recordDigest(receipt) ||
+              ids.includes(id) || receipt.operation.id !== id || receipt.operation.kind !== kind || receipt.operation.serverId !== serverId ||
+              !["running", "succeeded", "interrupted"].includes(receipt.operation.state) || receipt.worldLifecycle || receipt.worldGenerationExecution ||
+              (result === null ? receipt.operation.state === "succeeded" : result.resourceId !== worldId || result.rollbackAvailable !== false) ||
+              recordDigest(this.#records.get(id)) !== recordDigest(receipt)) throw fail();
+          successorCauses.push(...generationSuccessorCauses(item));
+          records.push(receipt);
+          // The committed journal and verified head own this outcome even when
+          // the stopped Manager never persisted the final operation result.
+          projected.push({ ...structuredClone(receipt.operation), state: "succeeded", step: "completed", updatedAt, error: null,
+            result: { resourceId: worldId, rollbackAvailable: false } });
+        }
+      }
+      await proof.recheck();
+      assertCurrent();
+      if (successor && !await checkConfirmation(evidence, false, true)) throw fail();
+      if (release && issueAdmission && !proof.hasAdmission!()) {
+        if (!this.#store.createWorldGenerationAdmission || !this.#store.readWorldGenerationAdmission) throw fail();
+        proof.activeAcceptance!.assertCurrent(); proof.close();
+        // A complete, canonical write-once record is the durable acceptance
+        // decision. If response/readback or later checks fail, retain it and
+        // keep THIS process gated; never claim the decision did not occur.
+        try { await this.#store.createWorldGenerationAdmission(proof.admission!); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+        const { objectIdentity: _objectIdentity, ...input } = await this.#store.readWorldGenerationAdmission(stopId);
+        if (!/^[0-9a-f]{64}$/u.test(_objectIdentity) || !proof.validateAdmission!(input)) throw fail();
+        await proof.recheck(); assertCurrent();
+      }
+      if (release && !proof.hasAdmission!()) throw fail();
+      if (records.some(record => recordDigest(this.#records.get(record.operation.id)) !== recordDigest(record))) throw fail();
+      finalize = () => {
+        const candidate = this.#startupStops.get(serverId), causes = JSON.stringify([...(this.#recoveryCauses.get(serverId) ?? [])].sort());
+        if (release) proof.activeAcceptance!.assertCurrent();
+        proof.close();
+        // No admission callback or await after the final disk fence.
+        if (this.#startupStops.get(serverId) !== candidate || this.#activeByServer.has(serverId) || !this.#exclusiveLocks.has(serverId) ||
+            JSON.stringify([...(this.#recoveryCauses.get(serverId) ?? [])].sort()) !== causes ||
+            records.some(record => recordDigest(this.#records.get(record.operation.id)) !== recordDigest(record))) throw fail();
+        // Prepared store acceptance performs only synchronous memory checks
+        // and assignment, before any projection/cause mutation.
+        if (release) proof.activeAcceptance!.apply();
+        for (const [index, operation] of projected.entries()) {
+          this.#invalidGenerationTerminal.delete(operation.id);
+          this.#generationTerminal.set(operation.id, { rawDigest: recordDigest(records[index]), operation, chainId: stopId });
+        }
+        if (release) {
+          const own = new Set([`world-lifecycle-unverified:${settlement.startOperationId}`, `world-lifecycle-unverified:${stopId}`,
+            `generation-slot:${settlement.preparationOperationId}`, ...[settlement.preparationOperationId, settlement.executionOperationId]
+              .flatMap(id => [`generation-unverified:${id}`, `operation:${id}`, `journal:${id}`]),
+            ...successorCauses]);
+          const causes = this.#recoveryCauses.get(serverId);
+          for (const cause of own) causes?.delete(cause);
+          if (!causes?.size) this.#recoveryServers.delete(serverId);
+          const slot = this.#generationSlots.get(serverId);
+          if (slot?.parentId === settlement.preparationOperationId && slot.executionId === settlement.executionOperationId) this.#generationSlots.delete(serverId);
+        }
+        for (const operation of projected) this.#emit(operation);
+      };
+      return structuredClone(projected);
+    }, true, () => { if (!finalize) throw new Error("Missing generation projection closure"); finalize(); }, successor);
   }
 
   confirmPhysicalTransaction(operationId: string): void {
@@ -1156,6 +1374,17 @@ export class OperationService {
         await verifyBeforeStop();
         invoke(assertRunning);
         await dispatch({ operationId: id, signal: controller.signal, verifyBeforeStop, beforeStop, sealStoppedRevision, verifyStoppedSeal });
+        const evidence = await readWorldLifecycleStopEvidence(this.#store, stop.startOperationId, id);
+        if (!evidence || recordDigest(evidence.start) !== recordDigest(this.#records.get(stop.startOperationId)) ||
+            recordDigest(evidence.stop) !== recordDigest(record)) throw fail();
+        const scan = this.transactionRecovery?.scanExisting ? await this.transactionRecovery.scanExisting() : undefined;
+        if (firstStart && (!scan || scan.recoveryServerIds.has(serverId) || scan.issues.some(issue => !issue.serverId || issue.serverId === serverId))) throw fail();
+        await verifyStart(true);
+        beforeStop();
+        // Preserve the exact closed chain for explicit same-Manager inspection;
+        // no restart, raw rewrite, terminal projection or recovery release.
+        if (scan) this.#generationStartupScan = structuredClone(scan);
+        this.#startupStops.set(serverId, { startId: stop.startOperationId, stopId: id, digest: recordDigest(evidence) });
       } catch {
         controller.abort();
         this.#addRecovery(serverId, `operation:${id}`);
@@ -1193,7 +1422,7 @@ export class OperationService {
             "idempotency-key-reused"
           );
         }
-        return structuredClone(existing.operation);
+        return this.get(existing.operation.id) ?? structuredClone(existing.operation);
       }
       if (this.#recoveryServers.has(serverId)) {
         throw new DomainError(409, "RECOVERY_REQUIRED", "实例需要人工恢复检查", "recovery-required");
@@ -1329,8 +1558,8 @@ export class OperationService {
         if (existing.requestFingerprint !== fingerprint) {
           throw new DomainError(409, "OPERATION_CONFLICT", "Idempotency-Key 已用于不同请求", "idempotency-key-reused");
         }
-        return ["whitelist-change", "world-replace", "world-library-import"].includes(kind) ||
-          this.#recoveryCauses.get(serverId)?.has(`generation-unverified:${existing.operation.id}`) ? this.get(existing.operation.id)! : structuredClone(existing.operation);
+        return ["whitelist-change", "world-replace", "world-library-import", "world-activate"].includes(kind) ||
+          this.#generationTerminal.has(existing.operation.id) || this.#recoveryCauses.get(serverId)?.has(`generation-unverified:${existing.operation.id}`) ? this.get(existing.operation.id)! : structuredClone(existing.operation);
       }
       if (generation && [...this.#records.values()].some(record => record.operation.serverId === serverId && record.operation.kind === "world-create" &&
           record.idempotencyKey.toLowerCase() === idempotencyKey.toLowerCase())) {

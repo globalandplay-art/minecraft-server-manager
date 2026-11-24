@@ -2,11 +2,17 @@ import { createHash } from "node:crypto";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { SERVER_PROPERTIES_LIMIT } from "../config/properties.js";
+import { generationReadSnapshot } from "./world-generation-read-snapshot.js";
 
 export const propertiesChecksum = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 /** Backend-only bytes. Never serialize this result into HTTP, logs or Operation.result. */
 export async function readPrivatePropertiesFile(file: string, limit = SERVER_PROPERTIES_LIMIT) {
+  const snapshot = generationReadSnapshot.getStore();
+  return snapshot ? snapshot.read(file, limit, () => readFreshPrivateFile(file, limit)) : readFreshPrivateFile(file, limit);
+}
+
+async function readFreshPrivateFile(file: string, limit: number) {
   const before = await lstat(file);
   const normalized = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > limit ||

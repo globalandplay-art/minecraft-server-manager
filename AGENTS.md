@@ -1,14 +1,48 @@
 # Project instructions
 
-## Current acceptance routing override — user approved 2026-10-26
+## Current engineering and delivery rules
 
-For subsequent LT work, including Worlds & Backups V2, do not invoke Astra.
-Replace applicable Astra acceptance/safety/recovery Gates with an independent
-GPT-6.1 Sol High reviewer. Existing independent review and final evidence Gates
-remain mandatory; writers cannot self-sign. If that reviewer is unavailable,
-leave the Gate PENDING. Preserve historical model attribution, all safety checks,
-test limits and evidence. This changes reviewer routing only, not completion
-criteria or account settings. P7 stays STOPPED; Git upload is not authorized.
+Prioritize working local features, real user data safety, clear code, practical
+error handling and delivery speed, in that order. Apply KISS, YAGNI and DRY.
+Validate untrusted inputs and identities at the boundary. Within the same
+effective lock or transaction, reuse already verified data when its validity
+has not changed. Reuse the runtime, OperationService, world catalog, journal
+and backup services. Add checks, evidence or state only for a concrete risk.
+
+P1 issues involving world or backup loss, wrong-world writes, unauthorized
+changes, arbitrary paths, command injection or authentication bypass must be
+fixed. Fix P2 issues that affect the core delivery flow. Defer other P2 issues
+only when their scope and reliable workaround are recorded. P3 is normally
+non-blocking and goes into technical debt. Classify by actual impact.
+
+Run focused tests for the changed behavior and common failures, including
+targeted fault injection for high-risk writes. Regress the affected module at
+integration and run full applicable regression before stage acceptance or
+release. Retain failure evidence and existing test limits. After two failed
+repair attempts on one root cause, reassess the design before adding more
+mechanisms. Limit scope or defer a blocked slice when other work can proceed.
+
+Use independent GPT-6.1 Sol High review at the complete feature boundary for
+world replacement, backup/restore, recovery release, identity and permission
+changes. Routine UI, mechanical changes, documentation and test fixture
+maintenance normally use self-checks and targeted tests. Preserve review
+attribution. A required unavailable review stays PENDING. Do not invoke Astra.
+
+Label BETA, BUSINESS PASS, ENGINEERING PASS and FINAL PASS by the actual
+verified scope. A working bounded delivery may proceed with documented
+non-blocking findings after applicable review. Phase 1 Worlds & Backups V2
+remains BETA / PARTIAL PASS. Prioritize Schema 8 admission and usable entry
+points using existing proof and recovery rules. Independent Phase 2 restic work
+may proceed while a Phase 1 item remains open. These rules supersede conflicting
+older requirements for repeated review or all-zero findings. Preserve data
+protection, history and verifiable recovery boundaries.
+
+## Historical acceptance routing override — user approved 2026-10-26
+
+The October 26 decision replaced applicable Astra acceptance, safety and
+recovery reviews with independent GPT-6.1 Sol High. Its review attribution and
+evidence remain part of the project history. Apply the current engineering
+and delivery rules above to new work.
 
 ## M3 review exception — user approved 2026-10-24
 
@@ -24,9 +58,8 @@ P7 remains STOPPED; no Git upload is authorized by this policy change.
 
 ## Operating goal and model routing
 
-Minimize total token/allowance through final PASS while preserving every
-existing product, phase, safety, testing and review Gate. Count reasoning,
-tests, rework, context and coordination cost.
+Use the engineering and delivery rules above. Count tests, rework, context and
+coordination cost when selecting an approach.
 
 Default engineering: **GPT-6.1 Sol / Medium**. Small mechanical tasks:
 **GPT-6 Luna / Low**; small features with an explicit design: **Luna / Medium**.
@@ -40,12 +73,8 @@ Escalate to **Sol High** for uncertainty, coupling, concurrency, transaction
 invariants, security boundaries or consequential failures, never simply file
 count or diff length. Downgrade once the difficult part is resolved.
 
-Ordinary and medium Feature independent Review defaults to **Sol High**.
-Astra is a risk-based Gate: **Medium** for milestones such as P3.1 Final,
-Import and Addons; **High** for high-consequence Restore/Explicit Rollback,
-data loss, durability/crash recovery, Auth/Remote, Adapter final, Phase 3 final
-and release final. Existing mandatory checkpoints remain; do not replace
-independent signoff with the writer's self-check.
+Independent review uses **GPT-6.1 Sol High** at the applicable feature
+boundary. The writer cannot self-sign an independent gate.
 
 Consult [CODEX_MODEL_ROUTING](docs/CODEX_MODEL_ROUTING.md) when selecting
 models, escalating, reviewing or considering agents. It governs future routing;
@@ -55,9 +84,8 @@ Policy migration alone does not authorize feature work or Git uploads.
 
 If 6.1 Sol is unavailable, temporarily use 6 Sol at the same effort and return
 to 6.1 once available at the next selection. Never change account settings or
-claim a document switched the active main model. Unavailable required Astra
-must leave its Gate pending; all engineering and quality constraints in the
-routing document and product contracts remain binding.
+claim a document switched the active main model. Keep required independent
+reviews pending if GPT-6.1 Sol High is unavailable.
 
 ## Current product scope (2026-10-20)
 

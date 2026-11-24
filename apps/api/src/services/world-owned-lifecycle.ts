@@ -19,8 +19,10 @@ const sha = /^[0-9a-f]{64}$/u;
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Owned world lifecycle requires inspection", "world-lifecycle-unverified", true);
 
-async function observeStoppedWorld(adapter: LocalMinecraftServerAdapter, root: string, levelName: string,
-  expected: { rootIdentity: string; worldDirectoryIdentity: string }, assertCurrent: () => void) {
+export async function observeStoppedWorld(adapter: LocalMinecraftServerAdapter, root: string, levelName: string,
+  expected: { rootIdentity: string; worldDirectoryIdentity: string }, assertCurrent: () => void,
+  recordWitness?: (controls: { properties: { checksum: string; identity: string }; level: { checksum: string; identity: string };
+    version: string | null; dataVersion: number | null }) => Promise<void>) {
   if (!safeRestorePath(levelName) || levelName.includes("/") || levelName.startsWith(".")) throw fail();
   const directory = path.join(root, levelName);
   const verifyStopped = async () => {
@@ -54,6 +56,8 @@ async function observeStoppedWorld(adapter: LocalMinecraftServerAdapter, root: s
   try {
     if (currentLevel.checksum !== level.checksum || currentLevel.identity !== level.identity) throw fail();
   } finally { currentLevel.bytes.fill(0); }
+  if (recordWitness) await recordWitness({ properties: { checksum: properties.checksum, identity: properties.identity },
+    level: { checksum: level.checksum, identity: level.identity }, version: metadata.version, dataVersion: metadata.dataVersion });
   await verifyDirectories();
   await verifyStopped();
   return { treeChecksum: restoreFilesChecksum(tree), propertiesChecksum: properties.checksum,

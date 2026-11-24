@@ -1219,6 +1219,20 @@ export const worldGenerationFinalizeResponseSchema = strictObject({
   meta: responseMetaSchema
 });
 export type WorldGenerationFinalizeResponse = Static<typeof worldGenerationFinalizeResponseSchema>;
+export const firstManagedWorldSettlementRequestSchema = strictObject({
+  stopOperationId: worldGenerationTargetSchema.properties.preparationOperationId,
+  confirm: Type.Literal(true)
+});
+export const firstManagedWorldSettlementResponseSchema = strictObject({
+  data: strictObject({
+    serverId: worldGenerationFinalizeResponseSchema.properties.data.properties.serverId,
+    stopOperationId: firstManagedWorldSettlementRequestSchema.properties.stopOperationId,
+    worldId: worldGenerationTargetSchema.properties.worldId,
+    recoveryRequired: Type.Literal(false)
+  }),
+  meta: responseMetaSchema
+});
+export type FirstManagedWorldSettlementResponse = Static<typeof firstManagedWorldSettlementResponseSchema>;
 export const worldStoppedRevisionResponseSchema = strictObject({
   data: strictObject({
     ...worldGenerationFinalizeResponseSchema.properties.data.properties,

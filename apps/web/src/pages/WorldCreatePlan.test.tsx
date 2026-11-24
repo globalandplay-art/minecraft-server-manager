@@ -42,7 +42,8 @@ describe('new-world preview', () => {
     fireEvent.click(screen.getByRole('button', { name: '校验新世界计划' }));
     expect(await screen.findByRole('status')).toHaveTextContent('尚未创建世界');
     expect(api.worldCreatePlan).toHaveBeenCalledWith('test', { name: 'new', seed: '9223372036854775807' });
-    expect(screen.getByRole('status')).toHaveTextContent('明确允许停服');
+    expect(screen.getByRole('status')).toHaveTextContent('当前无法执行此计划');
+    expect(screen.queryByRole('button', { name: '确认创建并保持停服' })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('新世界名称'), { target: { value: 'other' } });
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });

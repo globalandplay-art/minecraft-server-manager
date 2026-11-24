@@ -1,3 +1,4 @@
+import type { GenerationHistoryInput } from "./world-library-store.js";
 import path from "node:path";
 import type { LocalMinecraftServerAdapter } from "../adapters/contract.js";
 import type { BackupService } from "./backup-service.js";
@@ -56,13 +57,13 @@ export async function readRetainedWorldSource(record: TransactionJournalRecord, 
  */
 export async function verifyReplacementInstalledFiles(original: TransactionJournalRecord, originalPrefix: readonly TransactionJournalRecord[],
   adapter: LocalMinecraftServerAdapter, managerRoot: string, backups: Pick<BackupService, "exportSource">,
-  uploads: Pick<WorldImportUploadService, "validatedSource">, check: () => void = () => {}) {
+  uploads: Pick<WorldImportUploadService, "validatedSource">, check: () => void = () => {}, generation?: GenerationHistoryInput) {
   try {
     const record = structuredClone(original), prefix = structuredClone(originalPrefix), value = record.intent.worldReplacement;
     if (record.schemaVersion !== 13 || !value?.approval) throw fail();
     const event = replacementTransitionEvent(record), approval = value.approval, root = adapter.plan.rootPath, target = path.join(root, value.levelName);
     const protection = await verifyReplacementProtection(record, adapter, managerRoot, backups, check);
-    const snapshots = await verifyReplacementApprovalSnapshots(record, root, prefix, check);
+    const snapshots = await verifyReplacementApprovalSnapshots(record, root, prefix, check, generation);
     if (protection.recordDigest !== snapshots.recordDigest) throw fail();
     const installedObject = record.checkpoints.find(point => point.name === "replacement-world-installed")!.details!.filesystemIdentity;
     const installedIdentities = async () => {

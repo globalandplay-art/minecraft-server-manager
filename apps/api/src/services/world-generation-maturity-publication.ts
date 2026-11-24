@@ -147,7 +147,7 @@ export async function inspectInitialMaturityPublicationMetadata(managerRoot: str
   binding: { serverId: string; rootPath: string }, expected: { executionOperationId: string; worldId: string;
     catalogId: string; rootIdentity: string; issuer: { checksum: string; objectIdentity: string };
     genesisCatalogRevision: string; birthProofDigest: string; catalog: { checksum: string; objectIdentity: string } },
-  beforeFence: () => Promise<void>, authorize: () => undefined) {
+  beforeFence: () => Promise<void>, authorize: () => undefined, retainedBeforeSettlement: boolean | "retained-gap" = false) {
   try {
     const retained = structuredClone(binding), input = structuredClone(expected);
     const guard = () => { if (typeof authorize !== "function" || typeof beforeFence !== "function") throw fail();
@@ -156,7 +156,9 @@ export async function inspectInitialMaturityPublicationMetadata(managerRoot: str
         !Value.Check(fileSchema, input.issuer) || !Value.Check(fileSchema, input.catalog)) throw fail();
     guard();
     const staging = path.join(path.resolve(managerRoot), "active-worlds"), library = path.join(path.resolve(managerRoot), "world-library");
-    const catalog = path.join(library, retained.serverId), file = path.join(catalog, "state.json");
+    const catalog = path.join(library, retained.serverId), file = retainedBeforeSettlement
+      ? path.join(staging, `${retained.serverId}.${input.executionOperationId}.generation-settled-before.json`)
+      : path.join(catalog, "state.json");
     const prefix = path.join(staging, `${retained.serverId}.${input.executionOperationId}.generation-maturity`);
     const saved = await read(prefix + ".json", 8192), intent: unknown = JSON.parse(saved.text); guard();
     if (!Value.Check(schema, intent) || saved.text !== JSON.stringify(intent) + "\n" || intent.serverId !== retained.serverId ||
@@ -171,7 +173,8 @@ export async function inspectInitialMaturityPublicationMetadata(managerRoot: str
     await beforeFence();
     validateMaturityFenceSync([{ file, limit: 1024 * 1024, ...input.catalog },
       { file: prefix + ".json", limit: 8192, checksum: saved.checksum, objectIdentity: saved.objectIdentity }], directories, catalog,
-    [prefix + ".tmp", path.join(staging, `${retained.serverId}.${input.executionOperationId}.generation-slot.tmp`)]);
+    [prefix + ".tmp", path.join(staging, `${retained.serverId}.${input.executionOperationId}.generation-slot.tmp`)],
+    retainedBeforeSettlement === "retained-gap" ? "absent" : "present");
     guard();
     return { phase: "published-maturity-metadata-only" as const, inspectionOnly: true as const, recoveryRequired: true as const,
       publicationObserved: true as const, durabilityVerified: false as const,

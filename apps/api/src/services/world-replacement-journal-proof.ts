@@ -1,3 +1,4 @@
+import { projectGenerationJournalHistory, type GenerationHistoryInput } from "./world-library-store.js";
 import type { LocalMinecraftServerAdapter } from "../adapters/contract.js";
 import type { BackupService } from "./backup-service.js";
 import { DomainError } from "./domain-errors.js";
@@ -19,18 +20,21 @@ const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Replacement journa
  */
 export async function verifyReplacementJournalAndInstalledFiles(original: TransactionJournalRecord, originalPrefix: readonly TransactionJournalRecord[],
   adapter: LocalMinecraftServerAdapter, managerRoot: string, backups: Pick<BackupService, "exportSource">,
-  uploads: Pick<WorldImportUploadService, "validatedSource">, journal: Pick<TransactionJournalStore, "scan">, check: () => void = () => {}) {
+  uploads: Pick<WorldImportUploadService, "validatedSource">, journal: Pick<TransactionJournalStore, "scan">, check: () => void = () => {}, generation?: GenerationHistoryInput) {
   try {
     const record = structuredClone(original), prefix = structuredClone(originalPrefix), serverId = record.intent.serverId;
+    const ordered = (items: readonly TransactionJournalRecord[]) => generation
+      ? projectGenerationJournalHistory(generation.bytes, generation.expected, items).records
+      : orderedWorldTransitionRecords(serverId, items);
     // Do not silently discard unrelated/foreign records from a claimed prefix.
-    if (JSON.stringify(orderedWorldTransitionRecords(serverId, prefix)) !== JSON.stringify(prefix)) throw fail();
-    const expected = orderedWorldTransitionRecords(serverId, [...prefix, record]);
+    if (JSON.stringify(ordered(prefix)) !== JSON.stringify(prefix)) throw fail();
+    const expected = ordered([...prefix, record]);
     if (JSON.stringify(expected.slice(0, -1)) !== JSON.stringify(prefix) ||
         JSON.stringify(expected.at(-1)) !== JSON.stringify(record)) throw fail();
     const verifyJournal = async () => {
       check(); const actual = await journal.scan();
       if (actual.issues.some(issue => !issue.serverId || issue.serverId === serverId) || actual.recoveryServerIds.has(serverId) ||
-          JSON.stringify(orderedWorldTransitionRecords(serverId, actual.records)) !== JSON.stringify(expected)) throw fail();
+          JSON.stringify(ordered(actual.records)) !== JSON.stringify(expected)) throw fail();
       check();
     };
     await verifyJournal();
@@ -42,14 +46,14 @@ export async function verifyReplacementJournalAndInstalledFiles(original: Transa
       } else {
         if (previous.schemaVersion !== 13) throw fail();
         retained.push(await verifyReplacementProtection(previous, adapter, managerRoot, backups, check));
-        retained.push(await verifyReplacementApprovalSnapshots(previous, adapter.plan.rootPath, prefix.slice(0, index), check));
+        retained.push(await verifyReplacementApprovalSnapshots(previous, adapter.plan.rootPath, prefix.slice(0, index), check, generation));
       }
       check();
     }
     const verifyRetained = async () => {
       for (const proof of retained) { check(); await proof.recheck(); check(); }
     };
-    const installed = await verifyReplacementInstalledFiles(record, prefix, adapter, managerRoot, backups, uploads, check);
+    const installed = await verifyReplacementInstalledFiles(record, prefix, adapter, managerRoot, backups, uploads, check, generation);
     const recheck = async () => {
       try {
         await verifyJournal(); await verifyRetained(); await installed.recheck();

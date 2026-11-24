@@ -14,9 +14,9 @@ const target = { preparationOperationId: id, preparationTransactionId: id, world
   preparedRecordDigest: 'a'.repeat(64), registeredExecutionDigest: 'b'.repeat(64) };
 const meta = { requestId: 'test', generatedAt: '2026-11-05T00:00:00Z', mode: 'local' as const };
 const operation = { id, serverId: 'test', kind: 'world-create', state: 'succeeded', step: 'completed', error: null };
-function show(serverId = 'test') {
+function show(serverId = 'test', available = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  return render(<QueryClientProvider client={client}><WorldGeneration serverId={serverId} /></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><WorldGeneration serverId={serverId} available={available} /></QueryClientProvider>);
 }
 async function prepare() {
   fireEvent.click(screen.getByRole('button', { name: '读取已准备的生成目标' }));
@@ -36,6 +36,14 @@ beforeEach(async () => {
 afterEach(() => { cleanup(); vi.resetAllMocks(); sessionStorage.clear(); vi.restoreAllMocks(); });
 
 describe('explicit world generation', () => {
+  it('explains why the Beta target is unavailable and does not request it', () => {
+    show('test', false);
+    expect(screen.getByText(i18n.t('worldv2.beta.generationUnavailable'))).toBeVisible();
+    const check = screen.getByRole('button', { name: i18n.t('worldv2.generation.check') });
+    expect(check).toBeDisabled();
+    fireEvent.click(check);
+    expect(api.worldGenerationTarget).not.toHaveBeenCalled();
+  });
   it.each(['running', 'start-sent', 'stop-sent'])('restores the managed %s state after refresh and instance switching', async phase => {
     sessionStorage.setItem('lt.pendingWorldGeneration.test', JSON.stringify({ version: 1, serverId: 'test', key: id, target, operationId: id }));
     sessionStorage.setItem(`lt.firstManagedWorld.test.${id}`, JSON.stringify({ phase, key: id, startOperationId: id }));

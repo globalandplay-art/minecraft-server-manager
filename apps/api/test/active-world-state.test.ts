@@ -33,6 +33,37 @@ afterEach(async () => {
 });
 
 describe("ActiveWorldStateStore", () => {
+  it.each([false, true])("prepares memory-only generation acceptance without rewriting the verified slot (active: %s)", async active => {
+    const { managerRoot, serverRoot, adapter } = await fixture(active);
+    Object.assign(adapter.plan.serverInfo, { minecraftVersion: "26.3" });
+    const store = new ActiveWorldStateStore(managerRoot, [adapter]); await store.initialize();
+    if (!active) {
+      await mkdir(path.join(serverRoot, "world")); await writeFile(path.join(serverRoot, "world", "level.dat"), "generated");
+      await writeFile(path.join(managerRoot, "active-worlds", `${id}.json`), JSON.stringify({
+        schemaVersion: 1, serverId: id, state: "active", levelName: "world", worldId: worldIdentity(id, "world") }));
+    }
+    const file = path.join(managerRoot, "active-worlds", `${id}.json`), before = await readFile(file);
+    const prepared = store.prepareSettledGenerationAcceptance(id, "world");
+    expect(store.snapshot(id)?.state).toBe(active ? "active" : "pending-generation");
+    prepared.assertCurrent(); prepared.apply();
+    expect(store.isActive(id, worldIdentity(id, "world"))).toBe(true);
+    expect(await readFile(file)).toEqual(before);
+    expect(() => prepared.assertCurrent()).toThrow();
+  });
+
+  it("refuses wrong identity, unknown recovery and stale generation acceptance", async () => {
+    const { managerRoot, adapter } = await fixture();
+    Object.assign(adapter.plan.serverInfo, { minecraftVersion: "26.3" });
+    const store = new ActiveWorldStateStore(managerRoot, [adapter]); await store.initialize();
+    expect(() => store.prepareSettledGenerationAcceptance(id, "other")).toThrow();
+    const prepared = store.prepareSettledGenerationAcceptance(id, "world");
+    await writeFile(path.join(managerRoot, "active-worlds", `${id}.json`), "{broken");
+    await store.initialize();
+    expect(() => prepared.assertCurrent()).toThrow();
+    expect(() => store.prepareSettledGenerationAcceptance(id, "world")).toThrow();
+    expect(() => store.isActive(id, worldIdentity(id, "world"))).toThrow();
+  });
+
   it("persists active identity under manager storage and reads it after restart", async () => {
     const { managerRoot, serverRoot, adapter } = await fixture();
     const first = new ActiveWorldStateStore(managerRoot, [adapter]);

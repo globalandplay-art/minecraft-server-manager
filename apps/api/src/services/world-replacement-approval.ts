@@ -6,7 +6,7 @@ import { DomainError } from "./domain-errors.js";
 import { editablePropertyEntries } from "./properties-grammar.js";
 import { readPrivatePropertiesFile } from "./properties-private-file.js";
 import type { TransactionJournalRecord } from "./transaction-journal.js";
-import { verifyReplacementCatalogSnapshot } from "./world-library-store.js";
+import { verifyReplacementCatalogSnapshot, type GenerationHistoryInput } from "./world-library-store.js";
 
 const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Replacement approval files require inspection", "world-replacement-approval-unverified", true);
 const hash = /^[0-9a-f]{64}$/u;
@@ -80,7 +80,7 @@ export async function verifyReplacementApprovalFiles(original: TransactionJourna
  * Uses only filesystem/pure checks; never calls a store lock or mutator.
  */
 export async function verifyReplacementApprovalSnapshots(original: TransactionJournalRecord, root: string,
-  originalPrefix: readonly TransactionJournalRecord[], check: () => void = () => {}) {
+  originalPrefix: readonly TransactionJournalRecord[], check: () => void = () => {}, generation?: GenerationHistoryInput) {
   try {
     const record = structuredClone(original), prefix = structuredClone(originalPrefix);
     const files = await verifyReplacementApprovalFiles(record, root, check);
@@ -88,7 +88,7 @@ export async function verifyReplacementApprovalSnapshots(original: TransactionJo
       try {
         await files.recheck(); check();
         const copy = await readPrivatePropertiesFile(path.join(root, record.intent.worldReplacement!.workspaceName, "catalog.before"), 1024 * 1024);
-        try { verifyReplacementCatalogSnapshot(copy.bytes, record, prefix); } finally { copy.bytes.fill(0); }
+        try { verifyReplacementCatalogSnapshot(copy.bytes, record, prefix, generation); } finally { copy.bytes.fill(0); }
         check(); await files.recheck();
       } catch { throw fail(); }
     };
@@ -103,10 +103,10 @@ export async function verifyReplacementApprovalSnapshots(original: TransactionJo
  * verify active runtime, source upload and world contents before any data change.
  */
 export async function verifyReplacementAdmissionFiles(original: TransactionJournalRecord, root: string, managerRoot: string,
-  originalPrefix: readonly TransactionJournalRecord[], check: () => void = () => {}) {
+  originalPrefix: readonly TransactionJournalRecord[], check: () => void = () => {}, generation?: GenerationHistoryInput) {
   try {
     const record = structuredClone(original), prefix = structuredClone(originalPrefix);
-    const snapshots = await verifyReplacementApprovalSnapshots(record, root, prefix, check);
+    const snapshots = await verifyReplacementApprovalSnapshots(record, root, prefix, check, generation);
     const value = record.intent.worldReplacement!, approval = value.approval!, serverId = record.intent.serverId;
     if (!/^[a-z0-9](?:[a-z0-9-]{0,62})$/iu.test(serverId)) throw fail();
     const expected = [

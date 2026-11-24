@@ -71,7 +71,9 @@ export function WorldCreatePlan({ serverId }: { serverId: string }) {
       <p>{t('worldv2.create.checked')}</p>
       <dl className="resource-grid"><div><dt>{t('worldv2.create.target')}</dt><dd>{plan.name}</dd></div><div><dt>{t('worldv2.create.version')}</dt><dd>{plan.minecraftVersion}</dd></div>
         <div><dt>Seed</dt><dd>{plan.seed ?? t('worldv2.create.random')}</dd></div><div><dt>{t('worldv2.create.current')}</dt><dd>{plan.currentWorldName}</dd></div></dl>
-      <p className="muted">{t(plan.requiresStop ? 'worldv2.create.needsStop' : 'worldv2.create.stopped')} {t('worldv2.create.recheck')}</p>
+      {plan.executionAvailable
+        ? <p className="muted">{t(plan.requiresStop ? 'worldv2.create.needsStop' : 'worldv2.create.stopped')} {t('worldv2.create.recheck')}</p>
+        : <p className="inline-warning">{t('worldv2.create.unavailable')}</p>}
     </div> : null}
     {plan?.executionAvailable && plan.worldRevision && !submission ? <div className="page-stack">
       <label className="field-label">{t('worldv2.create.confirmName')}<input value={confirm} onChange={(event) => setConfirm(event.target.value)} /></label>

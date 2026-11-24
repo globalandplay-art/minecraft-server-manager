@@ -7,16 +7,17 @@ import type { BackupService } from "./backup-service.js";
 import { DomainError } from "./domain-errors.js";
 import { editablePropertyEntries } from "./properties-grammar.js";
 import { readPrivatePropertiesFile } from "./properties-private-file.js";
-import { inventoryRestoreTree, verifyRestoreTree } from "./restore-files.js";
+import { inventoryRestoreTree, restoreFilesChecksum, verifyRestoreTree } from "./restore-files.js";
 import type { TransactionJournalStore } from "./transaction-journal.js";
 import { assessWorldCompatibility, supportsVanillaWorldLayout } from "./world-compatibility.js";
 import type { WorldImportUploadService } from "./world-import-upload-service.js";
 import { readWorldMetadata } from "./world-inventory-service.js";
-import type { WorldLibraryStore } from "./world-library-store.js";
+import { projectGenerationJournalHistory, type WorldLibraryStore } from "./world-library-store.js";
 import { verifyReplacementApprovalSnapshots } from "./world-replacement-approval.js";
 import { readReplacementSource, readRetainedWorldSource } from "./world-replacement-installed.js";
 import { verifyReplacementProtection } from "./world-replacement-protection.js";
 import { orderedWorldTransitionRecords, replacementTransitionEvent } from "./world-transition-records.js";
+import { verifyGenerationActivationHistoryProtection } from "./world-generation-activation-source.js";
 
 const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Replacement current state requires inspection", "world-replacement-live-unverified", true);
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -33,12 +34,18 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
     check(); const serverId = adapter.serverId, root = adapter.plan.rootPath, binding = { serverId, rootPath: root };
     const scan = await journal.scan(), scoped = scan.records.filter(record => record.intent.serverId === serverId);
     if (scan.issues.some(issue => !issue.serverId || issue.serverId === serverId) || scan.recoveryServerIds.has(serverId)) throw fail();
-    const history = orderedWorldTransitionRecords(serverId, scoped), record = history[0], value = record?.intent.worldReplacement;
+    const generation = await library.generationHistoryForReplacement(binding);
+    const history = generation ? projectGenerationJournalHistory(generation.bytes, generation.expected, scoped).records
+      : orderedWorldTransitionRecords(serverId, scoped);
+    const record = history[0], value = record?.intent.worldReplacement;
     if (history.length !== 1 || record?.schemaVersion !== 13 || !value ||
-        scoped.some(item => !["world-replace", "world-library-import", "backup", "backup-export", "properties-write"].includes(item.intent.kind))) throw fail();
+        scoped.some(item => !["world-replace", "world-library-import", "backup", "backup-export", "properties-write"].includes(item.intent.kind) &&
+          !(generation && hash(item) === generation.expected.recordDigest))) throw fail();
+    const generationProtection = generation && await verifyGenerationActivationHistoryProtection(adapter, managerRoot, library,
+      journal, backups, () => { check(); return undefined; });
     const event = replacementTransitionEvent(record), journalDigest = hash(scoped);
     const protection = await verifyReplacementProtection(record, adapter, managerRoot, backups, check);
-    const approvals = await verifyReplacementApprovalSnapshots(record, root, [], check);
+    const approvals = await verifyReplacementApprovalSnapshots(record, root, [], check, generation);
     const retained = await readReplacementSource(record, managerRoot, uploads);
     const sourceVersion = await readWorldMetadata(path.join(retained.source.directory, "world"));
     if (!sourceVersion.readable || sourceVersion.version !== "26.3" || sourceVersion.dataVersion === null || !supportsVanillaWorldLayout(retained.source.files, sourceVersion)) throw fail();
@@ -54,7 +61,9 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
             (activeText !== JSON.stringify(state) && activeText !== JSON.stringify(state) + "\n") || Object.keys(state).length !== 5 ||
             state.schemaVersion !== 1 || state.serverId !== serverId || state.state !== "active" || state.levelName !== value.levelName ||
             state.worldId !== worldIdentity(serverId, value.levelName)) throw fail();
-        return { state, propertiesIdentity: props.identity, propertiesChecksum: props.checksum, activeIdentity: active.identity, activeChecksum: active.checksum };
+        return { state: { schemaVersion: 1 as const, serverId, state: "active" as const, levelName: value.levelName,
+          worldId: worldIdentity(serverId, value.levelName) }, propertiesIdentity: props.identity, propertiesChecksum: props.checksum,
+          activeIdentity: active.identity, activeChecksum: active.checksum };
       } finally { props.bytes.fill(0); active?.bytes.fill(0); }
     };
     const controls = await readControls();
@@ -97,6 +106,10 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
       const objectIdentity = await directoryObjectIdentity(directory);
       if (entry.worldId === value.worldId) {
         if (bound.directoryIdentity !== event.next.directoryIdentity || objectIdentity !== record.checkpoints.find(point => point.name === "replacement-world-installed")!.details!.filesystemIdentity) throw fail();
+      } else if (generationProtection && entry.worldId === generationProtection.candidate.genesis.previousWorldId) {
+        const { genesis, checksum } = generationProtection.candidate;
+        if (bound.origin !== "legacy-observation" || bound.operationId !== null || entry.levelName !== genesis.previousLevelName ||
+            bound.directoryIdentity !== genesis.previousDirectoryIdentity || restoreFilesChecksum(files) !== checksum) throw fail();
       } else {
         const owners = scoped.filter(item => item.intent.worldLibraryImport?.worldId === entry.worldId);
         if (owners.length !== 1 || owners[0]!.state !== "committed") throw fail();
@@ -132,7 +145,7 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
     };
     const recheck = async () => {
       try {
-        await verifyJournal(); await protection.recheck(); await approvals.recheck(); await verifyImportBirths();
+        await verifyJournal(); await protection.recheck(); await generationProtection?.recheckProtection(); await approvals.recheck(); await verifyImportBirths();
         const freshSource = await readReplacementSource(record, managerRoot, uploads);
         if (freshSource.claimIdentity !== retained.claimIdentity || freshSource.claimChecksum !== retained.claimChecksum ||
             JSON.stringify(freshSource.source) !== JSON.stringify(retained.source)) throw fail();
@@ -140,11 +153,18 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
         const finalSource = await readReplacementSource(record, managerRoot, uploads);
         if (finalSource.claimIdentity !== retained.claimIdentity || finalSource.claimChecksum !== retained.claimChecksum ||
             JSON.stringify(finalSource.source) !== JSON.stringify(retained.source)) throw fail();
-        await retained.recheckClaim(); await verifyImportBirths(); await verifyObserved(); await verifyJournal(); check();
+        await retained.recheckClaim(); await verifyImportBirths(); await verifyObserved(); await generationProtection?.recheckProtection(); await verifyJournal(); check();
       } catch { throw fail(); }
     };
     await recheck();
+    const selected = observed.find(item => item.worldId === value.worldId);
+    const levelChecksum = selected?.files.find(file => file.path === "level.dat")?.sha256;
+    if (!levelChecksum) throw fail();
     return { serverId, operationId: record.intent.operationId, worldId: value.worldId, transactionId: record.transactionId,
-      journalDigest, recordDigest: hash(record), catalogRevision: list.revision, verifiedImports, phase: "current-state" as const, recheck };
+      journalDigest, recordDigest: hash(record), catalogRevision: list.revision, verifiedImports, phase: "current-state" as const, recheck,
+      observation: { active: { state: controls.state, identity: controls.activeIdentity, checksum: controls.activeChecksum },
+        config: { identity: controls.propertiesIdentity, checksum: controls.propertiesChecksum },
+        selected: { directoryIdentity: event.next.directoryIdentity, levelChecksum },
+        treeDigest: hash(observed.map(item => ({ worldId: item.worldId, objectIdentity: item.objectIdentity, files: item.files }))) } };
   } catch { throw fail(); }
 }

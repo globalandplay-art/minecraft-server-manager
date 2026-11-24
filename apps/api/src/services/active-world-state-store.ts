@@ -207,6 +207,25 @@ export class ActiveWorldStateStore {
     return state ? structuredClone(state) : null;
   }
 
+  /** Backend settlement coordinator only. Does not write a slot or clear an
+   * unknown recovery condition. The caller binds the durable active slot and
+   * executes assertCurrent before its final disk fence, then apply synchronously. */
+  prepareSettledGenerationAcceptance(serverId: string, levelName: string) {
+    const current = this.#states.get(serverId), adapter = this.#adapters.find(item => item.serverId === serverId);
+    const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Active generation state requires inspection", "active-generation-unverified", true);
+    if (!adapter || adapter.plan.serverInfo.type !== "vanilla" || adapter.plan.serverInfo.minecraftVersion !== "26.3" ||
+        !current || !["active", "pending-generation"].includes(current.state) || current.levelName !== levelName ||
+        current.worldId !== worldIdentity(serverId, levelName) || Object.keys(current).length !== 5 ||
+        this.#recovery.has(serverId) || this.#protectedGeneration.has(serverId)) throw fail();
+    const next: ActiveWorldState = { ...current, state: "active" };
+    const assertCurrent = (): undefined => {
+      if (this.#states.get(serverId) !== current || this.#recovery.has(serverId) || this.#protectedGeneration.has(serverId) ||
+          this.#adapters.find(item => item.serverId === serverId) !== adapter) throw fail();
+      return undefined;
+    };
+    return { assertCurrent, apply: () => { assertCurrent(); this.#states.set(serverId, next); } };
+  }
+
   /** Archive writer has verified the complete renamed tree and pinned guard. */
   async archiveCurrentWorld(serverId: string, levelName: string, transactionId: string): Promise<void> {
     const current = this.#states.get(serverId);

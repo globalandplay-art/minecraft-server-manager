@@ -1,5 +1,5 @@
 import { WorldGenerationService } from "./services/world-generation-service.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { AccessCoordinator } from "./services/access-coordinator.js";
 import { TailscaleReadOnlyService } from "./services/tailscale-readonly.js";
 import { TailscaleControlService } from "./services/tailscale-control-service.js";
@@ -61,9 +61,10 @@ import type { ActiveWorldStateStore } from "./services/active-world-state-store.
 import { BackupService } from "./services/backup-service.js";
 import { WorldActivationReconciler } from "./services/world-activation-reconciler.js";
 import { WorldActivationHistoryProtection } from "./services/world-activation-history-protection.js";
+import { verifyGenerationActivationHistoryProtection, verifyGenerationActivationSource } from "./services/world-generation-activation-source.js";
 import { WorldActivationLiveHistory } from "./services/world-activation-live-history.js";
 import { WorldActivationPlanService } from "./services/world-activation-plan-service.js";
-import { WorldActivationService } from "./services/world-activation-service.js";
+import { WorldActivationService, type GenerationActivationSourceLookup } from "./services/world-activation-service.js";
 import { WorldReplacementService } from "./services/world-replacement-service.js";
 import { WorldReplacementRecovery } from "./services/world-replacement-recovery.js";
 import { registerWorldActivationRoutes } from "./routes/world-activation.js";
@@ -93,6 +94,7 @@ export interface BuildAppOptions {
   /** Trusted construction only; main leaves absent until production activation
    * acceptance. Not controlled by request data or environment variables. */
   worldActivationExecution?: boolean;
+  worldGenerationSettlementRecovery?: boolean;
   /** First-replacement acceptance only; absent in main until real delivery Gates. */
   worldReplacementExecution?: boolean;
   /** Trusted backend opt-in for durable world generation preparation. */
@@ -117,7 +119,7 @@ export interface BuildAppOptions {
   managerRoot?: string;
   importAutomaticCleanup?: boolean;
   backupSchedulerTimers?: boolean;
-  activeWorldState?: Pick<ActiveWorldStateStore, "initialize" | "isActive" | "reconcileAfterStart"> & Partial<Pick<ActiveWorldStateStore, "register" | "unregister" | "snapshot" | "prepareGeneration" | "installImportedWorld" | "archiveCurrentWorld" | "protectedGenerationRecovery">>;
+  activeWorldState?: Pick<ActiveWorldStateStore, "initialize" | "isActive" | "reconcileAfterStart"> & Partial<Pick<ActiveWorldStateStore, "register" | "unregister" | "snapshot" | "prepareGeneration" | "installImportedWorld" | "archiveCurrentWorld" | "protectedGenerationRecovery" | "prepareSettledGenerationAcceptance">>;
 }
 
 export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
@@ -173,10 +175,21 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     options.transactionJournal !== undefined && options.managerRoot !== undefined);
   const worlds = new WorldInventoryService(registry, clock, options.activeWorldState);
   const worldLibrary = mode === "local" && options.managerRoot && options.activeWorldState?.snapshot
-    ? new WorldLibraryStore(options.managerRoot, clock) : undefined;
+    ? new WorldLibraryStore(options.managerRoot, clock, options.transactionJournal && options.operationStore ? {
+      journal: options.transactionJournal, receipts: options.operationStore,
+      onInvalid: id => operations.invalidateSettledGeneration(id),
+      registeredExecutionDigest: binding => {
+        const adapter = registry.getLocal(binding.serverId), plan = adapter?.plan;
+        const identity = adapter?.getRegisteredExecutionIdentity?.();
+        if (!identity || plan?.rootPath !== binding.rootPath || plan.serverInfo.type !== "vanilla" ||
+            plan.serverInfo.minecraftVersion !== "26.3") return undefined;
+        return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+      }
+    } : undefined) : undefined;
   const streams = new EventStreamService(registry, operations);
   let restores: RestoreService | undefined;
   let worldGeneration: WorldGenerationService | undefined;
+  let generationSuccessorHistory: WorldActivationLiveHistory | undefined;
   let worldCreates: WorldCreateService | undefined;
   let worldImports: WorldImportService | undefined;
   let worldLibraryImports: WorldLibraryImportService | undefined;
@@ -216,7 +229,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     await accessOperations.initialize();
     const initialScan = await managerRecovery.stage('transaction-scan', async () => options.transactionJournal?.initialize());
     if (initialScan?.issues.some(issue => !issue.serverId)) throw new Error('MANAGER_RECOVERY_UNATTRIBUTED_JOURNAL');
-    const deferred = initialScan?.records.some(record => record.intent.worldReplacement || record.intent.worldActivation?.sequence && record.intent.worldActivation.sequence > 1 || record.intent.addonLifecycle?.serverType ||
+    const deferred = initialScan?.records.some(record => options.worldGenerationSettlementRecovery && record.intent.worldChange?.generation ||
+      record.intent.worldReplacement || record.intent.worldActivation?.sequence && record.intent.worldActivation.sequence > 1 || record.intent.addonLifecycle?.serverType ||
       record.intent.addonInstall?.confirmUnknownCompatibility === true ||
       (record.intent.addonInstall || record.intent.addonLifecycle) && ['forge', 'neoforge'].includes(registry.getLocal(record.intent.serverId)?.plan.serverInfo.type ?? '')) ?? false;
     const phase = managerRecovery.stage.bind(managerRecovery);
@@ -236,7 +250,17 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     }
     const replacementServers = await phase('world-replacement-observe', async () => worldReplacementRecovery?.reconcileStartup(managerRecovery.check) ?? new Set<string>());
     await phase('world-activation-reconcile', async () => { await worldActivationRecovery?.reconcileStartup(new Set([...headServers, ...replacementServers])); });
-    await phase('world-library-import-reconcile', async () => { await worldLibraryImports?.reconcileStartup(managerRecovery.check, replacementServers,
+    // A generation instance must consume its successor import and activation
+    // proofs together. The legacy reader must not project or rewrite part of it.
+    const dedicatedHistoryServers = new Set(replacementServers);
+    if (options.worldGenerationSettlementRecovery && generationSuccessorHistory) {
+      for (const record of initialScan?.records ?? []) {
+        if (record.schemaVersion === 14 && record.state === "committed" && record.intent.worldChange?.generation) {
+          dedicatedHistoryServers.add(record.intent.serverId);
+        }
+      }
+    }
+    await phase('world-library-import-reconcile', async () => { await worldLibraryImports?.reconcileStartup(managerRecovery.check, dedicatedHistoryServers,
       options.transactionJournal && options.operationStore ? { journal: options.transactionJournal, receipts: options.operationStore } : undefined); });
     const archiveWorlds = await phase('world-archive-reconcile', async () => worldArchives?.reconcileStartup());
     await phase('properties-reconcile', async () => { await properties?.reconcileStartup(); });
@@ -266,6 +290,19 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     for (const operation of await operations.storedOutcomes()) if (["world-activate", "world-replace"].includes(operation.kind)) activationServers.add(operation.serverId);
     const activeRecovery = await phase('active-world-state', async () => options.activeWorldState?.initialize(restoreWorlds,importWorlds,archiveWorlds,archiveServers,managerRecovery.check,activationServers) ?? []);
     operations.requireStartupWorldRecovery(activeRecovery, serverId => options.activeWorldState?.protectedGenerationRecovery?.(serverId) ?? null);
+    if (options.worldGenerationSettlementRecovery && worldGeneration) await phase('world-generation-settlement-reconcile', async () => {
+      const servers = new Set(scan?.records.filter(record => record.schemaVersion === 14 && record.state === 'committed' && record.intent.worldChange?.generation)
+        .map(record => record.intent.serverId));
+      for (const serverId of servers) {
+        const authorize = (): undefined => { managerRecovery.check(); if (closing) throw new Error('Manager is closing'); return undefined; };
+        authorize();
+        const hasSuccessors = scan?.records.some(record => record.intent.serverId === serverId &&
+          (record.intent.worldActivation || record.intent.worldLibraryImport || record.intent.worldReplacement));
+        if (hasSuccessors && generationSuccessorHistory) {
+          await worldGeneration!.reconcileSettledGenerationSuccessor(serverId, authorize, generationSuccessorHistory);
+        } else if (!hasSuccessors) await worldGeneration!.reconcileInitialSettledGeneration(serverId, authorize);
+      }
+    });
     await phase('world-library-observation', async () => {
       if (!worldLibrary) return;
       for (const adapter of registry.list().filter(isLocalAdapter)) {
@@ -343,7 +380,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   let worldActivationEnabled = false;
   if (worldLibrary && options.activeWorldState?.snapshot) registerWorldLibraryRoutes(app, worldLibrary, registry,
     options.activeWorldState.snapshot.bind(options.activeWorldState), clock, mode, id => worldLibraryImports?.available(id) ?? Promise.resolve(false),
-    () => worldActivationEnabled, options.transactionJournal && options.operationStore ? { journal: options.transactionJournal, receipts: options.operationStore } : undefined,
+    id => worldActivationEnabled && !operations.getServerState(id).recoveryRequired && operations.getServerState(id).activeOperationId === null,
+    options.transactionJournal && options.operationStore ? { journal: options.transactionJournal, receipts: options.operationStore } : undefined,
     async catalog => {
       if (!worldGeneration || !catalog.revision) return undefined;
       const receipt = (await operations.readStartupWorldStopCandidate(catalog.serverId))?.stop.worldLifecycle;
@@ -361,6 +399,53 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       const historyProtection = new WorldActivationHistoryProtection(registry, options.transactionJournal, worldLibrary, backups, options.managerRoot);
       const historyRecovery = new WorldActivationLiveHistory(registry, options.transactionJournal, worldLibrary, historyProtection, uploads,
         options.managerRoot, managerRecovery.check);
+      let successorProtection: WorldActivationHistoryProtection | undefined;
+      let generationSource: GenerationActivationSourceLookup | undefined;
+      if (options.worldGenerationSettlementRecovery) {
+        const journal = options.transactionJournal, managerRoot = options.managerRoot, library = worldLibrary;
+        const generationHistory = async (id: string) => {
+          const scan = await journal.scanExisting();
+          const scoped = scan.records.filter(record => record.intent.serverId === id);
+          const parents = scoped.filter(record => record.schemaVersion === 14 && record.intent.worldChange?.generation);
+          if (parents.length === 0) return undefined;
+          const replacements = scoped.filter(record => record.intent.worldReplacement);
+          const replacement = replacements.length === 1 && options.worldReplacementExecution &&
+            replacements[0]!.schemaVersion === 13 && replacements[0]!.intent.worldReplacement!.sequence === 1 ? replacements[0] : undefined;
+          const headed = scoped.some(record => record.intent.worldActivation) || replacement !== undefined;
+          if (parents.length !== 1 || scan.recoveryServerIds.has(id) || scan.issues.some(issue => !issue.serverId || issue.serverId === id) ||
+              scoped.some(record => record.state !== "committed" || record !== parents[0] && record !== replacement && !record.intent.worldActivation &&
+                !(record.schemaVersion === 9 && record.intent.worldLibraryImport))) {
+            throw new DomainError(409, "RECOVERY_REQUIRED", "Generation activation history requires inspection", "world-activation-source-unverified", true);
+          }
+          return { headed, hasImports: scoped.some(record => record.intent.worldLibraryImport) };
+        };
+        const factory = async (id: string) => {
+          const observed = await generationHistory(id);
+          if (!observed) return undefined;
+          const adapter = registry.getLocal(id);
+          if (!adapter) throw new DomainError(409, "RECOVERY_REQUIRED", "Generation adapter is unavailable");
+          return verifyGenerationActivationHistoryProtection(adapter, managerRoot, library, journal, backups, () => {
+            managerRecovery.check(); return undefined;
+          });
+        };
+        successorProtection = new WorldActivationHistoryProtection(registry, journal, library, backups, managerRoot, factory,
+          options.worldReplacementExecution ? uploads : undefined);
+        generationSource = async (id, worldId, revision) => {
+          const observed = await generationHistory(id);
+          if (!observed || observed.headed) return undefined;
+          const adapter = registry.getLocal(id);
+          if (!adapter) throw new DomainError(409, "RECOVERY_REQUIRED", "Generation adapter is unavailable");
+          if (observed.hasImports) {
+            const target = await library.activationBinding({ serverId: id, rootPath: adapter.plan.rootPath }, worldId, revision);
+            if (target.origin === "import") return undefined; // The import verifier owns this source.
+          }
+          return verifyGenerationActivationSource(adapter, managerRoot, library, journal, backups, worldId, revision, () => {
+            managerRecovery.check(); return undefined;
+          });
+        };
+        generationSuccessorHistory = new WorldActivationLiveHistory(registry, journal, library, successorProtection, uploads,
+          managerRoot, managerRecovery.check, options.worldReplacementExecution ? backups : undefined);
+      }
       worldLibraryImports = new WorldLibraryImportService(registry, operations, options.transactionJournal, worldLibrary, uploads,
         { snapshot: options.activeWorldState.snapshot.bind(options.activeWorldState) }, clock, undefined, record => recovery.verifiesSupersession(record), historyRecovery);
       worldReplacements = new WorldReplacementService(operations, options.transactionJournal, worldLibrary,
@@ -376,6 +461,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       registerWorldLibraryImportRoutes(app, worldLibraryImports, clock, mode, options.authentication);
       if (options.worldActivationExecution && options.activeWorldState.installImportedWorld) {
         const imports = worldLibraryImports;
+        const activationProtection = successorProtection ?? historyProtection;
         const plans = new WorldActivationPlanService(registry, operations, worldLibrary,
           { snapshot: options.activeWorldState.snapshot.bind(options.activeWorldState) }, async (serverId, worldId, revision) => {
             const scan = await options.transactionJournal!.scan();
@@ -383,15 +469,19 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
               record.intent.serverId === serverId && (record.intent.worldArchive || ["active", "recovery-required"].includes(record.state)))) {
               throw new DomainError(409, "RECOVERY_REQUIRED", "World activation history requires inspection", "world-activation-source-unverified", true);
             }
-            if (!scan.records.some(record => record.intent.serverId === serverId && record.intent.worldActivation)) return imports.verifyInactiveForActivation(serverId, worldId);
-            const source = await historyProtection.verifyTarget(serverId, worldId, revision);
+            if (!scan.records.some(record => record.intent.serverId === serverId && (record.intent.worldActivation || record.intent.worldReplacement))) {
+              const generationProof = generationSource ? await generationSource(serverId, worldId, revision) : undefined;
+              if (generationProof) return { generationProof };
+              return imports.verifyInactiveForActivation(serverId, worldId);
+            }
+            const source = await activationProtection.verifyTarget(serverId, worldId, revision);
             if (source.kind === "import") await imports.verifyInactiveForActivation(serverId, worldId);
-            return { historyProof: source.historyProof };
+            return { historyProof: source.historyProof, targetChecksum: source.checksum };
           });
         const activation = new WorldActivationService(registry, operations, options.transactionJournal, worldLibrary, plans,
           { snapshot: options.activeWorldState.snapshot.bind(options.activeWorldState),
             installImportedWorld: options.activeWorldState.installImportedWorld.bind(options.activeWorldState) },
-          backups, options.managerRoot, clock, undefined, historyProtection);
+          backups, options.managerRoot, clock, undefined, activationProtection, generationSource);
         registerWorldActivationRoutes(app, plans, clock, mode, options.authentication, activation);
         worldActivationEnabled = true;
       }
@@ -429,11 +519,16 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     if (worldCreates && active?.snapshot && options.worldGenerationPreparation && options.worldGenerationExecution &&
         options.authentication && options.operationStore && worldLibrary) {
       worldGeneration = new WorldGenerationService(registry, operations, options.transactionJournal,
-        backups, options.managerRoot, worldLibrary, options.operationStore, true);
+        backups, options.managerRoot, worldLibrary, options.operationStore, true,
+        active.prepareSettledGenerationAcceptance ? { prepareSettledGenerationAcceptance: active.prepareSettledGenerationAcceptance.bind(active) } : undefined);
       registerWorldGenerationRoute(app, worldGeneration, clock, mode, options.authentication);
       registerFirstManagedWorldRoutes(app, worldGeneration, clock, mode, options.authentication);
       registerWorldStopInspectionRoute(app, registry, operations, worldLibrary,
         { journal: options.transactionJournal, receipts: options.operationStore }, active.snapshot.bind(active), clock, mode, options.authentication);
+    }
+    if (!worldGeneration && options.worldGenerationSettlementRecovery && options.operationStore && worldLibrary && active?.prepareSettledGenerationAcceptance) {
+      worldGeneration = new WorldGenerationService(registry, operations, options.transactionJournal, backups, options.managerRoot,
+        worldLibrary, options.operationStore, false, { prepareSettledGenerationAcceptance: active.prepareSettledGenerationAcceptance.bind(active) });
     }
     if (active?.snapshot && active.installImportedWorld) {
       worldImports = new WorldImportService(registry,operations,options.transactionJournal,backups,options.managerRoot,
@@ -452,7 +547,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     );
   }
   registerPropertiesRoutes(app, properties, clock, mode);
-  registerWorldCreatePlanRoutes(app, new WorldCreatePlanService(registry, operations, Boolean(worldCreates)), clock, mode, worldCreates, options.authentication);
+  registerWorldCreatePlanRoutes(app, new WorldCreatePlanService(registry, operations,
+    worldCreates?.canExecutePlan.bind(worldCreates)), clock, mode, worldCreates, options.authentication);
   // @fastify/websocket installs an onRoute hook in its encapsulated scope.
   // Register WebSocket routes in a following plugin so the hook can replace
   // the HTTP handler with the upgrade handler before the route is compiled.

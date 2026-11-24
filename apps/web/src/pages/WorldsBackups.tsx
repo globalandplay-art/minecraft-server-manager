@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BackupInfo, ServersResponse } from '@mcsm/contracts';
 import { AlertTriangle, Archive, DatabaseBackup, Download, RefreshCw } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ApiClientError, api, errorMessage, shouldRetry } from '../api';
+import { authState } from '../authState';
 import { EmptyState, ErrorState, PageHeading } from '../components/Ui';
 import { RestoreAction, RestoreHistory } from './RestoreAction';
 import { WorldCreatePlan } from './WorldCreatePlan';
@@ -71,7 +73,10 @@ function BackupDownload({ serverId, backup }: { serverId: string; backup: Backup
 }
 
 export function WorldsPage({ server }: { server: Server | undefined }) {
+  const { t } = useTranslation();
+  const auth = useSyncExternalStore(authState.subscribe, authState.snapshot);
   const query = useQuery({ queryKey: ['worlds', server?.server.id], queryFn: ({ signal }) => api.worlds(server!.server.id, signal), enabled: Boolean(server), retry: shouldRetry });
+  const localWorlds = Boolean(server?.capabilities.worlds && query.data?.meta.mode === 'local');
   return <div className="page-stack">
     <PageHeading eyebrow="WORLD INVENTORY" title="Worlds" description="读取当前 Vanilla 世界及可确认的元数据。世界写入、导入与恢复仍受后续事务阶段控制。" />
     {!server ? <EmptyState title="尚无服务器实例" description="接入本地服务器后显示世界信息。" /> : query.isPending ? <p className="muted">正在读取世界目录…</p> : query.isError ? <ErrorState description={errorMessage(query.error)} retry={() => void query.refetch()} /> : query.data?.data.items.length ? query.data.data.items.map((world) => <section className="resource-card" key={world.worldId}>
@@ -79,8 +84,10 @@ export function WorldsPage({ server }: { server: Server | undefined }) {
       <dl className="resource-grid"><div><dt>Minecraft 版本</dt><dd>{metricText(world.minecraftVersion)}</dd></div><div><dt>Seed</dt><dd>{metricText(world.seed)}</dd></div><div><dt>占用空间</dt><dd>{world.sizeBytes.status === 'unavailable' ? '不可用' : sizeText(world.sizeBytes.value as number)}</dd></div><div><dt>难度 / 模式</dt><dd>{metricText(world.difficulty)} / {metricText(world.gameMode)}</dd></div><div><dt>维度</dt><dd>{world.dimensions.map((item) => item.kind).join(' · ')}</dd></div><div><dt>视距 / 模拟距离</dt><dd>{metricText(world.viewDistance)} / {metricText(world.simulationDistance)}</dd></div></dl>
     </section>) : <EmptyState title="未发现可管理的世界" description="后端没有返回可确认的世界目录。" />}
     {server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldArchiveAction key={`archive-${server.server.id}`} serverId={server.server.id} world={query.data.data.items.find((world) => world.active)} running={server.status.state === 'running'} allowed={Boolean(server.readiness.worldChanges?.allowed)} /> : null}
+    {localWorlds ? <p className="inline-warning"><strong>{t('worldv2.beta.label')}</strong> {t('worldv2.beta.limits')}</p> : null}
     {server?.capabilities.worlds ? <WorldCreatePlan key={server.server.id} serverId={server.server.id} /> : null}
-    {server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldGeneration serverId={server.server.id} /> : null}
+    {server && localWorlds ? <WorldGeneration serverId={server.server.id}
+      available={auth.phase === 'authenticated' && server.server.type === 'vanilla' && server.server.minecraftVersion === '26.3'} /> : null}
     {server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldLibraryList key={`library-${server.server.id}`} serverId={server.server.id} /> : null}
     {server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldImportUpload key={`import-${server.server.id}`} serverId={server.server.id} /> : null}
     {server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldArchiveList serverId={server.server.id} /> : null}

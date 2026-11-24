@@ -65,7 +65,7 @@ export function registerWorldStopInspectionRoute(app: FastifyInstance, registry:
 /** Uses the same app-level origin/session boundary as the existing worlds reader. */
 export function registerWorldLibraryRoutes(app: FastifyInstance, library: WorldLibraryStore,
   registry: AdapterRegistry, snapshot: (serverId: string) => ActiveWorldState | null, clock: Clock, mode: Mode,
-  importAvailable?: (serverId: string) => Promise<boolean>, activationAvailable?: () => boolean,
+  importAvailable?: (serverId: string) => Promise<boolean>, activationAvailable?: (serverId: string) => boolean,
   generationProof?: { journal: Pick<TransactionJournalStore, "scan">; receipts: Pick<OperationStore, "list"> },
   stoppedInspectionTarget?: (catalog: WorldLibraryResponse["data"]) => Promise<string | undefined>,
   readLifecycle?: OperationService["readStartupWorldStopCandidate"]): void {
@@ -103,7 +103,7 @@ export function registerWorldLibraryRoutes(app: FastifyInstance, library: WorldL
     return { data: { ...data, ...(inspectionWorldId ? { stoppedRevisionInspectionAvailable: true,
       stoppedRevisionInspectionWorldId: inspectionWorldId } : {}),
       mutationsAvailable: data.state === "ready" && Boolean(await importAvailable?.(adapter.serverId)),
-      activationAvailable: data.state === "ready" && adapter.plan.serverInfo.minecraftVersion === "26.3" && Boolean(activationAvailable?.()) },
+      activationAvailable: data.state === "ready" && adapter.plan.serverInfo.minecraftVersion === "26.3" && Boolean(activationAvailable?.(adapter.serverId)) },
       meta: responseMeta(request.id, clock, mode) };
   });
 }

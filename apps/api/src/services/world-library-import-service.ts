@@ -231,7 +231,7 @@ export class WorldLibraryImportService {
       await this.checkpoint(record, "independent-world-installed", source.checksumSha256, stagedIdentity);
       await unchanged(); await ownedTarget(); await verifyRestoreTree(path.join(adapter.plan.rootPath, body.name), source.files);
       await this.library.recordInstalled(binding, { worldId, levelName: body.name, operationId: context.operationId, expectedRevision: body.libraryRevision });
-      const installedCatalog = await this.library.list(binding, checked.active);
+      const installedCatalog = await this.library.list(binding, checked.active, undefined, context.operationId);
       if (installedCatalog.state !== "ready" || !installedCatalog.revision) throw recovery();
       expectedLibraryRevision = installedCatalog.revision;
       await this.checkpoint(record, "independent-identity-installed", source.checksumSha256);

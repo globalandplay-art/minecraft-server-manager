@@ -1,3 +1,837 @@
+## Worlds & Backups V2 Phase 1 — BETA / PARTIAL PASS
+
+The new-world preview now uses the existing Beta eligibility checks before
+offering creation. A running 26.3 generation instance remains preview-only.
+The actual write still rechecks eligibility under the instance operation lock.
+The page explains an unavailable plan in Chinese, English and Japanese.
+The focused HTTP fixture exercised both stopped and running states without
+changing the world or invoking the runtime.
+
+The user's Beta authorization supersedes the earlier Phase 1 deferral. The
+normal local UI exposes the protected ZIP import, replacement and activation
+flows. Local Managers with configured authentication enable experimental
+generation preparation, dispatch, first managed start/stop and explicit stop
+settlement. The new flow is for a stopped Vanilla 26.3 instance with one
+eligible original world and no retained instance transaction history. Other
+create profiles and legacy journal identity validation keep the legacy path.
+The three-language Worlds notice identifies the Beta scope. The UI disables
+new generation target reads without the required sign-in and profile.
+
+Session, CSRF, Origin, idempotency, file identity, pins and physical recovery
+checks remain. Incomplete evidence does not release the affected instance's
+lock. Affected active-world mutations on that instance remain gated; unrelated
+instances keep their existing per-instance availability.
+
+Targeted authenticated API 5/5 PASS (including explicit settlement), legacy
+recovery 1/1 PASS, recovery scope 5/5 PASS, affected Web 51/51 PASS. API/Web
+typecheck, scoped lint and diff passed. Chrome with real React/Fastify and the
+synthetic replacement fixture passed 360/768/1440, with no Java and no forced
+cleanup (`test-results/worlds-v2-beta-browser`, cleanup
+`worlds-v2-browser-cleanup-c24de4e1-c618-4bd6-b190-609150d4e7a4.json`).
+The API run used Vitest with no timeout override; the earlier settlement
+timeout is retained. Independent GPT-6.1 Sol High source/evidence review
+reported P1/P2/P3=0/0/0 for this Beta scope.
+
+Authenticated production browser-to-Java generation across the whole
+lifecycle, broader compatibility and final diagnostics remain open. Phase 1
+is not Final PASS. Phase 2 resumes without waiting for those follow-ups.
+The restic DPAPI candidate still has an unclosed system-helper trust finding
+and a separate native timeout. The Windows host's system-directory helper
+was observed present, non-reparse and Authenticode-valid; that observation
+does not yet bind the production launcher. P7 remains STOPPED.
+
+## Earlier Worlds & Backups V2 Phase 1 deferral and Phase 2 start
+
+The user asked to skip Phase 1. Its Final Gate remains incomplete and the
+existing local replacement/recovery evidence is retained. The new authenticated
+first-managed-stop settlement contract, API and Web controls remain in the
+working tree. Production generation dispatch is still disabled. The affected
+Web tests passed 14/14 and API/Web typecheck, scoped lint and diff passed. The
+first full HTTP settlement fixture failed the unchanged 5-second test limit
+(`test-results/world-generation-managed-settlement-http.json`), so dynamic
+approval of this endpoint remains open. Its static backend review had
+P1/P2/P3=0/0/0. No corresponding production code was switched on.
+
+Phase 2 pinned the official restic Windows AMD64 release v0.20.0.
+The upstream archive SHA-256 is
+`bba9061c3dce081701ab353ec8cb73a78be73b71a538aad560f2d1067602b7fe`.
+The verified extracted executable is 40,002,560 bytes, SHA-256
+`2683eb2b061f11568b9132ac0242f183ba4b3a0ed7630f1186a57e889c82a0e2`.
+The BSD-2-Clause license is retained in `docs/third-party/restic/LICENSE`.
+The archive and executable are in ignored test results only.
+The verified CLI initialized a disposable local repository, produced one
+snapshot, and verified a staged 27-byte restore with exact content match
+(`test-results/restic-offline-dqrYIo/result.json`, exit 0). No Minecraft or
+existing backup was touched. This is an engine smoke check, not a Minecraft
+backup or restoration acceptance.
+
+Independent GPT-6.1 Sol High review found one P2 in the initial standalone
+probe: a file-hash check followed by pathname-based execution did not bind
+the verified executable. Executable dispatch was removed from product code.
+The product candidate only inspects release identity and the follow-up scope
+review was P1/P2/P3=0/0/0. The ignored isolated CLI smoke retains its separate
+scope. Production execution still requires protected executable/path binding,
+repository identity and credentials, and the existing stopped-world/restore
+transaction integration. No backup provider routing or hot backup was enabled.
+
+The Phase 2 result reader now requires a successful restic exit, exactly one
+terminal backup summary and one full snapshot ID with the expected operation
+tag. It maps repository and credential failures to stable codes and rejects
+partial/cancelled jobs, dry runs, excluded items, ambiguous snapshots and
+unsafe statistics without exposing raw CLI output. Dedicated tests passed
+25/25 and API typecheck, scoped lint and diff passed. The released Windows
+binary also exercised this reader during a fresh isolated backup/restore:
+one file, 27 processed bytes, 705 packed bytes and an exact verified restore
+(`test-results/restic-offline-yQftfl/result.json`, exit 0). The reader is not
+an execution or restore authority. A future caller must prove local repository
+identity and validate the stopped world and staged restore independently.
+
+Independent GPT-6.1 Sol High review found one P3: the pinned release always
+emits both byte counters, so a missing field must not produce zero. Both
+counters are now mandatory, and uncertain integrity errors require recovery.
+The delta review closed the finding (P1/P2/P3=0/0/0). Final tests passed
+27/27 (`test-results/restic-backup-result.json`, exit 0); the repeated actual
+restic round-trip passed with verified 27 processed and 704 packed bytes
+(`test-results/restic-offline-aqi3Rd/result.json`, exit 0).
+
+The repository identity observer now checks the approved storage boundary,
+rejects overlap with protected roots, and binds the canonical directory,
+directory/file identities, encrypted config checksum and decrypted repository
+ID. It rejects a same-byte config replacement before invoking its trusted
+reader and rechecks the physical binding after the read. This remains a
+read-only observation; the caller must hold repository ownership, verify the
+local volume and supply a successful protected `cat config` invocation.
+The binding and result suites passed 33/33 (exit 0,
+`test-results/restic-repository-binding.json`). A verified real restic
+fixture kept the repository binding stable across snapshot and restore
+(`test-results/restic-offline-pqVveL/result.json`, exit 0). API typecheck,
+scoped lint and diff passed. Independent GPT-6.1 Sol High review reported
+P1/P2/P3=0/0/0 for the read-only scope. Provisioning, credential storage
+and protected production launching remain open.
+
+## Local Manager replacement and recovery entry
+
+The ordinary local Manager now registers the protected replacement executor
+and verifies admitted generated-world settlements at startup. The shared
+Manager lock, existing local API/authentication guards, approval fields,
+idempotency keys and exact recovery evidence remain in use. Mock composition
+and new-world generation dispatch retain their prior behavior.
+
+Chrome against actual React and Fastify passed the replacement and explicit
+verification flow at 360, 768 and 1440px (3/3, exit 0). The isolated synthetic
+fixture forbids Java dispatch. Both owned service processes closed with zero
+forced cleanup (`test-results/worlds-v2-browser-cleanup-641b1bbf-6667-450c-a804-df4ecfe6fc30.json`).
+Run with `node node_modules/@playwright/test/cli.js test --config tests/e2e/worlds-v2-replacement.playwright.config.ts`.
+
+The actual local `main.ts` also reopened the previously accepted Vanilla 26.3
+mixed-history fixture. The API exposed the exact active replacement and return
+operation, enabled activation/mutations and returned 400 for an invalid
+replacement approval. The smoke probe performed no world operation. The
+Manager exited normally with code 0 and no signal. Evidence:
+`test-results/worlds-v2-generation-real-7e56a6b4-bbdd-4b05-aad8-ba41e397f229/production-entry-16276.json`.
+The smoke used the preexisting local compatibility profile. The affected
+authenticated route tests separately passed 7/7 (exit 0), covering session,
+CSRF, Origin, revocation/expiry, authenticated replacement settlement and
+generation without credentials (`test-results/worlds-v2-production-auth-guards.json`).
+API typecheck, scoped lint and diff passed. Independent GPT-6.1 Sol High
+source and evidence reviews reported P1/P2/P3=0/0/0. The production probe
+verified startup, projections, malformed approval rejection and normal close;
+it did not submit a valid replacement or exercise authenticated main startup.
+
+Production replacement and historical recovery now have an entry-point smoke
+check. Fresh authenticated generation through the production entry and whole
+Phase 1 acceptance remain open. P7 remains STOPPED.
+
+## Mixed replacement and activation on isolated Vanilla 26.3
+
+The owned fixture `test-results/worlds-v2-generation-real-7e56a6b4-bbdd-4b05-aad8-ba41e397f229` passed
+real world generation and ordinary managed start/stop (`result.json`, exit 0).
+Three baseline Java children closed normally. The authorized source was
+hash-checked and left unchanged. The settled candidate then passed independent
+initial catalog publication (`settlement-finalize-15968.json`) and replacement
+from the fixture's pinned original-world ZIP via Fastify
+(`settlement-mixed-prepare-4504.json`). The displaced generated world's tree
+was preserved with its original checksum.
+
+The first independent switch attempt failed before mutation. Source review
+identified that the harness could select the retired UUID sharing the same level name
+(`settlement-mixed-switch-7100.json`, exit 1). Five terminal projections had
+already been verified, no activation was submitted, and no Minecraft launched.
+The corrected harness selects a present entry and verifies the final slot
+and return guard (`settlement-mixed-switch-19228.json`, exit 0). No product
+source or acceptance deadline changed between the two candidate manifests.
+The replacement, original activation and return left a committed
+`[13, 15, 11]` sequence. The retired UUID's activation plan was rejected.
+
+Independent startup succeeded before and after the Java save
+(`settlement-mixed-recover-1084.json` and `settlement-mixed-recover-22384.json`,
+exit 0). Each check exposed seven generation/transition terminal projections,
+retained raw receipt file witnesses and preserved the active slot and world
+contents. The isolated lifecycle between the two reopens
+(`settlement-mixed-lifecycle-22360.json`, exit 0) launched one owned Java
+child. It loaded the replacement, wrote changed `level.dat`, and exited
+normally with code 0 and no signal. Transition journals, original world and
+prior receipt witnesses were unchanged. No Java process remained afterward.
+Output retains ten WARN events and one ERROR event from Windows host
+diagnostics, including Perflib 009. The business PASS does not validate host
+performance counters or strict diagnostics.
+
+Current evidence manifest:
+`test-results/worlds-v2-settlement-candidate-b88d4160-2346-4107-891b-a9fd06b7d638.json`.
+All 219 hashes match. Independent GPT-6.1 Sol High evidence review
+reported P1/P2/P3=0/0/0 for this business scope and confirmed lineage, live
+world/save/exit, raw receipts and logs. The original blocked report contains
+only ERR_ASSERTION and cannot independently localize the early failure.
+Node syntax, scoped ESLint and diff checks passed. The real runner uses
+explicit test-only composition; production route availability, browser
+verification and Phase 1 Final Gate remain open. P7 stays STOPPED.
+
+## Activation after a generation replacement
+
+The Windows Fake-runtime round-trip now also reconstructs Manager after
+returning to the replacement world. It exercises schema13 replacement →
+schema15 activation → schema11 activation, rejects the displaced UUID, and
+checks the latest departure checksum, predecessor, pinned guard and unchanged
+raw receipts. No Minecraft startup was dispatched. Independent GPT-6.1 Sol
+High delta review reported P1/P2/P3=0/0/0 for the test and for awaiting both
+independent read-only verifiers in the installed replacement check.
+
+The single-switch timing baseline passed (1 test, exit 0). From HTTP
+acceptance, journal commit was at 6,987 ms, catalog publication started at
+7,309 ms and finished at 8,948 ms, and terminal storage completed at 9,580 ms.
+The expanded round-trip remains FAIL (1 test, exit 1): all final business and
+restart assertions ran successfully after diagnostic observation, but the
+replacement and both activations missed the original API visibility deadline.
+Replacement terminal storage was measured at 9,977 ms and the failed terminal
+observation at 10,010 ms. Both activations had committed their journals while
+the operation endpoint still reported `running`. Reports are
+`test-results/world-generation-replacement-activation-stage-times.json` and
+`test-results/world-generation-replacement-activation-return.json`.
+API typecheck, targeted ESLint and `git diff --check` passed. Phase 1 Final Gate
+remains blocked; the API timing and real cross-process/Vanilla checks remain open.
+
+The follow-up timing run captured the first and return activations' catalog
+publication at 9,232 ms and 9,545 ms, terminal receipt storage at 10,019 ms
+and 10,399 ms, and API observation at 10,074 ms and 10,440 ms. The round-trip
+still failed the original 10-second waits
+(`test-results/world-generation-replacement-activation-return-stage-times.json`).
+Parallelizing the three immutable tree reads in the activation's post-commit
+checks also failed, with terminal storage at 10,105 ms and 10,952 ms
+(`test-results/world-generation-replacement-activation-return-parallel-trees.json`).
+This does not isolate the internal cost of final history proof and operation
+publication. Both current-session timing optimizations were reverted because
+neither demonstrated an improvement at the deadline. The earlier mixed
+history proof implementation, diagnostic measurements, assertions and reports
+remain. The independent Sol High reviewer found no P1/P2/P3 for the measurement
+and parallel read deltas. No real Java process or production route was exercised.
+
+The next activation candidate removed a redundant post-commit intent-only
+read by requiring the exact committed journal record in the stopped-state
+check. Publication now requires that the server-scoped final scan itself
+contains that exact record and consumes the observed scan unchanged. The
+bracketing journal read, source receipt, physical checks and recovery path
+remain. Ten interruption and publication corruption cases passed (exit 0,
+`test-results/world-activation-exact-final-scan-faults.json`), with API
+typecheck, targeted ESLint and diff checks all exiting zero. Independent
+GPT-6.1 Sol High delta review reported P1/P2/P3=0/0/0.
+
+The exact-scan candidate's round-trip still failed (exit 1,
+`test-results/world-generation-replacement-activation-return-exact-scan.json`).
+Replacement terminal storage completed at 9,621 ms and the first activation
+was visible through the API at 9,904 ms. On the return activation, the journal
+committed at 8,492 ms and catalog publication finished at 9,914 ms. At the
+10,000 ms deadline the API still reported `running`. Terminal storage completed
+at 10,749 ms and the API observed it at 10,765 ms. The business and same-process
+reconstruction assertions completed during the diagnostic observation. The
+stricter scan check is retained for integrity, with no timing PASS claimed.
+
+An additional one-shot fault changes only the final scan's returned checksum
+while leaving the persisted checkpoint bytes alone. Publication fails closed,
+the head remains pending and no lifecycle command is dispatched. The targeted
+suite including this case passed 11/11 (106 unselected, exit 0,
+`test-results/world-activation-exact-final-scan-all-faults.json`). Independent
+GPT-6.1 Sol High delta review reported P1/P2/P3=0/0/0. The earlier name filter
+selected zero cases and is excluded from passing evidence.
+
+The follow-up profile distinguished catalog readback from operation storage.
+On the return activation, catalog readback took 753 ms (9,960–10,713 ms from
+acceptance); the two receipt writes took 6 ms and 4 ms. The measured run
+failed the original deadline, with the API observing the terminal operation
+at 10,766 ms. Evidence:
+`test-results/world-generation-replacement-activation-return-readback-profile.json`.
+The combined published catalog verification now leaves the middle revision
+read to the immediately following full catalog list, which must match the
+same revision and active UUID. Both world directory/level checks, the outer
+metadata fence and standalone resolve verification remain. The two final
+fence rebinding cases passed (exit 0,
+`test-results/world-activation-published-catalog-combined-fence.json`).
+API typecheck, scoped ESLint and diff passed. The independent GPT-6.1 Sol High
+reviews of the profiling and source delta each reported P1/P2/P3=0/0/0.
+
+After consolidation, catalog readback took 488 ms on the first activation and
+518 ms on return, compared with 704 ms and 753 ms in the previous run.
+The full timing gate still failed (exit 1). Both activations had committed
+their journals and published their catalog by the deadline but were visible
+through the API only at 10,322 ms and 10,313 ms. The replacement receipt was
+saved at 9,639 ms. The identity, historical receipt and Manager reconstruction
+assertions completed in the diagnostic observation. Evidence:
+`test-results/world-generation-replacement-activation-combined-catalog-readback.json`.
+The consolidated reader is retained. The next timing investigation should
+distinguish execution preflight, journal checkpoints and guard verification
+before commit, rather than rerunning the unchanged candidate or changing the
+operation timeout. No Minecraft or separate Manager process was exercised.
+
+The pre-commit profile measured about 4.2 seconds from acceptance to intent
+persistence on each switch (4,316 ms and 4,203 ms). The return then reached
+guard verification at 6,311 ms and journal commit at 8,651 ms. The operation
+receipt reached the API at 10,683 ms. This failed the existing deadline
+(`test-results/world-generation-replacement-activation-precommit-profile.json`).
+The activation preflight now combines the catalog head audit and the
+source/target binding read when its observed generation history exactly
+matches the latest transaction scan. It still verifies that same journal
+prefix, directory identities, expected catalog revision and retained
+protection. Unmatched and legacy history use the original checks. Independent
+GPT-6.1 Sol High reviews of the timing and source deltas reported P1/P2/P3=0/0/0.
+API typecheck, scoped ESLint and diff checks passed.
+
+The focused metadata-rebinding suite now also exercises the audited binding
+pair: 3 passed, 0 failed, 315 unselected, exit 0
+(`test-results/world-activation-combined-head-binding-fences.json`).
+In the mixed round-trip, intent persistence improved to 3,511 ms and
+3,800 ms. The first activation reached the operation API at 9,425 ms. The
+return's catalog publication finished at 9,420 ms, but its readback finished
+at 10,029 ms and the API observed the terminal state at 10,091 ms. Replacement
+terminal storage completed at 9,808 ms. The strict test still failed (exit 1,
+`test-results/world-generation-replacement-activation-combined-head-binding.json`);
+the original deadline, raw receipts and failed evidence remain. Real
+cross-process mixed-history acceptance and the isolated Java run remain open.
+
+Historical replacement validation now acquires the detached generation seed
+from the same fresh catalog read that checks the early durable history head.
+The later head audit, scoped journal comparison and protection rechecks run
+unchanged. API typecheck, scoped ESLint and diff passed. Independent GPT-6.1
+Sol High source review reported P1/P2/P3=0/0/0.
+The strict mixed round-trip passed (1 test, exit 0, 317 unselected,
+`test-results/world-generation-replacement-activation-audited-seed.json`).
+Replacement terminal storage completed at 9,707 ms. The first and return
+activation were visible through the API at 9,271 ms and 9,714 ms. The unchanged
+10-second deadline now has measured passing evidence. This run used isolated
+files and a Fake runtime, with Manager reconstruction in the same process.
+
+The mixed round-trip also passed with an independent Node reopen after the
+return switch (1 test, exit 0, 317 unselected,
+`test-results/world-generation-replacement-activation-cross-process.json`).
+The child was confined to the synthetic temp fixture, used a distinct PID and
+observed the exact replacement UUID as active and the return operation as
+succeeded. Both child and parent checked that the raw stored receipts were
+unchanged. No runtime dispatch was attempted. Replacement terminal storage
+completed at 9,921 ms, and activation terminal observations were at 9,380 ms
+and 9,709 ms, within the original per-operation deadline. Independent
+GPT-6.1 Sol High review found a missing Fake revalidation method (one P2)
+before execution; adding the read-only registration-root check closed it
+with final P1/P2/P3=0/0/0. This establishes independent Manager process
+recovery on isolated files with Fake runtime. Mixed-history Vanilla 26.3
+start/save/stop and reopen on the current candidate remain unverified.
+
+The opted-in mixed path now accepts a single first schema13 replacement
+followed by activations. It uses the unified ordered journal, chooses target
+evidence from the latest departure or the original generation guard, and
+refuses a displaced UUID. The activation executor and startup observer recheck
+the replacement's preserved tree, pinned guard, approval copies, retained
+upload claim and installed object. Mixed startup uses the replacement-aware
+birth audit for ordinary imports and the existing generation admission fence.
+
+The first isolated Fastify test switched successfully from the replacement to
+the original world, but restart retained the gate when the ordinary birth
+auditor treated the replacement as an independent import. Its report is
+`test-results/world-generation-replacement-activation-startup-first.json`.
+After the auditor was corrected, the test observed both operation projections,
+raw receipts unchanged and library mutations available on restart. The
+activation still missed the original 10-second operation deadline, so the
+test returned FAIL in
+`test-results/world-generation-replacement-activation-startup.json`.
+The additional observation window diagnoses the terminal result and does not
+waive the operation deadline. No runtime start was dispatched.
+
+Parallel read-only verification of the replacement guard and approval
+shortened the checked path while awaiting both readers before proceeding.
+The same mixed operation and restart then passed within the original
+deadlines (`world-generation-replacement-activation-parallel-read.json`).
+Independent GPT-6.1 Sol High source and evidence review returned
+P1/P2/P3=0/0/0. The evidence covers a same-process Manager reconstruction
+with Fastify, actual isolated files and Fake runtime.
+
+A follow-up lineage regression found two legacy selector failures caused
+by applying the mixed event decoder to an already ordered legacy descriptor.
+Both failure results remain in
+`world-generation-replacement-activation-lineage-regression.json`. Reading the
+ordered descriptors directly preserves legacy selection and keeps the mixed
+decoder at mixed-history admission. The four lineage/journal suites then
+passed all 131 tests (`world-generation-replacement-activation-lineage-final.json`).
+The corresponding mixed end-to-end rerun passed its restart, receipt and
+world assertions after observing both operations complete. The replacement
+itself was still running at 10 seconds in that run, with journal committed
+and checkpoint `replacement-identity-installed`, so the final candidate's
+timed test is FAIL (`world-generation-replacement-activation-final.json`).
+The earlier timing PASS applies to the preceding source candidate. Phase 1
+Final Gate remains open for stable operation timing, the return into the
+replacement, alternate replacement ordering, separate processes, real Vanilla
+and production UI.
+
+## Startup settlement after the first generation replacement
+
+With both generation settlement and replacement explicitly enabled, startup
+now routes a first committed schema13 replacement to its dedicated physical
+observer. It binds the replacement and any committed independent imports to
+the original generation admission and the exact original receipts. The former
+generation record stays retired, and the replacement UUID becomes active.
+Only the verified operation causes and the matching replacement cause can
+be cleared. The raw receipts stay on disk.
+
+Review found that the same-name replacement was bypassing the original active
+slot file-object check. Recovery now matches both checksum and object identity
+against the generation admission and applies the final metadata fence.
+Independent GPT-6.1 Sol High re-review returned P1/P2/P3=0/0/0. The first
+integration run reached the library view but failed in a detail-route fixture
+assertion. Its report is preserved as
+`test-results/world-generation-replacement-startup-first.json`.
+
+The next run passed every recovery assertion: clean startup projected the
+replacement and reopened library mutations, a same-byte active slot rebind
+retained the gate, and damage to the retained original world also blocked
+recovery. In all cases the raw operation receipts and slot bytes were preserved.
+The test still failed at its original 10-second replacement operation deadline
+(`test-results/world-generation-replacement-startup-slot-bound.json`).
+
+Catalog publication now returns the verified write-readback revision and file
+identity to the replacement owner and checks both again after the installed-file
+proof. The post-publication generation history check uses one fenced read
+snapshot. Independent Sol High static review returned P1/P2/P3=0/0/0. This
+change keeps the final proof and the original time bound.
+
+The revised candidate passed the full replacement-and-startup scenario within
+the unchanged operation deadline
+(`test-results/world-generation-replacement-startup-publication.json`, 1 PASS).
+Six selected legacy replacement and original generation startup cases also
+passed (`world-generation-replacement-startup-regression.json`).
+Both runs used isolated files and a fake runtime. API typecheck, scoped ESLint
+and diff checks passed. Mixed replacement-plus-activation histories, separate
+process acceptance for replacement, and production API/UI remain open.
+
+## First replacement of a generated world
+
+The opt-in replacement workflow preserves the original world's UUID and
+directory. Read-only current-state verification checks that directory against
+the immutable generation binding and the pinned generation guard. It checks
+the guard again alongside the replacement protection, approval snapshots and
+retained source. The generated world being replaced keeps its historical UUID
+as a retired entry. The replacement receives a distinct UUID.
+
+The first three HTTP attempts missed the 10-second operation deadline. The
+diagnostic and fenced attempts had reached a committed journal and
+`replacement-identity-installed` while the API still reported `running`.
+Their reports remain in `test-results` as
+`world-generation-first-replacement-live-proof.json`,
+`world-generation-first-replacement-diagnostic.json` and
+`world-generation-first-replacement-fenced.json`. The follow-up diagnostic
+checks the same deadline and would still fail if its additional observation
+window were needed. It succeeded (1 PASS, 314 unselected) in
+`world-generation-first-replacement-terminal-diagnostic.json`.
+
+The passing case used Fastify with a fake runtime and isolated actual files.
+It verified the replacement and the original-world guard, then changed the
+retained original world's bytes and observed rejection of both a proof recheck
+and a newly acquired proof. Raw operation records were unchanged. No Minecraft
+was launched. API typecheck, scoped ESLint and diff passed. Independent
+GPT-6.1 Sol High static review returned P1/P2/P3=0/0/0 for the physical proof and
+the metadata read optimization.
+
+Four affected existing replacement tests passed (106 unselected). They cover
+preserved original data and pinned protection, retained import evidence,
+legitimate post-replacement saves and late journal/target drift.
+Report: `test-results/world-generation-first-replacement-legacy-regression.json`.
+
+The generation startup consumer still needs to bind this replacement proof to
+the original generation admission and atomically settle the exact recovery
+causes. Mixed follow-on replacements/activations, independent-process real
+acceptance and production API/UI remain pending. Phase 1 Final Gate is open.
+
+## Generation activation terminal timing and replacement lineage
+
+The activation executor now shares one fenced, read-only generation metadata
+snapshot across the final published pair check and catalog listing. Both world
+directories and their level data remain fresh reads. The final active-slot and
+journal comparisons still run. The legacy verification path is unchanged.
+
+The import-to-original scenario passed with its original 10-second operation
+wait, and Manager reconstruction retained the resulting `[10, 15]` history
+(`test-results/world-generation-import-first-original-published-snapshot.json`).
+Both earlier timeout reports remain. Three follow-up regressions passed,
+covering the existing round trip and equal-byte catalog rebinding during both
+pair-only and published verification (`test-results/world-generation-published-activation-snapshot-regression.json`).
+Independent GPT-6.1 Sol High review of the snapshot change returned P1/P2/P3=0/0/0.
+
+The journal projector now verifies schema15 source references across both
+activation-first and replacement-first histories against the two authenticated
+genesis directory bindings. It rejects missing or mismatched genesis, the wrong
+parent and reuse of the generation source after a later departure. It retains
+the original journal objects for digest comparison. The three affected journal
+and projection suites passed 106 tests, including six new mixed-history cases
+(`test-results/worlds-v2-generation-mixed-replacement-lineage.json`). API
+typecheck, scoped ESLint and diff passed. Independent GPT-6.1 Sol High
+structural review returned P1/P2/P3=0/0/0. This evidence is structural. The
+mixed replacement writer and startup recovery still require live and retained
+guard evidence. The first replacement of a generated active world must also
+verify the unchanged original world against its generation guard, rather than
+requiring an independent import receipt for that retained directory. Phase 1
+Final Gate remains open.
+
+## Independent import before the first world switch
+
+An opted-in settled generation instance can reconstruct a committed independent
+import even with no activation head. The recovery path verifies the generated
+active UUID from genesis and checks both the checksum and file-object identity
+of the active slot against historical admission. It still verifies the imported
+directory, retained upload, journal, receipts and exact recovery causes.
+An equal-byte rebinding of the active slot retains the recovery gate.
+
+The local API exercised import, restart, the first activation into the imported
+world, and a second restart. The first activation is schema10 and binds the
+committed import as its source. The final active UUID and both operation
+projections match the imported world. The original operation receipts remained
+unchanged. Two focused cases passed with a fake runtime and isolated filesystem
+(`test-results/world-generation-first-switch-to-import.json`). The earlier
+preflight-only run also passed both cases. No Minecraft was launched.
+
+Switching from the imported world to the original world for the first time
+now uses the verified generation protection proof when no departure exists.
+The latest departure guard still takes precedence when present. The two new
+source and revision checks received independent Sol High static review at
+P1/P2/P3=0/0/0. Dynamic verification remains open. The first run timed out
+while the operation was running. The diagnostic run, using the same 10-second
+deadline, committed the journal and catalog head but reached the result receipt
+write at approximately 10.017 seconds after acceptance. Neither run observed a
+terminal success before its deadline. Both reports remain in `test-results`
+under `world-generation-import-first-then-original.json` and
+`world-generation-import-first-original-fenced.json`. Typecheck, scoped ESLint
+and diff checks passed. Phase 1 Final Gate remains open.
+
+On the latest source, the affected regression suite passed 4 selected tests
+with 309 unselected (`test-results/world-generation-headless-and-headed-import-regression.json`):
+first activation to an import and restart, equal-byte slot rebind refusal,
+import after activation and restart, and catalog-pair rebind refusal. The
+isolated test runtime did not launch Minecraft. The two timeout reports above
+still apply to the separate subsequent switch to the original world.
+
+## Generated world with an independent import
+
+An opted-in instance that already has a committed generation-origin activation
+now verifies its committed schema9 import receipts together with its activation
+history on startup. The dedicated consumer binds the import journal, original
+operation receipt, retained upload and installed directory to the exact recovery
+cause. The generic import reconciler leaves this history to the dedicated
+consumer. Operation projection is in memory and preserves the original receipts.
+
+The first API integration failed after `independent-world-installed` with
+`recovery-required`. The schema8 catalog reader was requiring detail payloads
+on two intent checkpoints whose writer deliberately emits none. The reader now
+checks their actual shape and independently verifies the workspace, installed
+directory and recorded checksums. Both failure reports are retained in
+`test-results/world-generation-headed-mixed-import-first.json` and
+`test-results/world-generation-headed-mixed-import-diagnostic.json`. The same
+upload, import, Manager reconstruction and subsequent activation-plan workflow
+passed after the correction (`world-generation-headed-mixed-import-recovery.json`).
+GPT-6.1 Sol High static reviews returned P1/P2/P3=0/0/0 for recovery routing and
+for checkpoint validation. The final selected suite reported 6 PASS, 0 FAIL,
+304 unselected in `test-results/world-generation-headed-mixed-import-final.json`.
+It verifies the two-switch regression, import and reboot, withholding activation
+and terminal status after tampering with the retained upload, catalog rebind,
+late journal issue and other-instance isolation. Both mixed cases retain raw
+operation records and dispatch zero Minecraft launches. The Manager
+reconstruction uses Fastify with a fake runtime and real isolated filesystem;
+no separate process or live Java was run for this mixed chain. API typecheck,
+scoped ESLint and diff checks exited 0.
+
+Imports before the first activation, replacement in this history, and mixed
+history independent-process/production UI acceptance remain open. The next
+startup case needs to verify the generated active slot against historical
+admission when the journal contains a committed import but no activation head.
+
+## Durable activation head process interruption
+
+Frozen candidate `9e124eb6-ad4d-449b-bff1-edf4fb349d39` (219 files) exercised
+the next activation in the owned `worlds-v2-generation-real-de4cbbe9-1b84-4bfd-96b7-d8c2e114ab21`
+fixture. The API wrote the sequence-3 schema11 transaction and published its
+committed catalog head. The dedicated acceptance runner exited its Manager
+process (PID 21776, exit 86) before operation result persistence. Its synced
+`activation-head-crash.json` marker binds the candidate, transaction, head,
+active slot, preexisting receipts and both world inventories. The raw receipt
+was verified as `running` with a null result at the interruption boundary.
+
+The parent checked that the first PID had exited. A distinct Manager (PID 708)
+then completed recovery, as recorded in `settlement-recover-crash-708.json`.
+All seven projected operations succeeded, including the interrupted activation
+with the correct target UUID. The crash receipt remained unchanged on disk,
+as did all 11 receipt witnesses, the active slot and both world trees. An
+unrelated recovery cause was rejected. Both processes reported zero Minecraft
+launches. This proves the specified process-exit boundary and independent
+recovery. Abrupt power loss and other interruption boundaries were outside
+this run. Independent GPT-6.1 Sol High source and evidence reviews returned
+P1/P2/P3=0/0/0 after adding cross-boundary world checksum verification.
+
+The latest product candidate also passed five selected legacy guarded
+round-trip and exact-history recovery tests (0 failed, 111 unselected), report
+`test-results/worlds-v2-activation-legacy-bound-pair-compat.json`. The original
+broader 213 PASS / 1 FAIL report is retained. Runner syntax, scoped ESLint and
+diff checks passed. Phase 1 Final Gate remains open for mixed histories and
+normal production API/UI availability. These runs do not mount the production
+generation routes or cover world replacement combined with activation history.
+
+## Generated-world return activation
+
+The opted-in local API uses the original generation guard for the first switch
+and the latest verified departure guard for a return. Directory identity and
+content checks remain tied to the approved revision. Unrelated journal updates
+no longer invalidate the generation source, while local or unattributable issues
+remain blocking. The catalog pair reader reuses generation metadata only within
+one read cycle, checks both directories again and runs the final file fence.
+An equal-byte catalog rebind at the fence withdraws the affected instance's
+settlement projection. Independent GPT-6.1 Sol High static review closed that
+P2 and returned P1/P2/P3=0/0/0.
+
+Fake-runtime API verification with real filesystem data passed the two switches
+and same-process Manager reconstruction once. A repeat on the reviewed source
+passed the catalog rebind, unrelated-instance and late local journal cases
+(3 PASS), but the round trip exceeded its unchanged 10-second operation wait
+(1 FAIL). On that run, catalog-head publication completed 9.279 seconds after
+acceptance. Result receipt persistence had not started by the deadline.
+Reports remain under `test-results/world-generation-activation-api-reviewed.json`,
+`test-results/world-generation-activation-api-terminal-timing.json` and
+`test-results/world-generation-activation-api-paired-snapshot-final.json`.
+API typecheck, scoped ESLint and diff checks passed. The earlier missing import
+that caused typecheck and fixture setup to fail was corrected.
+
+The real acceptance runner supports a fresh, explicitly frozen managed candidate
+and a `switch-generated` mode. It verifies the first departure's protection,
+the return operation and successor linkage without launching Minecraft during
+the switch. A separate `recover-successor` process can verify either active
+world after the switch. Independent static runner review P1/P2/P3=0/0/0.
+
+Candidate `79acf136-8edd-4640-ac5b-820cc74511fa` ran on fresh Vanilla 26.3
+fixture `worlds-v2-generation-real-de4cbbe9-1b84-4bfd-96b7-d8c2e114ab21`.
+`result.json` records three successful managed Java launches, normal exit,
+unchanged source, and no access to the original world. Independent reports
+`settlement-finalize-2928.json` and `settlement-switch-original-6924.json`
+passed. `settlement-switch-generated-21696.json` records a successful API
+return with a committed schema11 successor and verified protection, followed
+by `ERR_ASSERTION` in final runner verification. The original result remains
+BLOCKED and the return was not repeated. `settlement-recover-successor-7264.json`
+passed independent startup with six projected operations. The returned world
+then loaded and saved in `settlement-lifecycle-10956.json` (one owned Java
+launch, exit 0 and changed `level.dat`). A separate process passed after that
+save in `settlement-recover-successor-15000.json`: all six projections,
+unchanged preexisting receipt objects and active slot, and unrelated recovery
+cause rejected. No Java processes remained. Later runner-only diagnostics mark
+the final verification stage without changing assertions or this candidate's
+recorded results.
+
+Independent evidence audit traced the return runner's final assertion to the
+old library reader's pinned revision. The runner now verifies the final catalog
+through the Manager instance that performed the mutation. Candidate
+`ada42860-4661-4f0f-af8e-4ec227d1c67f` passed the amended read-only startup check
+in `settlement-recover-successor-18300.json` with six terminal projections,
+unchanged slot and receipt witnesses, and zero Minecraft launches. Sol High
+runner and evidence re-sign P1/P2/P3=0/0/0. This verifies the amended check on
+reopen. The original return runner report still records its failure.
+
+The final source delta obtains both activation bindings from one fenced
+generation catalog read, preserving directory checks and ordinary legacy
+reads. `test-results/world-generation-activation-api-bound-pair.json` records
+4 PASS, 0 FAIL, 304 unselected with the original 10-second polling deadline;
+API typecheck, scoped ESLint and diff checks exited 0. Independent static
+Sol High delta P1/P2/P3=0/0/0. The new binding delta has fake-runtime and real
+filesystem coverage. The frozen real Java runs precede this final source delta.
+
+Phase 1 Final Gate remains open. The separate process crash check is recorded
+above. Mixed histories and normal production API/UI availability remain pending.
+
+## Generation successor startup recovery
+
+With explicit settlement recovery enabled, Manager startup now verifies the
+committed generation and activation chain, projects its result in memory, and
+releases only the corresponding recovery causes. Original operation receipts
+remain unchanged. The committed head can determine the activation result after
+a crash that left a running receipt, and file witnesses support the full journal
+record limit without retaining one open descriptor per receipt.
+
+Candidate f141d4c5-a721-444d-914b-fa212243cfa7 passed independent-process Manager
+startup. Report settlement-recover-successor-15000.json records five successful
+API projections, rejection of an unrelated recovery cause, unchanged active
+slot and original receipts, and zero Minecraft launches. Fourteen focused
+tests passed, including file fencing beyond 32 switches and late receipt drift.
+API typecheck, scoped lint and diff checks passed. Independent Sol High static
+re-sign returned P1/P2/P3=0/0/0 after two findings were corrected.
+Three focused initial recovery regressions also passed. A runner-only change
+added separate before/after checksums for the inactive generated world and
+confirmed both world trees unchanged on candidate 41da37fb-853f-4551-9cf2-7bcb1bfc9ad9,
+report settlement-recover-successor-19900.json. The earlier product candidate
+and its execution evidence received independent review at P1/P2/P3=0/0/0.
+
+The exercised chain contains one completed switch back to the original world.
+Real crash timing, mixed histories, a controlled switch back to the generated
+world followed by save and restart, and public API/UI completion remain open.
+Phase 1 remains in progress.
+
+## Combined successor recovery evidence (2026-11-20)
+
+A dedicated lease-bound inspection now binds the current activation observation
+to historical admission at the same catalog revision. It rereads both proofs,
+checks the world inventory, and fences the current slot and configuration plus
+the original admission and receipt files before returning. On the isolated
+headed fixture, candidate 6b973790-a6eb-4833-8198-49f6e990b3b3 passed a repeat
+inspection and rejected revoked authorization. The report is
+settlement-inspect-generation-history-14040.json. Nine existing operation files
+and the active slot stayed intact. Minecraft launches: zero.
+Independent GPT-6.1 Sol High static review returned P1/P2/P3=0/0/0 for the
+combined read-only proof.
+
+The operation consumer still needs to bind successor receipts and journal
+ownership to the startup cause set before projecting results or releasing it.
+The inspector performs no such release. Phase 1 remains in progress.
+
+## Generation successor historical admission (2026-11-20)
+
+The headed catalog can now verify the existing admission against the original
+settlement, initial publication and completion, immutable genesis, protection
+guard and four original operation records. The historical slot checksum is
+checked against the issuer evidence. The successor slot is observed separately.
+The final read fence covers the admission file and the original receipts.
+The initial settlement path retains its requirement for the original active slot.
+
+The independent Node fixture passed the combined successor and admission
+inspection on candidate 53c84e51-681d-4f1e-b48c-5c27b474f043 in
+settlement-inspect-generation-history-12932.json. A mismatched catalog revision
+was rejected, the current slot and nine preexisting receipt files stayed intact,
+and the run recorded zero Minecraft launches. A separate test confirmed that a
+committed successor without durable admission is rejected. Twenty publication
+and admission tests passed. Independent Sol High static review P1/P2/P3=0/0/0.
+
+The startup release consumer remains pending. It must recheck this admission
+together with the successor filesystem proof, bind the activation receipts to
+the committed journal head, and clear only the verified recovery causes.
+Additional successor-specific drift cases and return-switch acceptance remain open.
+
+## Generation successor filesystem inspection (2026-11-20)
+
+The dedicated read-only observer now checks a committed generation activation
+history, the selected slot and configuration, the registered Vanilla 26.3
+profile, and current world trees. Inactive worlds use their latest verified
+departure checksum when available. The original import recovery entry retains
+its existing evidence scope. Eleven selected import-history regression cases
+passed, as did API typecheck and scoped lint.
+
+The isolated headed fixture passed in an independent Node process on candidate
+06dc29fd-c1a6-4184-9fae-643da542c46e. The report
+settlement-inspect-generation-history-9704.json confirms unchanged active slot,
+nine original receipt witnesses, both world trees and registration. The run
+recorded zero Minecraft launches and did not invoke a recovery consumer.
+Independent Sol High static review closed the runner initialization finding
+at P1/P2/P3=0/0/0 after the read-only mode stopped initializing operations and
+protected the existing slot before state initialization.
+Independent runtime evidence review also passed at P1/P2/P3=0/0/0. The
+reviewer matched all 218 candidate file hashes and the nine recorded receipt
+witnesses. The report SHA256 is
+23643b3178ebabac777aaff36aed0caccbb89e11de7c85fb95ac7c71f1d574e9.
+
+The release path still requires a dedicated consumer that binds the historical
+admission anchor and initial raw receipt group to the checked successor state
+and releases only the exact owned recovery causes. The return switch, restart
+acceptance and public API/UI remain open. Phase 1 remains in progress.
+
+## Historical generation protection (2026-11-14)
+
+First schema15 service-layer switch obtained independent Sol High0/0/0.
+Subsequent source/history role separation10 selected tests passed; independent
+review0/0/0. The optional genesis-aware history consumer and source selection
+remain unmounted in app. Read-only real-filesystem inspection30228 passed on
+candidate29043701 (218files): parent/activation protections verified, inactive
+generated target selects latest departure,9 raw receipt file witnesses and both
+worlds/config unchanged, recovery gate remains held,0Minecraft. Final read-only
+evidence review passed independently at P1/P2/P3=0/0/0. This is NOT
+return-switch/startup/Phase1 Final PASS.
+Next: dedicated successor recovery proof/consumption and version/layout anchor,
+then return-switch/save/reopen and public API/UI completion.
+
+## First generated-world return to original (2026-11-14)
+
+First schema15 activation to the original world passed a service-layer, real
+isolated-filesystem acceptance with zero Minecraft launches. Existing plan,
+operation lock, pinned protection and catalog CAS were used; app/HTTP/UI does not
+yet inject the new source provider. Final evidence review requested. Candidate
+1c6e732e (218files), settlement-switch-original-40888.json. All8 pre-existing
+receipt files retained SHA256/object identity; both world trees and registration
+config unchanged. Exactly one new pinned protection backup was created and
+verified. Task terminal succeeded; no Java remained. Not a roundtrip/startup Gate.
+
+Current affected compatibility report is213 PASS/1 FAIL (old guarded roundtrip,
+5035.98ms, STACK_TRACE_ERROR). Preserve that failure. Single diagnostic passed
+4933.79ms; after removing new empty awaits and adding strict provider mismatch
+rejection, focused admission/scheduling3 PASS (roundtrip4745.02ms). Root cause
+of the original failure remains UNKNOWN; do not claim full compatibility PASS.
+API typecheck/scoped lint/diff passed for the current executor delta. Source
+helper8 selected cases and its independent Sol High review0/0/0 passed.
+Next: generation-aware historical protection, return-switch, successor startup
+acceptance, then public settlement/switch UI completion. Phase1 IN PROGRESS.
+
+## Real ordinary save and independent-process recovery (2026-11-14)
+
+Isolated Vanilla26.3 ordinary start/save/stop PASS, followed by independent Node
+Manager recovery PASS with the same admitted UUID. Java PID27412 closed/exit0;
+read-only CIM found no java/javaw. Original world, generation raw receipts and
+registry unchanged. Candidate1cc8a05b:217 runtime/source/metadata files. Final
+evidence re-sign pending. Runner path-redaction fix has lint PASS and separate
+derived logs/hash records; originals retained, no repeated Java. Product review
+P1/P2/P3=0/0/0. See [checkpoint](WORLDS_V2_CHECKPOINT_2026-11-14.md).
+Next: generation-aware switching provenance/successor recovery, then settlement
+API/UI. Phase1 remains IN PROGRESS, not Final PASS.
+
+## Latest generated-world admission checkpoint (2026-11-13)
+
+The admitted-current read cycle obtained independent Sol High P1/P2/P3=0/0/0.
+Focused reports: 57 compatibility, 9 catalog and 13 current-content cases PASS
+(overlapping coverage, not additive). A durable admission anchor is mandatory;
+startup cannot mint it. Same admitted headless identity can establish a fresh
+current-content baseline; final properties/level.dat and directory witnesses
+fail closed on drift. This is not a full region-tree commit-time byte fence.
+API typecheck/scoped lint/diff passed. One ordinary isolated Java save/stop plus
+independent-process reopen acceptance is being prepared; not yet PASS. Successor
+histories, switching, explicit settlement API/UI and Phase1 final remain open.
+Earlier strict/failing evidence and unrelated working-tree changes are retained.
+## Settled generation continuation (2026-11-13)
+
+Later continuation: Genesis propagation, service-owned schema8 publication,
+terminal projection and initial internal recovery release each obtained
+independent Sol High P1/P2/P3=0/0/0. Service fresh/retry/rename-gap3, negative
+publication2, terminal projection6 then active-slot fault9, initial release3,
+active-memory6, old maturity22, receipt/lifecycle51 and admission27 passed.
+The17-case integrated settlement suite passed before subsequent HTTP flag test
+and final slot-window additions; it is not an all-current final run. Earlier
+pending reviews below are historical and superseded within their stated scope.
+No new HTTP write entry or main opt-in is enabled. Unknown active-state recovery
+is rejected. Detected raw drift invalidates the entire chain and reinstates a
+dedicated recovery cause even after initial release. The startup consumer for
+later ordinary saves/transitions, API/UI completion and new isolated acceptance
+remain open. Phase1 Final Gate is NOT PASSED.
+
+Schema8 catalog protocol/readers and genesis-aware successor validation are
+implemented in the uncommitted candidate. Compatibility checks passed 211;
+replacement service/approval passed 122; managed stop handoff passed 39 lifecycle
+and 2 focused generation cases. Latest review found a missing genesis propagation
+P2; a fix is implemented, but independent re-sign is PENDING due to reviewer
+usage limit. No terminal projection or recovery release is certified. Phase1
+remains IN PROGRESS. See WORLDS_V2_SCHEMA8_2026-11-13.md for exact scope, evidence
+and next actions. No real Java launch or Git upload in this continuation.
+
 ## Managed-world start dispatch (2026-11-06)
 
 Service/API continuation (2026-11-13). WorldGenerationService retains the

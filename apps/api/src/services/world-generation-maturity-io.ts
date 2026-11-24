@@ -18,7 +18,8 @@ export function assertMaturitySameDevice(source: bigint, target: bigint): void {
  * Hold handles through all control/directory checks and recheck content versions.
  * This does not claim OS-level isolation from an administrator bypassing locks. */
 export function validateMaturityFenceSync(controls: readonly { file: string; limit: number; checksum: string; objectIdentity: string }[],
-  directories: readonly { directory: string; identity: string }[], catalog: string, absent: readonly string[]) {
+  directories: readonly { directory: string; identity: string }[], catalog: string, absent: readonly string[],
+  catalogState: "present" | "absent" = "present") {
   if (controls.length < 2 || controls.length > 3 || directories.length !== 4 || absent.length < 1 || absent.length > 2) throw fail();
   const held: { fd: number; file: string; stat: BigIntStats }[] = [];
   try {
@@ -45,7 +46,7 @@ export function validateMaturityFenceSync(controls: readonly { file: string; lim
     const dir = opendirSync(catalog); let count = 0;
     try { for (;;) { const item = dir.readSync(); if (!item) break;
       if (++count > 1 || item.name !== "state.json" || !item.isFile() || item.isSymbolicLink()) throw fail(); }
-      if (count !== 1) throw fail();
+      if (count !== (catalogState === "present" ? 1 : 0)) throw fail();
     } finally { dir.closeSync(); }
     for (const file of absent) {
       try { lstatSync(file); throw fail(); } catch (error) {

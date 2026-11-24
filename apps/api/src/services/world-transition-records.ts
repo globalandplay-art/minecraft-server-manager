@@ -1,7 +1,7 @@
 import type { TransactionJournalRecord } from "./transaction-journal.js";
 import { createHash } from "node:crypto";
 import { DomainError } from "./domain-errors.js";
-import { orderedActivationHistory } from "./world-activation-history.js";
+import { assertGenerationActivationSource, orderedActivationHistory, type GenerationActivationOrigin } from "./world-activation-history.js";
 import { activationTransitionEvents, projectWorldTransitions, projectWorldTransitionsFromGenesis,
   type WorldTransitionEvent, type WorldTransitionGenesis } from "./world-transition-history.js";
 
@@ -79,7 +79,7 @@ export function worldTransitionEvent(record: TransactionJournalRecord): WorldTra
   if (record.intent.worldReplacement) return replacementTransitionEvent(record);
   const value = record.intent.worldActivation;
   if (!value || record.state !== "committed" || record.intent.kind !== "world-activate" ||
-      record.schemaVersion !== (value.sourceGuard ? 11 : 10)) throw invalid();
+      record.schemaVersion !== (value.sourceGeneration ? 15 : value.sourceGuard ? 11 : 10)) throw invalid();
   return { kind: "activation", serverId: record.intent.serverId, transactionId: record.transactionId.toLowerCase(),
     operationId: record.intent.operationId.toLowerCase(), guardBackupId: value.guardBackupId.toLowerCase(), rootIdentity: value.rootIdentity,
     catalogId: value.catalogId.toLowerCase(), sequence: value.sequence, predecessorTransactionId: value.predecessorTransactionId?.toLowerCase() ?? null,
@@ -87,10 +87,16 @@ export function worldTransitionEvent(record: TransactionJournalRecord): WorldTra
     next: { worldId: value.worldId, levelName: value.nextName, directoryIdentity: value.targetDirectoryIdentity } };
 }
 
+export function generationTransitionSeed(seed: GenerationActivationOrigin): WorldTransitionGenesis {
+  return { serverId: seed.serverId, catalogId: seed.catalogId, rootIdentity: seed.rootIdentity, activeWorldId: seed.worldId,
+    worlds: [{ worldId: seed.previousWorldId, levelName: seed.previousLevelName, directoryIdentity: seed.previousDirectoryIdentity },
+      { worldId: seed.worldId, levelName: seed.levelName, directoryIdentity: seed.directoryIdentity }] };
+}
+
 /** Returns ORIGINAL record objects so saved heads digest every field/checkpoint.
  * No runtime/active-state acceptance, lock clearing or mutation is performed. */
 export function orderedWorldTransitionRecords(serverId: string, records: readonly TransactionJournalRecord[],
-  genesis?: WorldTransitionGenesis): readonly TransactionJournalRecord[] {
+  genesis?: WorldTransitionGenesis, generation?: GenerationActivationOrigin): readonly TransactionJournalRecord[] {
   if (!Array.isArray(records) || records.length > 10_000) throw invalid();
   const relevant = records.filter(record => record.intent.serverId === serverId &&
     (record.intent.worldActivation || record.intent.worldReplacement || ["world-replace", "world-activate"].includes(record.intent.kind)));
@@ -102,18 +108,27 @@ export function orderedWorldTransitionRecords(serverId: string, records: readonl
   const project = (events: readonly WorldTransitionEvent[]) => genesis
     ? projectWorldTransitionsFromGenesis(serverId, events, genesis) : projectWorldTransitions(serverId, events);
   if (!relevant.some(record => record.intent.worldReplacement || record.intent.kind === "world-replace")) {
-    const old = orderedActivationHistory(serverId, records);
-    project(activationTransitionEvents(serverId, old));
+    const old = orderedActivationHistory(serverId, records, generation);
+    project(activationTransitionEvents(serverId, old, generation));
     return old;
   }
   const paired = relevant.map(record => ({ record, event: worldTransitionEvent(record) })).sort((a, b) => a.event.sequence - b.event.sequence);
   project(paired.map(pair => pair.event));
   for (const [index, pair] of paired.entries()) {
     const value = pair.record.intent.worldActivation;
-    if (!value?.sourceGuard) continue;
+    if (!value?.sourceGeneration && !value?.sourceGuard) continue;
     const source = paired.slice(0, index).reverse().find(previous => previous.event.previous.worldId === value.worldId);
+    if (value.sourceGeneration) {
+      if (!genesis || !generation || genesis.activeWorldId !== generation.worldId ||
+          !genesis.worlds.some(world => world.worldId === generation.worldId && world.levelName === generation.levelName &&
+            world.directoryIdentity === generation.directoryIdentity) ||
+          !genesis.worlds.some(world => world.worldId === generation.previousWorldId && world.levelName === generation.previousLevelName &&
+            world.directoryIdentity === generation.previousDirectoryIdentity)) throw invalid();
+      assertGenerationActivationSource(serverId, value, generation, source !== undefined);
+      continue;
+    }
     const guard = source?.record.intent.worldActivation;
-    if (!source || !guard || value.sourceGuard.transactionId.toLowerCase() !== source.record.transactionId.toLowerCase() ||
+    if (!value.sourceGuard || !source || !guard || value.sourceGuard.transactionId.toLowerCase() !== source.record.transactionId.toLowerCase() ||
         value.sourceGuard.guardBackupId.toLowerCase() !== guard.guardBackupId.toLowerCase() ||
         value.sourceGuard.checksum !== guard.currentContentChecksum || value.targetContentChecksum !== guard.currentContentChecksum ||
         guard.previousName !== value.nextName || guard.currentDirectoryIdentity !== value.targetDirectoryIdentity) throw invalid();

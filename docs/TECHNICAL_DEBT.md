@@ -1,4 +1,14 @@
-## Worlds V2 first managed lifecycle (2026-11-13) — IN PROGRESS
+## Worlds V2 Phase 1 Beta follow-up
+
+The public Beta uses the reviewed protected operations and authenticated
+generation path. Broader loader/version coverage, repeated generation in
+headed histories, complete browser-to-real-Java coverage and the final
+diagnostics review remain deferred. The previously failed combined
+first-managed settlement timing report remains in the evidence history.
+Recovery locks remain mandatory for incomplete evidence; same-instance
+operations which depend on the affected active world stay behind that lock.
+
+## Worlds V2 first managed lifecycle (2026-11-13) — historical checkpoint
 
 The opt-in generation API and result page can explicitly start the verified
 initial world and stop the same live launch. Fake runtime, authenticated HTTP

@@ -96,6 +96,9 @@ export interface TransactionIntent {
     readonly sourceImportTransactionId: string | null;
     readonly sourceImportChecksum: string | null;
     readonly sourceGuard?: { readonly transactionId: string; readonly guardBackupId: string; readonly checksum: string };
+    /** Explicit immutable generation provenance; never an import/departure guard. */
+    readonly sourceGeneration?: { readonly transactionId: string; readonly guardBackupId: string; readonly checksum: string;
+      readonly genesisDigest: string; readonly genesisRevision: string };
     readonly predecessorTransactionId: string | null;
     readonly sequence: number;
     readonly guardBackupId: string;
@@ -213,7 +216,7 @@ export interface TransactionCheckpoint {
 }
 
 export interface TransactionJournalRecord {
-  readonly schemaVersion: typeof SCHEMA_VERSION | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14;
+  readonly schemaVersion: typeof SCHEMA_VERSION | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15;
   readonly transactionId: string;
   readonly intent: TransactionIntent;
   readonly state: TransactionState;
@@ -467,7 +470,7 @@ function validateIntent(value: unknown): value is TransactionIntent {
     const hashes = ["rootIdentity", "libraryRevision", "currentWorldRevision", "targetWorldRevision", "currentContentChecksum", "targetContentChecksum",
       "currentDirectoryIdentity", "targetDirectoryIdentity", "propertiesBefore", "propertiesAfter"];
     if (!isObject(w) || !hasOnlyKeys(w, [...hashes, "catalogId", "worldId", "previousWorldId", "previousName", "nextName", "sourceImportTransactionId",
-      "sourceImportChecksum", "sourceGuard", "predecessorTransactionId", "sequence", "guardBackupId", "workspaceName"]) ||
+      "sourceImportChecksum", "sourceGuard", "sourceGeneration", "predecessorTransactionId", "sequence", "guardBackupId", "workspaceName"]) ||
       typeof value.operationId !== "string" || typeof value.serverId !== "string" || value.kind !== "world-activate" ||
       value.scope !== "world-set" || value.allowStop !== false || value.originalState !== "stopped" ||
       hashes.some(key => typeof w[key] !== "string" || !SHA256.test(w[key] as string)) ||
@@ -478,7 +481,15 @@ function validateIntent(value: unknown): value is TransactionIntent {
       (w.sequence === 1 ? w.predecessorTransactionId !== null : typeof w.predecessorTransactionId !== "string" || !UUID.test(w.predecessorTransactionId)) ||
       typeof w.previousName !== "string" || typeof w.nextName !== "string" || w.previousName.toLowerCase() === w.nextName.toLowerCase() ||
       w.workspaceName !== `.manager-world-activate-${value.operationId}` || w.propertiesBefore === w.propertiesAfter) return false;
-    if (w.sourceGuard === undefined) {
+    if (w.sourceGeneration !== undefined) {
+      const source = w.sourceGeneration;
+      if (w.sourceGuard !== undefined || w.sourceImportTransactionId !== null || w.sourceImportChecksum !== null || !isObject(source) ||
+          !hasOnlyKeys(source, ["transactionId", "guardBackupId", "checksum", "genesisDigest", "genesisRevision"]) ||
+          typeof source.transactionId !== "string" || !UUID.test(source.transactionId) ||
+          typeof source.guardBackupId !== "string" || !UUID.test(source.guardBackupId) ||
+          ["checksum", "genesisDigest", "genesisRevision"].some(key => typeof source[key] !== "string" || !SHA256.test(source[key] as string)) ||
+          source.checksum !== w.targetContentChecksum || source.guardBackupId.toLowerCase() === (w.guardBackupId as string).toLowerCase()) return false;
+    } else if (w.sourceGuard === undefined) {
       if (typeof w.sourceImportTransactionId !== "string" || !UUID.test(w.sourceImportTransactionId) ||
           typeof w.sourceImportChecksum !== "string" || !SHA256.test(w.sourceImportChecksum)) return false;
     } else {
@@ -575,7 +586,7 @@ function validateRecord(value: unknown): value is TransactionJournalRecord {
   if (!isObject(value) || !hasOnlyKeys(value, [
     "schemaVersion", "transactionId", "intent", "state", "checkpoints", "updatedAt"
   ])) return false;
-  if (![SCHEMA_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(value.schemaVersion as never) || !UUID.test(String(value.transactionId)) ||
+  if (![SCHEMA_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(value.schemaVersion as never) || !UUID.test(String(value.transactionId)) ||
       !validateIntent(value.intent) ||
       !["active", "recovery-required", "committed", "rolled-back"].includes(String(value.state)) ||
       !Array.isArray(value.checkpoints) || value.checkpoints.length > MAX_CHECKPOINTS ||
@@ -591,20 +602,22 @@ function validateRecord(value: unknown): value is TransactionJournalRecord {
   if ((value.schemaVersion === 7) !== (value.intent.addonInstall !== undefined)) return false;
   if ((value.schemaVersion === 8) !== (value.intent.addonLifecycle !== undefined)) return false;
   if ((value.schemaVersion === 9) !== (value.intent.worldLibraryImport !== undefined)) return false;
-  if ((value.schemaVersion === 10 || value.schemaVersion === 11) !== (value.intent.worldActivation !== undefined)) return false;
+  if ((value.schemaVersion === 10 || value.schemaVersion === 11 || value.schemaVersion === 15) !== (value.intent.worldActivation !== undefined)) return false;
   if ((value.schemaVersion === 11) !== (value.intent.worldActivation?.sourceGuard !== undefined)) return false;
+  if ((value.schemaVersion === 15) !== (value.intent.worldActivation?.sourceGeneration !== undefined)) return false;
   if ((value.schemaVersion === 12 || value.schemaVersion === 13) !== (value.intent.worldReplacement !== undefined) ||
       (value.schemaVersion === 13) !== (value.intent.worldReplacement?.approval !== undefined)) return false;
   if ((value.schemaVersion === 12 || value.schemaVersion === 13) && (typeof value.transactionId !== "string" || typeof value.state !== "string" ||
       value.intent.worldReplacement!.predecessorTransactionId?.toLowerCase() === value.transactionId.toLowerCase())) return false;
-  if ((value.schemaVersion === 9 || value.schemaVersion === 10 || value.schemaVersion === 11) && (typeof value.transactionId !== "string" || typeof value.state !== "string")) return false;
+  if ((value.schemaVersion === 9 || value.schemaVersion === 10 || value.schemaVersion === 11 || value.schemaVersion === 15) && (typeof value.transactionId !== "string" || typeof value.state !== "string")) return false;
   if (value.intent.worldActivation && (value.intent.worldActivation.predecessorTransactionId?.toLowerCase() === (value.transactionId as string).toLowerCase() ||
-      value.intent.worldActivation.sourceGuard?.transactionId.toLowerCase() === (value.transactionId as string).toLowerCase())) return false;
+      value.intent.worldActivation.sourceGuard?.transactionId.toLowerCase() === (value.transactionId as string).toLowerCase() ||
+      value.intent.worldActivation.sourceGeneration?.transactionId.toLowerCase() === (value.transactionId as string).toLowerCase())) return false;
   let previousTime = Date.parse(value.intent.createdAt);
   for (let index = 0; index < value.checkpoints.length; index += 1) {
     const checkpoint = value.checkpoints[index];
     if (!isObject(checkpoint) || !hasOnlyKeys(checkpoint, ["sequence", "name", "recordedAt", "details"]) ||
-        ((value.schemaVersion === 9 || value.schemaVersion === 10 || value.schemaVersion === 11 || value.schemaVersion === 12 || value.schemaVersion === 13 || value.schemaVersion === 14) && typeof checkpoint.name !== "string") ||
+        ((value.schemaVersion === 9 || value.schemaVersion === 10 || value.schemaVersion === 11 || value.schemaVersion === 12 || value.schemaVersion === 13 || value.schemaVersion === 14 || value.schemaVersion === 15) && typeof checkpoint.name !== "string") ||
         checkpoint.sequence !== index + 1 || !CHECKPOINT_NAME.test(String(checkpoint.name)) ||
         !isTimestamp(checkpoint.recordedAt) ||
         (checkpoint.details !== undefined && !validateDetails(checkpoint.details))) return false;
@@ -800,7 +813,7 @@ export class TransactionJournalStore {
         ...(input.addonLifecycle === undefined ? {} : { addonLifecycle: structuredClone(input.addonLifecycle) })
       };
       const record: TransactionJournalRecord = {
-        schemaVersion: input.worldChange?.generation !== undefined ? 14 : input.worldReplacement !== undefined ? input.worldReplacement.approval === undefined ? 12 : 13 : input.worldActivation !== undefined ? input.worldActivation.sourceGuard === undefined ? 10 : 11 : input.worldLibraryImport !== undefined ? 9 : input.addonLifecycle !== undefined ? 8 : input.addonInstall !== undefined ? 7 : input.propertiesWrite !== undefined ? 6 : input.worldArchive !== undefined ? 5 : input.worldImport !== undefined ? 4 : input.worldChange !== undefined ? 3 : input.restore === undefined ? SCHEMA_VERSION : 2,
+        schemaVersion: input.worldChange?.generation !== undefined ? 14 : input.worldReplacement !== undefined ? input.worldReplacement.approval === undefined ? 12 : 13 : input.worldActivation !== undefined ? input.worldActivation.sourceGeneration !== undefined ? 15 : input.worldActivation.sourceGuard === undefined ? 10 : 11 : input.worldLibraryImport !== undefined ? 9 : input.addonLifecycle !== undefined ? 8 : input.addonInstall !== undefined ? 7 : input.propertiesWrite !== undefined ? 6 : input.worldArchive !== undefined ? 5 : input.worldImport !== undefined ? 4 : input.worldChange !== undefined ? 3 : input.restore === undefined ? SCHEMA_VERSION : 2,
         transactionId,
         intent,
         state: "active",
