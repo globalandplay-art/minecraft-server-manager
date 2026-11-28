@@ -9,7 +9,9 @@ import { readPrivatePropertiesFile } from "./properties-private-file.js";
 import { editablePropertyEntries } from "./properties-grammar.js";
 import { plainRestoreDirectory, restoreFilesChecksum, verifyRestoreTree } from "./restore-files.js";
 import type { TransactionJournalRecord } from "./transaction-journal.js";
-import { replacementTransitionEvent } from "./world-transition-records.js";
+import { assessWorldCompatibility } from "./world-compatibility.js";
+import { readWorldMetadata } from "./world-inventory-service.js";
+import { replacementTransitionEvent, verifyDisplacedRollbackPrefix } from "./world-transition-records.js";
 
 const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Replacement protection requires inspection", "world-replacement-protection-unverified", true);
 
@@ -20,11 +22,37 @@ const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Replacement protec
  */
 export async function verifyReplacementProtection(original: TransactionJournalRecord, adapter: LocalMinecraftServerAdapter,
   managerRoot: string, backups: Pick<BackupService, "exportSource">, check: () => void = () => {}) {
+  return verifyProtection(original, adapter, managerRoot, backups, check, "committed");
+}
+
+/** The pending move must have stopped after displacement and before install intent. */
+export function verifyDisplacedReplacementProtection(original: TransactionJournalRecord, adapter: LocalMinecraftServerAdapter,
+  managerRoot: string, backups: Pick<BackupService, "exportSource">, check: () => void, withIntent = false) {
+  return verifyProtection(original, adapter, managerRoot, backups, check, withIntent ? "displaced-intent" : "displaced");
+}
+
+export function verifyReturnedReplacementProtection(original: TransactionJournalRecord, adapter: LocalMinecraftServerAdapter,
+  managerRoot: string, backups: Pick<BackupService, "exportSource">, check: () => void) {
+  return verifyProtection(original, adapter, managerRoot, backups, check, "returned");
+}
+
+export function verifyAcceptedRollbackProtection(original: TransactionJournalRecord, adapter: LocalMinecraftServerAdapter,
+  managerRoot: string, backups: Pick<BackupService, "exportSource">, check: () => void) {
+  return verifyProtection(original, adapter, managerRoot, backups, check, "accepted-rollback");
+}
+
+async function verifyProtection(original: TransactionJournalRecord, adapter: LocalMinecraftServerAdapter,
+  managerRoot: string, backups: Pick<BackupService, "exportSource">, check: () => void,
+  mode: "committed" | "displaced" | "displaced-intent" | "returned" | "accepted-rollback") {
   try {
-    check(); const record = structuredClone(original), event = replacementTransitionEvent(record), value = record.intent.worldReplacement!;
+    check(); const record = structuredClone(original), value = record.intent.worldReplacement!;
+    if (mode === "committed") replacementTransitionEvent(record);
+    else verifyDisplacedRollbackPrefix(record, mode === "accepted-rollback" || (mode === "returned" && record.state === "rolled-back") ? "terminal" : mode);
     if (adapter.serverId !== record.intent.serverId || adapter.plan.serverInfo.type !== "vanilla" ||
         adapter.plan.serverInfo.minecraftVersion !== "26.3") throw fail();
-    const root = adapter.plan.rootPath, workspace = path.join(root, value.workspaceName), preserved = path.join(workspace, "previous-world");
+    const root = adapter.plan.rootPath, workspace = path.join(root, value.workspaceName);
+    const returned = mode === "returned" || mode === "accepted-rollback";
+    const world = returned ? path.join(root, value.levelName) : path.join(workspace, "previous-world");
     const details = (name: string) => record.checkpoints.find(point => point.name === name)!.details!;
     const guardProof = details("replacement-guard-verified"), manifestProof = details("replacement-guard-manifest-verified"),
       workspaceIdentity = details("replacement-workspace-created").filesystemIdentity!;
@@ -55,20 +83,30 @@ export async function verifyReplacementProtection(original: TransactionJournalRe
       try {
         check();
         if (await backupDirectoryIdentity(root) !== value.rootIdentity || await directoryObjectIdentity(workspace) !== workspaceIdentity ||
-            await directoryObjectIdentity(preserved) !== value.currentObjectIdentity ||
+            await directoryObjectIdentity(world) !== value.currentObjectIdentity ||
+            (returned && await backupDirectoryIdentity(world) !== value.currentDirectoryIdentity) ||
             await backupDirectoryIdentity(guardPath) !== guardProof.filesystemIdentity) throw fail();
         await verifyManifest(); await verifyPropertiesBefore();
         const payload = path.join(guardPath, "payload"); await plainRestoreDirectory(payload);
         const children = await readdir(payload); if (children.length !== 1 || children[0] !== value.levelName) throw fail();
-        await verifyRestoreTree(path.join(payload, value.levelName), files); check();
-        await verifyRestoreTree(preserved, files); check();
+        const guarded = path.join(payload, value.levelName);
+        await verifyRestoreTree(guarded, files, check); check();
+        if (mode === "accepted-rollback") {
+          // Minecraft can save new contents after acceptance. The live directory
+          // must still be the returned object and contain a compatible level.dat.
+          const originalMetadata = await readWorldMetadata(guarded);
+          if (!originalMetadata.readable || originalMetadata.version !== "26.3" || originalMetadata.dataVersion === null ||
+              assessWorldCompatibility(await readWorldMetadata(world),
+                { serverType: "vanilla", version: "26.3", dataVersion: originalMetadata.dataVersion }).status !== "compatible") throw fail();
+        } else await verifyRestoreTree(world, files, check);
+        check();
         await verifyManifest(); await verifyPropertiesBefore(); check();
-        if (await directoryObjectIdentity(workspace) !== workspaceIdentity || await directoryObjectIdentity(preserved) !== value.currentObjectIdentity ||
+        if (await directoryObjectIdentity(workspace) !== workspaceIdentity || await directoryObjectIdentity(world) !== value.currentObjectIdentity ||
             await backupDirectoryIdentity(guardPath) !== guardProof.filesystemIdentity || await backupDirectoryIdentity(root) !== value.rootIdentity) throw fail();
       } catch { throw fail(); }
     };
     await recheck(); check();
-    return { worldId: event.next.worldId, previousWorldId: event.previous.worldId, guardFiles: files.map(file => ({ ...file })), recheck,
+    return { worldId: value.worldId, previousWorldId: value.previousWorldId, guardFiles: files.map(file => ({ ...file })), recheck,
       recordDigest: createHash("sha256").update(JSON.stringify(record)).digest("hex") };
   } catch { throw fail(); }
 }

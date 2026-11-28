@@ -30,13 +30,22 @@ it('falls back to the bundled English locale for missing translated keys', async
 it('has no missing statically referenced translation keys in application source', () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const missing: string[] = [];
+  const pluralCategories = new Intl.PluralRules('en').resolvedOptions().pluralCategories;
   for (const file of fs.readdirSync(root, { recursive: true }).filter(file => /\.tsx?$/.test(String(file)) && !String(file).includes('.test.'))) {
     const source = ts.createSourceFile(String(file), fs.readFileSync(path.join(root, String(file)), 'utf8'), ts.ScriptTarget.Latest, true);
     function inspect(node: ts.Node) {
       if (ts.isCallExpression(node) && (ts.isIdentifier(node.expression) && node.expression.text === 't' ||
         ts.isPropertyAccessExpression(node.expression) && node.expression.expression.getText(source) === 'i18n' && node.expression.name.text === 't')) {
         const key = node.arguments[0];
-        if (key && ts.isStringLiteral(key) && !Object.hasOwn(resources.en.translation, key.text)) missing.push(`${file}:${key.text}`);
+        if (key && ts.isStringLiteral(key) && !Object.hasOwn(resources.en.translation, key.text)) {
+          const options = node.arguments[1];
+          const hasCount = options && ts.isObjectLiteralExpression(options) && options.properties.some(property =>
+            (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
+            ts.isIdentifier(property.name) && property.name.text === 'count');
+          if (!hasCount || !pluralCategories.every(category => Object.hasOwn(resources.en.translation, `${key.text}_${category}`))) {
+            missing.push(`${file}:${key.text}`);
+          }
+        }
       }
       ts.forEachChild(node, inspect);
     }

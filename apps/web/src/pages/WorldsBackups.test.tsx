@@ -1,12 +1,20 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiClientError, api } from '../api';
-import { BackupsPage, WorldsPage } from './WorldsBackups';
+import { currentLanguage, i18n } from '../i18n';
+import { BackupsPage, WorldsBackupsWorkspace, WorldsPage } from './WorldsBackups';
 
 vi.mock('../api', async (load) => ({ ...(await load<typeof import('../api')>()), api: {
   worlds: vi.fn(), backups: vi.fn(), createBackup: vi.fn(), operation: vi.fn(), createBackupExport: vi.fn(), backupExport: vi.fn(),
+  archiveWorld: vi.fn(), stageLegacyBackup: vi.fn(), cancelWorldOperation: vi.fn(),
+  backupSchedule: vi.fn(async () => ({
+    data: { revision: '1'.repeat(64), settings: { enabled: false, localTime: '02:00', timezone: 'Asia/Shanghai', allowStop: false }, runs: [] }, meta,
+  })),
+  resticStatus: vi.fn(async () => ({ data: { configured: false, connected: false }, meta })),
+  worldOperationQueue: vi.fn(async () => ({ data: { items: [] }, meta })),
   worldLibrary: vi.fn(async () => ({ data: { serverId: 'vanilla-local', state: 'ready', reason: null,
     revision: 'a'.repeat(64), activeWorldId: null, items: [], mutationsAvailable: false }, meta })),
   restoreHistory: vi.fn(async () => ({ data: { items: [] }, meta })),
@@ -30,15 +38,143 @@ function renderWithQuery(node: ReactNode) {
 
 describe('Worlds 与备份初版页面', () => {
   beforeEach(() => { cleanup(); sessionStorage.clear(); vi.clearAllMocks(); });
+  it('keeps the local operation queue and schedule history available when legacy backup listing fails', async () => {
+    vi.mocked(api.backups).mockRejectedValueOnce(new ApiClientError('Fixture catalog unavailable', 'http', 409));
+    const queued = { id: 'waiting-backup', kind: 'backup', state: 'queued', step: 'waiting',
+      serverId: server.server.id, createdAt: meta.generatedAt, updatedAt: meta.generatedAt, progress: null, error: null, result: null } as const;
+    vi.mocked(api.worldOperationQueue).mockResolvedValueOnce({ data: { items: [queued], active: null, recent: [] }, meta });
+    vi.mocked(api.cancelWorldOperation).mockResolvedValueOnce({ data: { ...queued, state: 'interrupted', step: 'cancelled' }, meta });
+    renderWithQuery(<MemoryRouter><WorldsBackupsWorkspace server={server as never} initialTab="history" /></MemoryRouter>);
+    expect(await screen.findByText('Fixture catalog unavailable')).toBeVisible();
+    expect(screen.getByText('最近执行')).toBeVisible();
+    fireEvent.click(screen.getByText('最近执行'));
+    expect(await screen.findByText('尚无计划执行记录。')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '取消等待' }));
+    await waitFor(() => expect(api.cancelWorldOperation).toHaveBeenCalledExactlyOnceWith(server.server.id, queued.id));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '取消等待' })).not.toBeInTheDocument());
+  });
+  it('shows current progress and recent results without offering cancellation of finished work', async () => {
+    vi.mocked(api.backups).mockResolvedValue({ data: { items: [], nextCursor: null }, meta } as never);
+    vi.mocked(api.worldOperationQueue).mockResolvedValueOnce({ data: { items: [],
+      active: { id: 'restore-running', kind: 'restore', state: 'running', step: 'staging-world', progress: 40, updatedAt: meta.generatedAt, error: null },
+      recent: [{ id: 'failed-after-restart', kind: 'backup', state: 'interrupted', step: 'waiting', progress: null, updatedAt: meta.generatedAt,
+        error: { code: 'BACKUP_QUEUE_RESTARTED', message: 'Fixture did not run' } }],
+    }, meta });
+    renderWithQuery(<BackupsPage server={server as never} />);
+    expect(await screen.findByRole('progressbar', { name: '任务进度' })).toHaveAttribute('value', '40');
+    fireEvent.click(screen.getByText('最近任务'));
+    expect(screen.getByText('BACKUP_QUEUE_RESTARTED')).toBeInTheDocument();
+    expect(screen.getByText(/操作未运行/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '取消等待的操作' })).not.toBeInTheDocument();
+  });
+  it('keeps the manual backup draft when switching tabs and preserves the selected server in the URL', async () => {
+    vi.mocked(api.backups).mockResolvedValue({ data: { items: [], nextCursor: null }, meta } as never);
+    vi.mocked(api.worlds).mockResolvedValue({ data: { items: [world] }, meta } as never);
+    function CurrentUrl() { return <output>{useLocation().search}</output>; }
+    renderWithQuery(<MemoryRouter initialEntries={['/backups?server=vanilla-local']}>
+      <WorldsBackupsWorkspace server={server as never} initialTab="history" /><CurrentUrl />
+    </MemoryRouter>);
+    const history = screen.getByRole('tab', { name: '任务与历史' });
+    expect(history).toHaveAttribute('aria-selected', 'true');
+    fireEvent.change(screen.getByRole('textbox', { name: '备份备注' }), { target: { value: 'Keep this draft' } });
+    fireEvent.keyDown(history, { key: 'Home' });
+    expect(screen.getByRole('tab', { name: '世界存档' })).toHaveFocus();
+    expect(screen.getByText('?server=vanilla-local&tab=worlds')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: '备份备注' })).not.toBeInTheDocument();
+    fireEvent.click(history);
+    expect(screen.getByRole('textbox', { name: '备份备注' })).toHaveValue('Keep this draft');
+    expect(screen.getByText('?server=vanilla-local')).toBeInTheDocument();
+  });
+  it.each([false, true])('allows queuing archive only without recovery (recovery=%s)', async recoveryRequired => {
+    vi.mocked(api.worlds).mockResolvedValue({ data: { items: [{ ...world, worldRevision: 'a'.repeat(64) }] }, meta } as never);
+    vi.mocked(api.archiveWorld).mockResolvedValue({ data: { operation: { id: 'archive-id' } }, meta } as never);
+    vi.mocked(api.operation).mockResolvedValue({ data: { state: 'queued', step: 'waiting', error: null }, meta } as never);
+    const busy = { ...server, status: { ...server.status, activeOperationId: 'current-op', recoveryRequired },
+      readiness: { ...server.readiness as object, worldChanges: { allowed: false, reason: recoveryRequired ? 'recovery-required' : 'operation-active' } } };
+    renderWithQuery(<WorldsPage server={busy as never} />);
+    fireEvent.change(await screen.findByLabelText('输入世界名确认归档'), { target: { value: 'world' } });
+    fireEvent.click(screen.getByLabelText('我确认归档完整世界集，并允许必要停服'));
+    const submit = screen.getByRole('button', { name: '确认归档并保持停服' });
+    if (recoveryRequired) { expect(submit).toBeDisabled(); return; }
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(api.archiveWorld).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('正在等待实例空闲…')).toBeInTheDocument();
+  });
+  it('shows a waiting manual backup for a busy stopped instance', async () => {
+    vi.mocked(api.backups).mockResolvedValue({ data: { items: [], nextCursor: null }, meta } as never);
+    vi.mocked(api.createBackup).mockResolvedValue({ data: { operation: { id: 'backup-id', state: 'queued', step: 'waiting' } }, meta } as never);
+    vi.mocked(api.operation).mockResolvedValue({ data: { state: 'queued', step: 'waiting', error: null }, meta } as never);
+    const busy = { ...server, status: { ...server.status, activeOperationId: 'another-op' },
+      readiness: { ...server.readiness as object, backup: { allowed: false, reason: 'operation-active' } } };
+    renderWithQuery(<BackupsPage server={busy as never} />);
+    fireEvent.click(await screen.findByRole('button', { name: '创建备份' }));
+    expect(await screen.findByText('正在等待实例空闲…')).toBeInTheDocument();
+    expect(api.createBackup).toHaveBeenCalledTimes(1);
+  });
   const backup = { id: '123e4567-e89b-42d3-a456-426614174000', serverId: 'vanilla-local', scope: 'world-set',
     kind: 'manual', label: 'World backup', createdAt: meta.generatedAt, minecraftVersion: '26.3', fileCount: 2, sizeBytes: 100 };
+  it('rereads the staging list after an ambiguous restore response without resending it', async () => {
+    const original = currentLanguage();
+    await i18n.changeLanguage('en');
+    try {
+      vi.mocked(api.backups).mockResolvedValue({ data: { items: [backup], nextCursor: null,
+        stageWorldAvailable: true, directRestoreBlocked: true }, meta } as never);
+      vi.mocked(api.stageLegacyBackup).mockRejectedValueOnce(new ApiClientError('Response lost', 'network'));
+      vi.mocked(api.worldImportUploads).mockResolvedValueOnce({ data: { items: [], occupiedSlots: 0, limit: 3 }, meta });
+      renderWithQuery(<MemoryRouter initialEntries={['/backups?server=vanilla-local']}>
+        <WorldsBackupsWorkspace server={server as never} initialTab="history" />
+      </MemoryRouter>);
+      fireEvent.click(screen.getByRole('tab', { name: /^Import world$/u }));
+      await waitFor(() => expect(api.worldImportUploads).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByRole('tab', { name: /^Tasks and history$/u }));
+      vi.mocked(api.worldImportUploads).mockResolvedValueOnce({ data: { items: [{
+        id: '22222222-2222-4222-8222-222222222222', state: 'validated', discardAllowed: false, revision: 'a'.repeat(64),
+      }], occupiedSlots: 1, limit: 3 }, meta });
+      fireEvent.click(await screen.findByRole('button', { name: 'Stage legacy backup for restore' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('The staging result is unknown.');
+      fireEvent.click(screen.getByRole('button', { name: 'Check staged worlds' }));
+      expect(await screen.findByText('22222222-2222-4222-8222-222222222222')).toBeVisible();
+      expect(api.worldImportUploads).toHaveBeenCalledTimes(2);
+      expect(api.stageLegacyBackup).toHaveBeenCalledTimes(1);
+    } finally {
+      await i18n.changeLanguage(original);
+    }
+  });
+  it('offers staged restore only when the server has registered world identities', async () => {
+    vi.mocked(api.backups).mockResolvedValue({ data: { items: [backup], nextCursor: null,
+      stageWorldAvailable: true, directRestoreBlocked: true }, meta } as never);
+    renderWithQuery(<BackupsPage server={server as never} embedded onLegacyStage={() => {}} />);
+    expect(await screen.findByRole('button', { name: i18n.t('worldwork.backup.stageLegacy') })).toBeEnabled();
+    expect(screen.getByText(i18n.t('worldwork.backup.stagedRestoreRequired'))).toBeInTheDocument();
+    expect(screen.queryByText(i18n.t('worldwork.backup.directLegacy'))).not.toBeInTheDocument();
+  });
+  it('switches locale without resetting a draft and pluralizes file counts', async () => {
+    vi.mocked(api.backups).mockResolvedValue({ data: { items: [
+      { ...backup, fileCount: 1 },
+      { ...backup, id: 'second', fileCount: 3, label: 'Second backup' },
+    ], nextCursor: null }, meta } as never);
+    const original = currentLanguage();
+    try {
+      renderWithQuery(<BackupsPage server={server as never} />);
+      fireEvent.change(screen.getByRole('textbox', { name: '备份备注' }), { target: { value: 'Keep 世界' } });
+      await act(async () => { await i18n.changeLanguage('en'); });
+      expect(screen.getByRole('textbox', { name: 'Backup note' })).toHaveValue('Keep 世界');
+      expect(await screen.findByText(/· 1 file ·/)).toBeInTheDocument();
+      expect(screen.getByText(/· 3 files ·/)).toBeInTheDocument();
+      await act(async () => { await i18n.changeLanguage('ja'); });
+      expect(screen.getByRole('textbox', { name: 'バックアップのメモ' })).toHaveValue('Keep 世界');
+      expect(screen.getByText(/· 3 ファイル ·/)).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Second backup' })).toBeInTheDocument();
+    } finally { await act(async () => { await i18n.changeLanguage(original); }); }
+  });
   it('世界备份导出成功后提供浏览器下载链接，私有快照没有导出按钮', async () => {
     vi.mocked(api.backups).mockResolvedValue({ data: { items: [backup, { ...backup, id: 'snapshot', scope: 'server-snapshot', kind: 'snapshot' }], nextCursor: null }, meta } as never);
     vi.mocked(api.createBackupExport).mockResolvedValue({ data: { operation: { id: 'export-1', state: 'queued' } }, meta } as never);
     vi.mocked(api.operation).mockResolvedValue({ data: { id: 'export-1', state: 'succeeded', step: 'completed', error: null }, meta } as never);
     vi.mocked(api.backupExport).mockResolvedValue({ data: { backupId: backup.id, state: 'ready', sizeBytes: 200, checksumSha256: '0'.repeat(64) }, meta } as never);
     renderWithQuery(<BackupsPage server={server as never} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Download World Set' }));
+    fireEvent.click(await screen.findByRole('button', { name: '导出世界备份' }));
     const link = await screen.findByRole('link', { name: '下载世界备份' });
     expect(link).toHaveAttribute('href', `/api/v1/servers/vanilla-local/backups/${backup.id}/download`);
     expect(api.createBackupExport).toHaveBeenCalledWith('vanilla-local', backup.id, expect.any(String));
@@ -54,7 +190,7 @@ describe('Worlds 与备份初版页面', () => {
       : { id, state: 'failed', error: { code: 'EXPORT_LAYOUT_UNSAFE', message: '此备份无法安全导出，请检查备份完整性与世界文件布局。' } }, meta }) as never);
     vi.mocked(api.backupExport).mockResolvedValue({ data: { backupId: backup.id, state: 'ready', sizeBytes: 200, checksumSha256: '0'.repeat(64) }, meta } as never);
     renderWithQuery(<BackupsPage server={server as never} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Download World Set' }));
+    fireEvent.click(await screen.findByRole('button', { name: '导出世界备份' }));
     const retry = await screen.findByRole('button', { name: '重新校验并下载' });
     expect(screen.getByText(/页面无法确认传输结果/)).toBeInTheDocument();
     const firstKey = vi.mocked(api.createBackupExport).mock.calls[0]![2];
@@ -68,7 +204,7 @@ describe('Worlds 与备份初版页面', () => {
     vi.mocked(api.createBackupExport).mockResolvedValue({ data: { operation: { id: 'export-fail', state: 'queued' } }, meta } as never);
     vi.mocked(api.operation).mockResolvedValue({ data: { state: 'failed', error: { code: 'SENSITIVE_ARCHIVE', message: '导出被阻止：检测到敏感信息。' } }, meta } as never);
     renderWithQuery(<BackupsPage server={server as never} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Download World Set' }));
+    fireEvent.click(await screen.findByRole('button', { name: '导出世界备份' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('检测到敏感信息');
     expect(screen.queryByRole('link', { name: '下载世界备份' })).not.toBeInTheDocument();
   });
@@ -76,7 +212,7 @@ describe('Worlds 与备份初版页面', () => {
     vi.mocked(api.backups).mockResolvedValue({ data: { items: [backup], nextCursor: null }, meta } as never);
     vi.mocked(api.createBackupExport).mockRejectedValue(new ApiClientError('网络断开', 'network'));
     renderWithQuery(<BackupsPage server={server as never} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Download World Set' }));
+    fireEvent.click(await screen.findByRole('button', { name: '导出世界备份' }));
     await screen.findByRole('alert');
     const firstKey = vi.mocked(api.createBackupExport).mock.calls[0]![2];
     fireEvent.click(screen.getByRole('button', { name: '用相同请求确认导出' }));
@@ -88,7 +224,7 @@ describe('Worlds 与备份初版页面', () => {
     renderWithQuery(<WorldsPage server={server as never} />);
     expect(await screen.findByRole('heading', { name: 'world' })).toBeInTheDocument();
     expect(screen.getAllByText('不可用', { exact: true }).length).toBeGreaterThan(0);
-    expect(screen.getByText('1.0 MB')).toBeInTheDocument();
+    expect(screen.getByText('1.0 MiB')).toBeInTheDocument();
   });
 
   it('停止中的实例可以提交明确的 world-set 手动备份', async () => {

@@ -10,7 +10,7 @@ import type { RuntimeOperationContext } from "../infra/runtime-contract.js";
 import { worldIdentity, type ActiveWorldStateStore } from "./active-world-state-store.js";
 import type { BackupManifest, BackupService } from "./backup-service.js";
 import { DomainError } from "./domain-errors.js";
-import type { OperationService } from "./operation-service.js";
+import type { OperationAdmission, OperationService } from "./operation-service.js";
 import { ServerNotFoundError } from "./server-service.js";
 import type { TransactionJournalRecord, TransactionJournalStore } from "./transaction-journal.js";
 import { inspectVanillaWorld, readWorldRevision, readWorldVersion } from "./world-inventory-service.js";
@@ -29,9 +29,10 @@ export class WorldArchiveService {
     private readonly managerRoot: string, private readonly states: WorldState, private readonly clock: Clock,
     private readonly inject?: (point: string) => Promise<void>) {}
 
-  async archive(serverId: string, body: WorldArchiveRequest, key: string): Promise<Operation> {
-    return this.operations.requestBackup(serverId,key,JSON.stringify(body),(ctx) => this.execute(serverId,body,ctx),
-      async () => { await this.check(serverId,body); },"world-archive");
+  async archive(serverId: string, request: WorldArchiveRequest, key: string, admission?: OperationAdmission): Promise<Operation> {
+    const body = structuredClone(request);
+    return this.operations.requestQueuedWorldOperation(serverId, key, JSON.stringify(body), ctx => this.execute(serverId, body, ctx),
+      async () => { await this.check(serverId, body); }, "world-archive", admission);
   }
   private adapter(serverId: string): LocalMinecraftServerAdapter {
     const adapter = this.registry.get(serverId);

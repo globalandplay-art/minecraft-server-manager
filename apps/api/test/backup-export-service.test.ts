@@ -14,6 +14,7 @@ import { OperationService } from "../src/services/operation-service.js";
 import { MemoryOperationStore } from "../src/services/operation-store.js";
 import { TransactionJournalStore } from "../src/services/transaction-journal.js";
 import { DomainError } from "../src/services/domain-errors.js";
+import { ResticSnapshotExport } from "../src/services/restic-snapshot-export.js";
 
 const roots: string[] = [];
 const clock = { now: () => new Date("2026-10-01T00:00:00Z") };
@@ -76,6 +77,107 @@ afterEach(async () => {
     if (!path.resolve(root).startsWith(path.resolve(tmpdir()) + path.sep) || !path.basename(root).startsWith("mcsm-export-")) throw new Error("unsafe-test-cleanup");
     await rm(root, { recursive: true, force: true });
   }
+});
+
+describe("restic snapshot ZIP workspace", () => {
+  async function privateRoot() {
+    const root = await mkdtemp(path.join(tmpdir(), "mcsm-export-")); roots.push(root);
+    return root;
+  }
+  const snapshotId = "a".repeat(64);
+
+  it("cleans staged data, rejects cross-instance and tampered downloads, and removes its ZIP on shutdown", async () => {
+    const root = await privateRoot();
+    const service = new ResticSnapshotExport(root);
+    const signal = new AbortController().signal;
+    const id = await service.prepare("server-a", snapshotId, async payload => {
+      await mkdir(path.join(payload, "world"));
+      await writeFile(path.join(payload, "world", "level.dat"), "restic-world");
+    }, signal);
+    const workspace = path.join(root, "restic-export-workspace");
+    expect((await readdir(workspace)).sort()).toEqual(["export.json", "world-set.zip"]);
+    await expect(service.quarantine(() => {})).rejects.toMatchObject({ code: "OPERATION_CONFLICT" });
+    await expect(service.download("server-b", id, signal)).rejects.toMatchObject({ statusCode: 404, code: "NOT_FOUND" });
+    const artifact = await service.download("server-a", id, signal);
+    const closed = once(artifact.stream, "close");
+    expect((await entries(await bytes(artifact.stream))).get("world/level.dat")?.toString()).toBe("restic-world");
+    await closed;
+    await writeFile(path.join(workspace, "world-set.zip"), "tampered");
+    await expect(service.download("server-a", id, signal)).rejects.toMatchObject({ code: "EXPORT_LAYOUT_UNSAFE" });
+    await service.close();
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it("refuses to adopt or overwrite a workspace from an interrupted Manager", async () => {
+    const root = await privateRoot();
+    const workspace = path.join(root, "restic-export-workspace");
+    await mkdir(workspace);
+    await writeFile(path.join(workspace, "evidence"), "preserve");
+    const service = new ResticSnapshotExport(root);
+    const restore = vi.fn();
+    await expect(service.prepare("server-a", snapshotId, restore, new AbortController().signal))
+      .rejects.toMatchObject({ code: "EXPORT_WORKSPACE_INSPECTION_REQUIRED" });
+    expect(restore).not.toHaveBeenCalled();
+    await service.close();
+    expect(await readFile(path.join(workspace, "evidence"), "utf8")).toBe("preserve");
+  });
+
+  it("moves only the abandoned workspace, preserving evidence and allowing export to resume", async () => {
+    const root = await privateRoot();
+    const workspace = path.join(root, "restic-export-workspace");
+    await mkdir(workspace);
+    await writeFile(path.join(workspace, "evidence"), "preserve");
+    await writeFile(path.join(root, "unrelated"), "untouched");
+    const service = new ResticSnapshotExport(root);
+    const admit = vi.fn().mockImplementationOnce(() => { throw new DomainError(401, "AUTH_REQUIRED", "authentication expired"); });
+    await expect(service.quarantine(admit)).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+    expect(await readFile(path.join(workspace, "evidence"), "utf8")).toBe("preserve");
+    await expect(service.quarantine(admit)).resolves.toBe("quarantined");
+    await expect(service.quarantine(admit)).resolves.toBe("already-clear");
+    const [saved] = (await readdir(root)).filter(name => name.startsWith("restic-export-quarantine-"));
+    const signal = new AbortController().signal;
+    await service.prepare("server-a", snapshotId, async payload => {
+      await mkdir(path.join(payload, "world"));
+      await writeFile(path.join(payload, "world", "level.dat"), "new export");
+    }, signal);
+    await service.close();
+    expect(await readFile(path.join(root, saved!, "workspace", "evidence"), "utf8")).toBe("preserve");
+    expect(await readFile(path.join(root, "unrelated"), "utf8")).toBe("untouched");
+  });
+
+  it("refuses to move a workspace junction", async () => {
+    const root = await privateRoot();
+    const workspace = path.join(root, "restic-export-workspace"), neighbour = path.join(root, "neighbour");
+    await mkdir(neighbour);
+    await writeFile(path.join(neighbour, "evidence"), "unchanged");
+    await symlink(neighbour, workspace, process.platform === "win32" ? "junction" : "dir");
+    const service = new ResticSnapshotExport(root);
+    await expect(service.quarantine(() => {})).rejects.toMatchObject({ code: "RESTORE_LAYOUT_UNSAFE" });
+    expect(await readFile(path.join(neighbour, "evidence"), "utf8")).toBe("unchanged");
+    await service.close();
+    expect((await readdir(root)).sort()).toEqual(["neighbour", "restic-export-workspace"]);
+  });
+
+  it("aborts and joins a restore before shutdown removes the owned workspace", async () => {
+    const root = await privateRoot();
+    const service = new ResticSnapshotExport(root);
+    let release!: () => void;
+    const nativeExit = new Promise<void>(resolve => { release = resolve; });
+    const restore = vi.fn(async (_payload: string, _limits: { bytes: number; entries: number }, signal: AbortSignal) => {
+      await nativeExit;
+      expect(signal.aborted).toBe(true);
+      signal.throwIfAborted();
+    });
+    const prepared = service.prepare("server-a", snapshotId, restore, new AbortController().signal);
+    const rejected = expect(prepared).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(restore).toHaveBeenCalledOnce());
+    const closing = service.close();
+    expect(await readdir(root)).toEqual(["restic-export-workspace"]);
+    release();
+    await rejected;
+    await closing;
+    expect(await readdir(root)).toEqual([]);
+  });
 });
 
 describe("secure immutable world-set export", () => {

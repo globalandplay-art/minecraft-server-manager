@@ -1,4 +1,6 @@
 export const errorMessages = {
+  'error.queueFull': ['队列任务过多，请等待当前任务完成后重试。', 'The operation queue is full. Wait for the current task to finish, then try again.', '操作キューがいっぱいです。現在のタスクが完了してから再試行してください。'],
+  'error.backupStorageLow': ['目标磁盘空间不足。释放空间后重试，现有备份将保留。', 'The destination is low on space. Free disk space and try again. Existing backups are kept.', '保存先の空き容量が不足しています。空き容量を確保してから再試行してください。既存のバックアップは保持されます。'],
   'error.timeout': ['请求超时，管理器 API 暂时没有响应。', 'Request timed out. The Manager API is not responding.', 'リクエストがタイムアウトしました。Manager API が応答していません。'],
   'error.connection': ['无法连接管理器 API。', 'Unable to connect to the Manager API.', 'Manager API に接続できません。'],
   'error.unreadable': ['后端返回了无法读取的响应。', 'The backend returned an unreadable response.', 'バックエンドの応答を読み取れません。'],

@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
 import { Value } from '@sinclair/typebox/value';
 import { worldImportRequestSchema, worldImportRecoveryRequestSchema, type WorldImportRequest, type WorldImportRecoveryRequest } from '@mcsm/contracts';
 import { api, ApiClientError, errorMessage, shouldRetry } from '../api';
+import { number } from '../i18n';
+import { worldOperationDidNotStart } from './world-operation-status';
 
 type Pending = { kind: 'import' | 'recovery'; key: string; savedAt: number; body: WorldImportRequest | WorldImportRecoveryRequest; operationId?: string };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -18,6 +21,7 @@ function readPending(key: string): Pending | null {
 }
 
 export function WorldImportAction({ serverId, uploadId, onLifecycle }: { serverId: string; uploadId: string | null; onLifecycle?: () => void }) {
+  const { t } = useTranslation();
   const storageKey = `mcsm.pendingWorldImport.${serverId}`;
   const [pending, setPending] = useState<Pending | null>(() => readPending(storageKey));
   const [name, setName] = useState('');
@@ -36,6 +40,7 @@ export function WorldImportAction({ serverId, uploadId, onLifecycle }: { serverI
     onSuccess: (response, request) => {
       const next = { ...request, operationId: response.data.operation.id };
       setPending(next); sessionStorage.setItem(storageKey, JSON.stringify(next));
+      if (request.kind === 'import') void client.invalidateQueries({ queryKey: ['world-operation-queue', serverId] });
       onLifecycle?.();
     },
     onError: (error, request) => {
@@ -52,9 +57,10 @@ export function WorldImportAction({ serverId, uploadId, onLifecycle }: { serverI
     queryFn: ({ signal }) => api.operation(pending!.operationId!, signal), enabled: Boolean(pending?.operationId), retry: shouldRetry,
     refetchInterval: (query) => ['succeeded', 'failed', 'interrupted'].includes(query.state.data?.data.state ?? '') ? false : 500 });
   const terminal = ['succeeded', 'failed', 'interrupted'].includes(operation.data?.data.state ?? '');
+  const notStarted = worldOperationDidNotStart(operation.data?.data);
   useEffect(() => {
     if (!terminal) return;
-    if (pending?.kind === 'import' && operation.data?.data.state !== 'succeeded' && pending.operationId) {
+    if (pending?.kind === 'import' && !notStarted && operation.data?.data.state !== 'succeeded' && pending.operationId) {
       sessionStorage.setItem(`mcsm.failedWorldImport.${serverId}`, pending.operationId);
       setRecoveryOperationId(pending.operationId);
     }
@@ -62,7 +68,7 @@ export function WorldImportAction({ serverId, uploadId, onLifecycle }: { serverI
     sessionStorage.removeItem(storageKey);
     onLifecycle?.();
     for (const key of [['worlds', serverId], ['backups', serverId], ['servers']]) void client.invalidateQueries({ queryKey: key });
-  }, [terminal, storageKey, client, serverId, pending, operation.data, onLifecycle]);
+  }, [terminal, notStarted, storageKey, client, serverId, pending, operation.data, onLifecycle]);
   const planning = useMutation({ mutationFn: () => api.worldImportPlan(serverId, { uploadId: uploadId!, name }) });
   const recovery = useMutation({ mutationFn: () => api.worldImportRecoveryPlan(serverId, { operationId: recoveryOperationId }) });
   // Late responses must not authorize a different upload/name or recovery ID.
@@ -73,47 +79,48 @@ export function WorldImportAction({ serverId, uploadId, onLifecycle }: { serverI
   useEffect(() => { planning.reset(); setConfirm(''); setApproved(false); }, [uploadId]); // a plan is scoped to one upload
 
   return <section className="resource-card page-stack">
-    <h2>导入世界与显式恢复</h2>
-    <p className="muted">导入使用新的世界名称，保留旧世界及保护备份。完成后保持停服，不会自动启动或回滚。</p>
+    <h2>{t('worldwork.import.title')}</h2>
+    <p className="muted">{t('worldwork.import.help')}</p>
     {uploadId && !pending ? <form className="page-stack" onSubmit={(event) => { event.preventDefault(); resetPlan(); planning.mutate(); }}>
-      <p style={{ overflowWrap: 'anywhere' }}>选中暂存：{uploadId}</p>
-      <label className="field-label">导入后的世界名称<input required maxLength={64} value={name} disabled={planning.isPending}
+      <p style={{ overflowWrap: 'anywhere' }}>{t('worldwork.import.selection', { id: uploadId })}</p>
+      <label className="field-label">{t('worldwork.import.name')}<input required maxLength={64} value={name} disabled={planning.isPending}
         onChange={(event) => { setName(event.target.value); resetPlan(); }} /></label>
-      <button className="button button--secondary" disabled={!name || planning.isPending}>校验导入计划</button>
+      <button className="button button--secondary" disabled={!name || planning.isPending}>{t('worldwork.import.preview')}</button>
     </form> : null}
     {plan && !pending ? <div className="page-stack" role="status">
-      <p>计划已校验，尚未导入：{plan.name} · {plan.minecraftVersion} · {plan.fileCount} 个文件</p>
-      <p>当前世界：{plan.currentWorldName}。{plan.requiresStop ? '执行需要明确允许停服。' : '服务器当前停止。'}</p>
-      <label className="field-label">输入当前世界名确认导入<input value={confirm} onChange={(event) => setConfirm(event.target.value)} /></label>
-      <label className="checkbox-line"><input type="checkbox" checked={approved} onChange={(event) => setApproved(event.target.checked)} />我确认保留旧世界和保护备份，并允许必要停服</label>
+      <p>{t('worldwork.import.planned', { name: plan.name })} · {plan.minecraftVersion} · {t('worldwork.backup.files', { count: plan.fileCount, formatted: number(plan.fileCount) })}</p>
+      <p>{t('worldwork.import.active', { name: plan.currentWorldName })} {t(plan.requiresStop ? 'worldwork.import.stop' : 'worldwork.import.stopped')}</p>
+      <label className="field-label">{t('worldwork.import.confirmName')}<input value={confirm} onChange={(event) => setConfirm(event.target.value)} /></label>
+      <label className="checkbox-line"><input type="checkbox" checked={approved} onChange={(event) => setApproved(event.target.checked)} />{t('worldwork.import.approve')}</label>
       <button className="button button--secondary" disabled={planning.isPending || !plan.executionAvailable || !approved || confirm !== plan.currentWorldName || submit.isPending}
         onClick={() => persist({ kind: 'import', key: crypto.randomUUID(), savedAt: Date.now(), body: { uploadId: plan.uploadId, name: plan.name,
-          uploadRevision: plan.uploadRevision, worldRevision: plan.worldRevision, confirmWorldName: confirm, allowStop: approved } })}>确认导入并保持停服</button>
+          uploadRevision: plan.uploadRevision, worldRevision: plan.worldRevision, confirmWorldName: confirm, allowStop: approved } })}>{t('worldwork.import.submit')}</button>
     </div> : null}
     {planning.isError ? <p role="alert" className="inline-warning">{errorMessage(planning.error)}</p> : null}
-    {pending && !pending.operationId ? <><p className="inline-warning">请求结果尚未确认。只可用相同请求和 Idempotency-Key 确认，不会自动重试。</p>
-      <button className="button button--secondary" disabled={submit.isPending || Date.now() - pending.savedAt >= 86_400_000} onClick={() => submit.mutate(pending)}>确认未完成的导入或恢复请求</button></> : null}
+    {pending && !pending.operationId ? <><p className="inline-warning">{t('worldwork.import.unknown')}</p>
+      <button className="button button--secondary" disabled={submit.isPending || Date.now() - pending.savedAt >= 86_400_000} onClick={() => submit.mutate(pending)}>{t('worldwork.import.retry')}</button></> : null}
     {submit.isError ? <p role="alert" className="inline-warning">{errorMessage(submit.error)}</p> : null}
     {operation.isError ? <p role="alert" className="inline-warning">{errorMessage(operation.error)}</p> : null}
-    {operation.data ? <div role="status"><p>{operation.data.data.state === 'succeeded'
-      ? pending?.kind === 'recovery' ? '已显式恢复旧世界配置，所有世界树保留；服务器保持停止。' : '世界已导入，旧世界及保护备份保留；服务器保持停止，请另行明确启动。'
-      : `操作状态：${operation.data.data.state} / ${operation.data.data.step}`}</p>
+    {operation.data ? <div role="status"><p>{notStarted ? t('worldqueue.notStarted') :
+      operation.data.data.step === 'waiting' ? t('restic.waiting') : operation.data.data.state === 'succeeded'
+      ? t(pending?.kind === 'recovery' ? 'worldwork.import.recovered' : 'worldwork.import.succeeded')
+      : <>{t('worldwork.operation.status', { state: t(`worldv2.state.${operation.data.data.state}`) })} · {operation.data.data.step}</>}</p>
       {operation.data.data.error ? <p role="alert" className="inline-warning">{operation.data.data.error.message}</p> : null}
     </div> : null}
     {terminal ? <button className="button button--secondary" onClick={() => {
-      if (pending?.kind === 'import' && pending.operationId && operation.data?.data.state !== 'succeeded') setRecoveryOperationId(pending.operationId);
+      if (pending?.kind === 'import' && pending.operationId && !notStarted && operation.data?.data.state !== 'succeeded') setRecoveryOperationId(pending.operationId);
       setPending(null); submit.reset(); resetPlan();
-    }}>关闭操作结果并检查恢复</button> : null}
+    }}>{notStarted ? t('worldv2.done') : t('worldwork.import.inspect')}</button> : null}
     {!pending ? <div className="page-stack">
-      <h3>检查失败导入的恢复计划</h3>
-      <label className="field-label">原导入操作 ID<input value={recoveryOperationId} maxLength={36} onChange={(event) => { setRecoveryOperationId(event.target.value); recovery.reset(); setRecoveryConfirm(''); setRecoveryApproved(false); }} /></label>
-      <button className="button button--secondary" disabled={!uuid.test(recoveryOperationId) || recovery.isPending} onClick={() => { setRecoveryConfirm(''); setRecoveryApproved(false); recovery.mutate(); }}>校验显式恢复计划</button>
+      <h3>{t('worldwork.import.recoveryTitle')}</h3>
+      <label className="field-label">{t('worldwork.import.operationId')}<input value={recoveryOperationId} maxLength={36} onChange={(event) => { setRecoveryOperationId(event.target.value); recovery.reset(); setRecoveryConfirm(''); setRecoveryApproved(false); }} /></label>
+      <button className="button button--secondary" disabled={!uuid.test(recoveryOperationId) || recovery.isPending} onClick={() => { setRecoveryConfirm(''); setRecoveryApproved(false); recovery.mutate(); }}>{t('worldwork.import.recoveryPreview')}</button>
       {recovery.isError ? <p role="alert" className="inline-warning">{errorMessage(recovery.error)}</p> : null}
-      {recoveryPlan ? <div className="page-stack"><p>恢复旧世界：{recoveryPlan.previousWorldName}；导入树与暂存都会保留。不会自动启动。</p>
-        <label className="field-label">输入旧世界名确认恢复<input value={recoveryConfirm} onChange={(event) => setRecoveryConfirm(event.target.value)} /></label>
-        <label className="checkbox-line"><input type="checkbox" checked={recoveryApproved} onChange={(event) => setRecoveryApproved(event.target.checked)} />我确认恢复原配置，保留所有世界树并保持停服</label>
+      {recoveryPlan ? <div className="page-stack"><p>{t('worldwork.import.recoveryPlan', { name: recoveryPlan.previousWorldName })}</p>
+        <label className="field-label">{t('worldwork.import.recoveryName')}<input value={recoveryConfirm} onChange={(event) => setRecoveryConfirm(event.target.value)} /></label>
+        <label className="checkbox-line"><input type="checkbox" checked={recoveryApproved} onChange={(event) => setRecoveryApproved(event.target.checked)} />{t('worldwork.import.recoveryApprove')}</label>
         <button className="button button--secondary" disabled={recovery.isPending || !recoveryPlan.executionAvailable || !recoveryApproved || recoveryConfirm !== recoveryPlan.previousWorldName || submit.isPending}
-          onClick={() => persist({ kind: 'recovery', key: crypto.randomUUID(), savedAt: Date.now(), body: { operationId: recoveryPlan.operationId, confirmWorldName: recoveryConfirm, recoveryRevision: recoveryPlan.recoveryRevision } })}>明确恢复旧世界并保持停服</button>
+          onClick={() => persist({ kind: 'recovery', key: crypto.randomUUID(), savedAt: Date.now(), body: { operationId: recoveryPlan.operationId, confirmWorldName: recoveryConfirm, recoveryRevision: recoveryPlan.recoveryRevision } })}>{t('worldwork.import.recoverySubmit')}</button>
       </div> : null}
     </div> : null}
   </section>;

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import type { AdapterRegistry } from "../adapters/registry.js";
 import { worldIdentity, type ProtectedGenerationRecovery } from "./active-world-state-store.js";
-import { backupDirectoryIdentity, directoryObjectIdentity } from "./backup-identity.js";
+import { readBoundDirectoryIdentities } from "./backup-identity.js";
 import type { BackupService } from "./backup-service.js";
 import { DomainError } from "./domain-errors.js";
 import type { OperationStore } from "./operation-store.js";
@@ -48,7 +48,11 @@ export async function verifyGenerationCurrentState(registry: AdapterRegistry, ma
         expectedProtection.slotChecksum !== controls.activeProof.checksum || expectedProtection.slotIdentity !== controls.activeProof.identity ||
         expectedProtection.propertiesChecksum !== controls.propertiesProof.checksum || expectedProtection.propertiesIdentity !== controls.propertiesProof.identity)) throw fail();
     const target = path.join(binding.rootPath, g.nextName), candidate = birth.candidate;
-    if (await backupDirectoryIdentity(target) !== candidate.directoryIdentity || await directoryObjectIdentity(target) !== candidate.objectIdentity) throw fail();
+    const verifyDirectory = async () => {
+      const actual = await readBoundDirectoryIdentities(target);
+      if (actual.directoryIdentity !== candidate.directoryIdentity || actual.objectIdentity !== candidate.objectIdentity) throw fail();
+    };
+    await verifyDirectory();
     const level = await readPrivatePropertiesFile(path.join(target, "level.dat"), 8 * 1024 * 1024);
     try {
       const metadata = parseWorldMetadata(level.bytes);
@@ -64,7 +68,7 @@ export async function verifyGenerationCurrentState(registry: AdapterRegistry, ma
     const finalLevel = await readPrivatePropertiesFile(path.join(target, "level.dat"), 8 * 1024 * 1024);
     try { if (finalLevel.identity !== candidate.levelIdentity || finalLevel.checksum !== candidate.checksumSha256) throw fail(); }
     finally { finalLevel.bytes.fill(0); }
-    if (await backupDirectoryIdentity(target) !== candidate.directoryIdentity || await directoryObjectIdentity(target) !== candidate.objectIdentity) throw fail();
+    await verifyDirectory();
     return { evidence, slot: controls.activeProof, currentTreeChecksum: treeChecksum, controlsDigest: controls.controlsDigest,
       nonSlotControlsDigest: controls.nonSlotControlsDigest,
       registeredExecutionDigest: execution.registeredExecutionDigest };

@@ -32,4 +32,8 @@ const activeWorldState = new ActiveWorldStateStore(managerRoot, [adapter]);
 const app = buildApp({ adapters: [adapter], mode: 'local', managerRoot, transactionJournal: journal, activeWorldState });
 await app.listen({ host: '127.0.0.1', port: 8080 });
 console.log('Synthetic upload API; no Minecraft process');
-for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => { void app.close().then(() => process.exit(0)); });
+const close = () => { void app.close().then(() => process.exit(0), () => process.exit(1)); };
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, close);
+process.on('message', message => {
+  if (message && typeof message === 'object' && 'type' in message && message.type === 'close') close();
+});

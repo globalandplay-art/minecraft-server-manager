@@ -33,6 +33,15 @@ async function approve() {
   fireEvent.click(button);
 }
 describe('world import confirmation', () => {
+  it('dismisses a cancelled import without assigning a recovery operation', async () => {
+    vi.mocked(api.importWorld).mockResolvedValue({ data: { operation: { id: operationId } }, meta } as never);
+    vi.mocked(api.operation).mockResolvedValue({ data: { state: 'interrupted', step: 'cancelled', error: null }, meta } as never);
+    show(); await approve();
+    fireEvent.click(await screen.findByRole('button', { name: '完成' }));
+    expect(screen.getByLabelText('原导入操作 ID')).toHaveValue('');
+    expect(sessionStorage.getItem('mcsm.failedWorldImport.test')).toBeNull();
+    expect(api.importWorld).toHaveBeenCalledTimes(1);
+  });
   it('re-preview requires fresh approval even when the world name is unchanged', async () => {
     show(); await preview();
     fireEvent.change(screen.getByLabelText('输入当前世界名确认导入'), { target: { value: 'world' } });

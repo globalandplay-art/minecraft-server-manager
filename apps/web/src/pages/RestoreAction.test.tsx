@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiClientError, api } from '../api';
+import { currentLanguage, i18n } from '../i18n';
 import { RestoreAction, RestoreHistory } from './RestoreAction';
 
 vi.mock('../api', async (load) => ({ ...(await load<typeof import('../api')>()), api: {
@@ -30,12 +31,21 @@ describe('explicit restore confirmation and recoverable requests', () => {
     await waitFor(() => expect(api.restore).toHaveBeenCalledWith('vanilla', 'backup', {
       confirmWorldName: 'world', worldRevision: 'a'.repeat(64), restoreScope: 'world-set', allowStop: true, startAfterRestore: false
     }, expect.any(String)));
-    expect(await screen.findByText(/恢复状态：succeeded/)).toBeInTheDocument();
+    expect(await screen.findByText(/恢复状态：执行完成/)).toBeInTheDocument();
   });
   it('only starts when explicitly selected', async () => {
     view(); fireEvent.click(screen.getByRole('button', { name: '恢复世界' })); await approve();
     fireEvent.click(screen.getByLabelText(/恢复后启动服务器/)); fireEvent.click(screen.getByRole('button', { name: '确认恢复' }));
     await waitFor(() => expect(api.restore).toHaveBeenCalledWith('vanilla', 'backup', expect.objectContaining({ startAfterRestore: true }), expect.any(String)));
+  });
+  it('reports cancellation before dispatch and asks for fresh approval', async () => {
+    vi.mocked(api.operation).mockResolvedValue({ data: { state: 'interrupted', step: 'cancelled', error: null }, meta } as never);
+    view(); fireEvent.click(screen.getByRole('button', { name: '恢复世界' })); await approve();
+    fireEvent.click(screen.getByRole('button', { name: '确认恢复' }));
+    expect(await screen.findByText(/操作未运行/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重新确认恢复' }));
+    expect(await screen.findByRole('button', { name: '确认恢复' })).toBeDisabled();
+    expect(api.restore).toHaveBeenCalledTimes(1);
   });
   it('reuses exact payload and key after disconnected response and remount', async () => {
     vi.mocked(api.restore).mockRejectedValue(new ApiClientError('连接中断', 'network'));
@@ -64,21 +74,33 @@ describe('explicit restore confirmation and recoverable requests', () => {
     expect(await screen.findByRole('button', { name: '显式回滚' })).toBeInTheDocument();
   });
 
-  it.each(['succeeded', 'failed', 'interrupted'])('allows fresh confirmation and a new key/revision after terminal %s', async (state) => {
+  it.each([['succeeded', '执行完成'], ['failed', '执行失败'], ['interrupted', '结果需要检查']])('allows fresh confirmation and a new key/revision after terminal %s', async (state, label) => {
     vi.mocked(api.operation).mockResolvedValue({ data: { id: '123e4567-e89b-42d3-a456-426614174000', state, step: 'completed', error: null }, meta } as never);
     view(); fireEvent.click(screen.getByRole('button', { name: '恢复世界' })); await approve();
     fireEvent.click(screen.getByRole('button', { name: '确认恢复' }));
-    expect(await screen.findByText(new RegExp(`恢复状态：${state}`))).toBeInTheDocument();
+    expect(await screen.findByText(new RegExp(`恢复状态：${label}`))).toBeInTheDocument();
     const first = vi.mocked(api.restore).mock.calls[0]!;
     vi.mocked(api.restorePlan).mockResolvedValue({ ...plan, data: { ...plan.data, worldRevision: 'b'.repeat(64) } });
     fireEvent.click(screen.getByRole('button', { name: '重新确认恢复' }));
     expect(await screen.findByLabelText('输入世界名确认覆盖')).toHaveValue('');
     expect(screen.getByLabelText('我确认覆盖此世界，并允许必要的停服')).not.toBeChecked();
-    expect(screen.getByText(new RegExp(`恢复状态：${state}`))).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`恢复状态：${label}`))).toBeInTheDocument();
     await waitFor(() => expect(api.restorePlan).toHaveBeenCalledTimes(2));
     await approve(); fireEvent.click(screen.getByRole('button', { name: '确认恢复' }));
     await waitFor(() => expect(api.restore).toHaveBeenCalledTimes(2));
     expect(vi.mocked(api.restore).mock.calls[1]![2]).toMatchObject({ worldRevision: 'b'.repeat(64), startAfterRestore: false });
     expect(vi.mocked(api.restore).mock.calls[1]![3]).not.toBe(first[3]);
+  });
+  it('changes the confirmation language without resetting approval or submitting', async () => {
+    const original = currentLanguage();
+    try {
+      view(); fireEvent.click(screen.getByRole('button', { name: '恢复世界' })); await approve();
+      await act(async () => { await i18n.changeLanguage('ja'); });
+      expect(screen.getByRole('dialog', { name: '復元の確認' })).toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: 'ワールド名を入力して上書きを確認' })).toHaveValue('world');
+      expect(screen.getByRole('checkbox', { name: 'このワールドを上書きし、必要な停止を許可する' })).toBeChecked();
+      expect(screen.getByRole('button', { name: '復元を確定' })).toBeEnabled();
+      expect(api.restore).not.toHaveBeenCalled();
+    } finally { await act(async () => { await i18n.changeLanguage(original); }); }
   });
 });

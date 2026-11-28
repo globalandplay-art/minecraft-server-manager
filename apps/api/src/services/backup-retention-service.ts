@@ -13,7 +13,7 @@ import { DomainError } from "./domain-errors.js";
 import type { OperationService } from "./operation-service.js";
 import { missingFile, plainRestoreDirectory, safeRestorePath, syncRestoreDirectory, verifyRestoreTree, writeRestoreJson } from "./restore-files.js";
 import { ServerNotFoundError } from "./server-service.js";
-import type { TransactionJournalStore } from "./transaction-journal.js";
+import type { TransactionJournalRecord, TransactionJournalStore } from "./transaction-journal.js";
 
 type Policy = BackupRetentionResponse["data"];
 type Stored = Policy & { schemaVersion: 1; serverId: string; rootIdentity: string };
@@ -93,13 +93,12 @@ export class BackupRetentionService {
   start(): void {
     if (this.#closed || this.#unsubscribe) return;
     this.#unsubscribe = this.operations.subscribe((operation) => {
-      if (this.#closed || operation.kind !== "backup" || operation.state !== "succeeded" || !operation.result?.resourceId) return;
+      const worldId = operation.result?.legacyMetrics?.worldId, backupId = operation.result?.resourceId;
+      if (this.#closed || operation.kind !== "backup" || operation.state !== "succeeded" || !worldId || !backupId) return;
       // The exclusive lease is acquired only after the operation executor releases its active slot.
       setImmediate(() => { if (this.#closed) return;
         void this.serialize(() => this.operations.runExclusive(operation.serverId, async () => {
-          const record = await this.load(operation.serverId);
-          if (!(await this.backups.list(operation.serverId)).some((backup) => backup.id === operation.result!.resourceId && !backup.pinned && ["manual", "auto"].includes(backup.kind))) return;
-          await this.apply(record);
+          await this.apply(await this.load(operation.serverId), { worldId, backupId });
         })).catch(() => { /* Preserve data; explicit GET/run expose policy and runtime errors. */ });
       });
     });
@@ -142,12 +141,19 @@ export class BackupRetentionService {
     }
     return retained;
   }
-  private async protection(serverId: string, backup: BackupInfo, directory: string, ownsReceipt = false): Promise<string | null> {
-    if (backup.pinned || backup.kind === "snapshot" || backup.scope !== "world-set") return "pinned-or-private-snapshot";
+  private verifiedWorld(backup: BackupInfo, owners: readonly TransactionJournalRecord[]): string | undefined {
+    if (backup.kind !== "auto" || backup.pinned || backup.scope !== "world-set") return undefined;
+    if (owners.length !== 1 || owners[0]!.state !== "committed") return undefined;
+    const outcome = this.operations.get(owners[0]!.intent.operationId);
+    if (outcome?.serverId !== backup.serverId || outcome.kind !== "backup" || outcome.state !== "succeeded" || outcome.result?.resourceId !== backup.id) return undefined;
+    const metrics = outcome.result.legacyMetrics;
+    return metrics?.wasRunning === false && metrics.sizeBytes === backup.sizeBytes ? metrics.worldId : undefined;
+  }
+  private async protection(serverId: string, backup: BackupInfo, worldId: string, directory: string, ownsReceipt = false): Promise<string | null> {
     const scan = await this.journal.scan();
     if (scan.issues.length || scan.recoveryServerIds.size) return "journal-inspection-required";
     const own = scan.records.filter((r) => r.intent.serverId === serverId && r.intent.kind === "backup" && r.intent.resourceId === backup.id);
-    if (own.length !== 1 || own[0]!.state !== "committed" || this.operations.get(own[0]!.intent.operationId)?.state !== "succeeded") return "unverified-backup-outcome";
+    if (this.verifiedWorld(backup, own) !== worldId) return "unverified-backup-outcome";
     const overlaps = (relative: string) => {
       const target = path.resolve(this.managerRoot, relative);
       const within = (candidate: string, parent: string) => { const rel = path.relative(parent, candidate); return rel === "" || (!rel.startsWith(".." + path.sep) && rel !== ".." && !path.isAbsolute(rel)); };
@@ -176,7 +182,7 @@ export class BackupRetentionService {
       owner.directoryIdentity !== identity || owner.createdAt !== backup.createdAt ||
       Object.keys(owner).some((key) => !["schemaVersion", "id", "serverId", "rootIdentity", "directoryIdentity", "createdAt"].includes(key))) throw unsafe();
     const { manifest } = await this.backups.exportSource(record.serverId, backup.id);
-    if (manifest.pinned || manifest.kind === "snapshot" || manifest.checksumSha256 !== backup.checksumSha256 || manifest.createdAt !== backup.createdAt || manifest.includedRoots.length !== 1) throw unsafe();
+    if (manifest.pinned || manifest.kind !== "auto" || manifest.checksumSha256 !== backup.checksumSha256 || manifest.createdAt !== backup.createdAt || manifest.includedRoots.length !== 1) throw unsafe();
     const world = manifest.includedRoots[0]!;
     if (!safeRestorePath(world) || world.includes("/")) throw unsafe();
     const entries = (await readdir(directory)).sort(); if (entries.join("|") !== "manifest.json|owner.json|payload") throw unsafe();
@@ -199,18 +205,18 @@ export class BackupRetentionService {
     };
     await visit(directory, ""); return entries;
   }
-  private async remove(record: Stored, backup: BackupInfo, directory: string) {
+  private async remove(record: Stored, backup: BackupInfo, worldId: string, directory: string) {
     await this.runtime(record);
     const identity = await this.owned(record, backup, directory), entries = await this.inventory(directory);
     await this.inject?.("before-intent");
     await this.runtime(record);
-    if (identity !== await this.owned(record, backup, directory) || await this.protection(record.serverId, backup, directory)) throw unsafe();
+    if (identity !== await this.owned(record, backup, directory) || await this.protection(record.serverId, backup, worldId, directory)) throw unsafe();
     const receiptFile = path.join(await this.receipts(record.serverId), `${backup.id}.json`);
     const receipt = { schemaVersion: 1, serverId: record.serverId, id: backup.id, rootIdentity: record.rootIdentity, directoryIdentity: identity,
       checksumSha256: backup.checksumSha256, state: "deleting", createdAt: this.clock.now().toISOString() };
     await writeRestoreJson(receiptFile, receipt);
     await this.inject?.("after-intent");
-    if (identity !== await this.owned(record, backup, directory) || await this.protection(record.serverId, backup, directory, true)) throw unsafe();
+    if (identity !== await this.owned(record, backup, directory) || await this.protection(record.serverId, backup, worldId, directory, true)) throw unsafe();
     // No recursive removal; each known entry and its ancestor identities are checked again.
     const files = entries.filter((entry) => !entry.directory).sort((a, b) => Number(["owner.json", "manifest.json"].includes(a.relative)) - Number(["owner.json", "manifest.json"].includes(b.relative)));
     for (const entry of [...files, ...entries.filter((entry) => entry.directory).sort((a, b) => b.relative.split("/").length - a.relative.split("/").length)]) {
@@ -231,7 +237,7 @@ export class BackupRetentionService {
     await rmdir(directory); await syncRestoreDirectory(path.dirname(directory));
     await writeRestoreJson(receiptFile, { ...receipt, state: "deleted", completedAt: this.clock.now().toISOString() });
   }
-  private async apply(record: Stored) {
+  private async apply(record: Stored, trigger?: { worldId: string; backupId: string }) {
     if (!record.settings.enabled) return;
     try { await this.runtime(record); }
     catch (error) {
@@ -239,17 +245,42 @@ export class BackupRetentionService {
       await this.save(record); return;
     }
     const items = await this.backups.list(record.serverId); if (items.length > 1000) throw unsafe();
-    const eligible = items.filter((backup) => !backup.pinned && ["manual", "auto"].includes(backup.kind) && backup.scope === "world-set");
-    const keptCount = new Set(eligible.slice(0, record.settings.retainCount).map((backup) => backup.id));
+    const scan = await this.journal.scan();
+    const owners = new Map<string, TransactionJournalRecord[]>();
+    for (const entry of scan.records) {
+      const { serverId, kind, resourceId } = entry.intent;
+      if (serverId !== record.serverId || kind !== "backup" || !resourceId) continue;
+      const group = owners.get(resourceId) ?? [];
+      group.push(entry);
+      owners.set(resourceId, group);
+    }
+    const worlds = new Map(items.map((backup) => [backup.id, this.verifiedWorld(backup, owners.get(backup.id) ?? [])]));
+    if (trigger && worlds.get(trigger.backupId) !== trigger.worldId) return;
+    const counts = new Map<string, number>();
+    const now = this.clock.now().getTime();
     const unresolved = await this.unresolvedReceipts(record);
     const result: BackupRetentionResult = { completedAt: this.clock.now().toISOString(), state: unresolved.length ? "partial" : "completed",
       code: unresolved.length ? "RETENTION_INSPECTION_REQUIRED" : null, removed: [], retained: unresolved };
     for (const backup of items) {
       const created = Date.parse(backup.createdAt), directory = path.join(this.managerRoot, "backups", record.serverId, backup.id);
-      let reason: string | null = keptCount.has(backup.id) || !Number.isFinite(created) || created > this.clock.now().getTime() || created >= this.clock.now().getTime() - record.settings.retainDays * day ? "count-or-age-protected" : null;
+      const worldId = worlds.get(backup.id);
+      let reason: string | null = null;
+      if (backup.pinned || backup.kind === "snapshot" || backup.scope !== "world-set") reason = "pinned-or-private-snapshot";
+      else if (backup.kind === "manual") reason = "manual-backup-protected";
+      else if (scan.issues.length || scan.recoveryServerIds.size) reason = "journal-inspection-required";
+      else if (!worldId) reason = "world-identity-unverified";
+      else if (trigger && worldId !== trigger.worldId) reason = "other-world-protected";
+      else if (!Number.isFinite(created) || created > now) reason = "count-or-age-protected";
+      else {
+        const count = (counts.get(worldId) ?? 0) + 1;
+        counts.set(worldId, count);
+        if (count <= record.settings.retainCount || created >= now - record.settings.retainDays * day) reason = "count-or-age-protected";
+      }
       try {
-        reason ??= await this.protection(record.serverId, backup, directory);
-        if (!reason) { await this.remove(record, backup, directory); result.removed.push(backup.id); }
+        if (!reason && worldId) {
+          reason = await this.protection(record.serverId, backup, worldId, directory);
+          if (!reason) { await this.remove(record, backup, worldId, directory); result.removed.push(backup.id); }
+        }
       } catch { reason = "inspection-or-partial-cleanup-required"; result.state = "partial"; result.code = "RETENTION_INSPECTION_REQUIRED"; }
       if (reason && !result.retained.some((entry) => entry.id === backup.id)) result.retained.push({ id: backup.id, reason });
       if (result.retained.length > 1000) throw unsafe();

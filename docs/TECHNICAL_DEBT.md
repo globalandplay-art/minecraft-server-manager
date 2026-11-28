@@ -1,3 +1,76 @@
+## Phase 2 restic beta follow-ups
+
+- P3 legacy schedule timing identity. The advisory lookup uses the normal
+  validated catalog after the backup journal commits. If a settled-generation
+  catalog cannot be verified, the reader may still mark that instance for
+  inspection. The completed backup remains and receives no advisory UUID.
+  The existing world verification flow remains the way to resolve the gate.
+
+- Persistent Windows credentials remain deferred. The PowerShell DPAPI
+  candidate has an unclosed trust issue and a five-second observation failure.
+  Reenter the password on each Manager session. Retain the original evidence.
+- P3 engine copies from abrupt termination or failed preparation. Graceful
+  shutdown now waits for the restic children and removes the owned copy
+  (about 40 MB). Orphaned copies are retained for inspection.
+- Restic ZIP export uses one bounded, private workspace. Normal shutdown drains
+  and cleans it. An abrupt interruption can leave `restic-export-workspace`
+  in the Manager data directory. The Tasks and History tab now offers explicit
+  quarantine of that workspace so the user can export again. Quarantined
+  files remain in a private `restic-export-quarantine-*` directory for
+  inspection and count toward available disk space.
+- P2 direct legacy restore to the V2 catalog. The queued legacy restore recovered
+  the expected bytes in real Vanilla 26.3, then the V2 catalog returned
+  `identity-unverified` because the active directory object changed.
+  New direct restores now reject when that instance has a catalog or retained
+  identity anchor, including before queued execution. Supported backups use
+  guarded V2 staging. Existing legacy recovery remains available under its
+  original ownership checks. Already invalidated catalogs keep their gate and
+  protection backups. A repair needs current directory and history evidence
+  that the old restore journal alone cannot supply. Backup staging now
+  accepts up to 2 GiB within the existing per-file and entry limits.
+  Large-world performance remains below the browser gate. The 515 MiB browser
+  case staged successfully but hit the 30 s full-flow deadline after
+  replacement admission. A preflight optimization improved the response
+  times, but the 30 s deadline still expired during guard preparation.
+  The original active directory was retained and the isolated attempt
+  stayed recovery-required. A separate 515 MiB trace reached installation
+  and committed journal state, then exceeded its 120 s observation while
+  the catalog head was still pending. Prioritize repeated post-install
+  proof reads, preserving journal ordering, physical identity and
+  recovery gating. A narrower first-replacement proof passed the 515 MiB
+  functional browser diagnostic in 76.58 s from admission to completion
+  plus 33.86 s for explicit verification. The 30 s gate has not passed,
+  and the large world's Minecraft load/save was not run. Backups
+  outside the new bounds still need separate handling.
+- Same-slot repeated replacement passed backend reconstruction and the
+  browser flows for restoring the same snapshot twice and for two new
+  backups followed by two restores. Real isolated Vanilla passed four
+  normal lifecycle cycles and graceful independent Manager process reopen.
+  Earlier combined timeouts remain documented in PROGRESS. A targeted exit
+  after the latest recovery receipt save passed. An exit after the second
+  old-world move and before installation also retained both trees and
+  guards and blocked launch/verification across a fresh process. Recovery
+  was initially inspection-only in the public API. The backend reverse move is
+  covered by isolated tests, including exact catalog restoration and
+  recovery from missing completion checkpoints and terminal journal
+  acknowledgement loss, plus durable operation receipt preservation.
+  In-process acceptance can release the verified operation's lock.
+  Startup revalidation after a compatible save passed in separate Manager
+  processes against one isolated Vanilla 26.3 same-slot rollback. A prior
+  committed replacement still requires its existing explicit confirmation.
+  The public API/UI now supports the proven pre-install rollback with
+  explicit approval and browser retry. The existing rollback panel offers
+  the prior-transaction confirmation. A new browser session can discover
+  the accepted rollback again while its committed predecessor is gated.
+  Other move boundaries, mixed activation
+  and repeated replacement of generated-origin worlds remain open.
+- Windows VSS hot backup remains disabled. The read-only host preflight
+  found VSS and swprv registered with manual startup. The current Manager
+  shell is not elevated, and `vssadmin list providers` returned exit 1
+  for insufficient permissions. Snapshot creation and Minecraft save
+  coordination were not exercised. Keep the save-on recovery and explicit
+  snapshot-ready acceptance requirements.
+
 ## Worlds V2 Phase 1 Beta follow-up
 
 The public Beta uses the reviewed protected operations and authenticated

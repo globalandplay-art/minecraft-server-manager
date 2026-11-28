@@ -16,6 +16,16 @@ function renderUpload() {
 beforeEach(() => { vi.mocked(api.worldImportUploads).mockResolvedValue({ data: { items: [], occupiedSlots: 0, limit: 3 }, meta }); });
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); vi.clearAllMocks(); vi.restoreAllMocks(); });
 describe('world ZIP upload preview', () => {
+  it('identifies a staged restore by its backup source without selecting or installing it', async () => {
+    const snapshotId = 'b'.repeat(64);
+    vi.mocked(api.worldImportUploads).mockResolvedValue({ data: { items: [{ id, state: 'validated', discardAllowed: true,
+      revision: 'a'.repeat(64), backupSource: { engine: 'restic', worldId: 'original-world', snapshotId } }], occupiedSlots: 1, limit: 3 }, meta });
+    renderUpload();
+    expect(await screen.findByText(snapshotId)).toBeVisible();
+    expect(screen.getByText(/来源：restic 快照/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '选择此暂存规划导入' })).toBeEnabled();
+    expect(api.uploadWorldZip).not.toHaveBeenCalled();
+  });
   it('prepares a selected folder locally and uploads only after explicit click', async () => {
     renderUpload();
     const source = new File(['world'], 'level.dat');

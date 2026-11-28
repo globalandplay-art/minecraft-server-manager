@@ -64,6 +64,7 @@ async function main(): Promise<void> {
       transactionRecovery: transactionJournal!,
       transactionJournal: transactionJournal!,
       managerRoot,
+      ...(process.env.MCSM_RESTIC_EXECUTABLE ? { resticExecutable: process.env.MCSM_RESTIC_EXECUTABLE } : {}),
       worldActivationExecution: true,
       worldReplacementExecution: true,
       worldGenerationSettlementRecovery: true,

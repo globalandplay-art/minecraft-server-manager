@@ -1,11 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Value } from '@sinclair/typebox/value';
 import { worldArchiveRequestSchema, type WorldArchiveRequest, type WorldInfo } from '@mcsm/contracts';
 import { api, ApiClientError, errorMessage, shouldRetry } from '../api';
+import { formatBytes } from '../format';
+import { number } from '../i18n';
+import { worldOperationDidNotStart } from './world-operation-status';
 type Submission = { key:string; savedAt:number; body:WorldArchiveRequest; operationId?:string };
 
 export function WorldArchiveAction({ serverId, world, running, allowed }: { serverId:string; world:WorldInfo | undefined; running:boolean; allowed:boolean }) {
+  const { t } = useTranslation();
   const storageKey = `mcsm.pendingWorldArchive.${serverId}`;
   const [confirmation,setConfirmation] = useState('');
   const [approved,setApproved] = useState(false);
@@ -21,7 +26,11 @@ export function WorldArchiveAction({ serverId, world, running, allowed }: { serv
   });
   const client = useQueryClient();
   const mutation = useMutation({ mutationFn:(request:Submission) => api.archiveWorld(serverId,request.body,request.key),
-    onSuccess:(response,request) => { const next = { ...request,operationId:response.data.operation.id }; setSubmission(next); sessionStorage.setItem(storageKey,JSON.stringify(next)); },
+    onSuccess:(response,request) => {
+      const next = { ...request,operationId:response.data.operation.id };
+      setSubmission(next); sessionStorage.setItem(storageKey,JSON.stringify(next));
+      void client.invalidateQueries({ queryKey:['world-operation-queue',serverId] });
+    },
     onError:(error) => {
       if (error instanceof ApiClientError && error.kind === 'http' && error.status && error.status >= 400 && error.status < 500 && error.code !== 'OPERATION_CONFLICT') {
         sessionStorage.removeItem(storageKey); setSubmission(null); setConfirmation(''); setApproved(false);
@@ -33,47 +42,59 @@ export function WorldArchiveAction({ serverId, world, running, allowed }: { serv
     enabled:Boolean(submission?.operationId),retry:shouldRetry,refetchInterval:(query) => ['succeeded','failed','interrupted'].includes(query.state.data?.data.state ?? '') ? false : 500 });
   const terminal = ['succeeded','failed','interrupted'].includes(operation.data?.data.state ?? '');
   const outcome = operation.data?.data;
+  const notStarted = worldOperationDidNotStart(outcome);
   useEffect(() => {
     if (terminal && outcome) {
-      const definiteFailure = outcome.state === 'failed' && outcome.error?.code !== 'RECOVERY_REQUIRED';
+      const definiteFailure = outcome.state === 'failed' && outcome.error?.code !== 'RECOVERY_REQUIRED' && !notStarted;
       if (outcome.state === 'succeeded' || definiteFailure) sessionStorage.removeItem(storageKey);
       if (definiteFailure) {
-        setFailedMessage(outcome.error?.message ?? '归档未完成，请重新确认。');
+        setFailedMessage(outcome.error?.message ?? '');
         setSubmission(null); setConfirmation(''); setApproved(false);
       }
       for (const key of ['worlds','world-archives','backups','servers']) void client.invalidateQueries({ queryKey:key === 'servers' ? [key] : [key,serverId] });
     }
-  },[terminal,outcome,storageKey,client,serverId]);
+  },[terminal,outcome,notStarted,storageKey,client,serverId]);
   useEffect(() => { setConfirmation(''); setApproved(false); },[world?.worldId,world?.worldRevision]);
   if (!world && !submission) return null;
   return <section className="resource-card page-stack">
-    <h3>归档完整世界集</h3>
-    <p className="muted">归档保留所有维度、玩家与 saved data，并建立固定保护备份。完成后没有活动世界，服务器保持停止；启动和重启会被拒绝。归档不自动回滚。</p>
-    <p className="muted">世界：{world?.name.value ?? submission?.body.confirmWorldName} · 版本：{world?.minecraftVersion.value ?? '不可用'} · Revision：<span style={{ overflowWrap:'anywhere' }}>{world?.worldRevision ?? submission?.body.worldRevision ?? '不可用'}</span></p>
-    {running ? <p className="inline-warning">此操作需要优雅停止当前受管实例并确认 Java 已退出。</p> : <p className="muted">实例已停止，归档后保持停止。</p>}
+    <h3>{t('worldwork.archive.title')}</h3>
+    <p className="muted">{t('worldwork.archive.help')}</p>
+    <p className="muted">{world?.name.value ?? submission?.body.confirmWorldName} · {world?.minecraftVersion.value ?? t('worldwork.unavailable')} · {t('worldwork.archive.revision')}{' '}
+      <span style={{ overflowWrap:'anywhere' }}>{world?.worldRevision ?? submission?.body.worldRevision ?? t('worldwork.unavailable')}</span></p>
+    {running ? <p className="inline-warning">{t('worldwork.archive.stop')}</p> : <p className="muted">{t('worldwork.archive.stopped')}</p>}
     {!submission && world ? <>
-      <label className="field-label">输入世界名确认归档<input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
-      <label className="checkbox-line"><input type="checkbox" checked={approved} onChange={(event) => setApproved(event.target.checked)} />我确认归档完整世界集，并允许必要停服</label>
+      <label className="field-label">{t('worldwork.archive.name')}<input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+      <label className="checkbox-line"><input type="checkbox" checked={approved} onChange={(event) => setApproved(event.target.checked)} />{t('worldwork.archive.approve')}</label>
       <button className="button button--secondary" disabled={!allowed || mutation.isPending || !approved || confirmation !== world.name.value || !world.worldRevision} onClick={() => {
         const request:Submission = { key:crypto.randomUUID(),savedAt:Date.now(),body:{ worldId:world.worldId,confirmWorldName:confirmation,worldRevision:world.worldRevision!,intent:'archive-world-set',allowStop:approved } };
         setFailedMessage(null);
         setSubmission(request); sessionStorage.setItem(storageKey,JSON.stringify(request)); mutation.mutate(request);
-      }}>确认归档并保持停服</button>
-    </> : submission && !submission.operationId ? <><p className="muted">归档请求结果尚未确认，重试沿用同一请求。</p><button className="button button--secondary" disabled={mutation.isPending || Date.now() - submission.savedAt >= 86400000} onClick={() => mutation.mutate(submission)}>确认未完成的归档请求</button></> : null}
+      }}>{t('worldwork.archive.submit')}</button>
+    </> : submission && !submission.operationId ? <><p className="muted">{t('worldwork.archive.unknown')}</p><button className="button button--secondary" disabled={mutation.isPending || Date.now() - submission.savedAt >= 86400000} onClick={() => mutation.mutate(submission)}>{t('worldwork.archive.retry')}</button></> : null}
     {mutation.isError ? <p role="alert" className="inline-warning">{errorMessage(mutation.error)}</p> : null}
     {operation.isError ? <p role="alert" className="inline-warning">{errorMessage(operation.error)}</p> : null}
-    {failedMessage ? <p role="alert" className="inline-warning">{failedMessage}</p> : null}
-    {operation.data ? <p role="status">{operation.data.data.state === 'succeeded' ? '世界归档完成；当前没有活动世界，服务器保持停止。' : `归档状态：${operation.data.data.state} / ${operation.data.data.step}`}</p> : null}
-    {operation.data?.data.error ? <p role="alert" className="inline-warning">{operation.data.data.error.message}</p> : null}
+    {failedMessage !== null ? <p role="alert" className="inline-warning">{failedMessage || t('worldwork.archive.failure')}</p> : null}
+    {outcome && !notStarted ? <p role="status">{outcome.step === 'waiting' ? t('restic.waiting') :
+      outcome.state === 'succeeded' ? t('worldwork.archive.success') :
+        <>{t('worldwork.operation.status', { state: t(`worldv2.state.${outcome.state}`) })} · {outcome.step}</>}</p> : null}
+    {notStarted ? <>
+      <p role="status">{t('worldqueue.notStarted')}</p>
+      <button className="button button--secondary" onClick={() => {
+        sessionStorage.removeItem(storageKey);
+        setSubmission(null); setConfirmation(''); setApproved(false);
+      }}>{t('worldv2.done')}</button>
+    </> : null}
+    {outcome?.error ? <p role="alert" className="inline-warning">{outcome.error.message}</p> : null}
   </section>;
 }
 
 export function WorldArchiveList({ serverId }: { serverId:string }) {
+  const { t, i18n } = useTranslation();
   const query = useQuery({ queryKey:['world-archives',serverId],queryFn:({ signal }) => api.worldArchives(serverId,signal),retry:shouldRetry });
-  return <section className="resource-card page-stack"><h2>世界归档</h2>
-    {query.isPending ? <p className="muted">正在核验归档…</p> : query.isError ? <p role="alert" className="inline-warning">{errorMessage(query.error)}</p> : query.data?.data.items.length ? query.data.data.items.map((archive) => <div key={archive.id}>
-      <h3>{archive.name}</h3><p>{archive.minecraftVersion} · {archive.fileCount} 个文件 · {(archive.sizeBytes / 1024 ** 2).toFixed(1)} MB</p>
-      <p className="muted">完整世界集已核验，保护备份已固定。{new Date(archive.createdAt).toLocaleString()}</p>
-    </div>) : <p className="muted">还没有已完成的世界归档。</p>}
+  return <section className="resource-card page-stack"><h2>{t('worldwork.archive.history')}</h2>
+    {query.isPending ? <p className="muted">{t('worldwork.archive.loading')}</p> : query.isError ? <p role="alert" className="inline-warning">{errorMessage(query.error)}</p> : query.data?.data.items.length ? query.data.data.items.map((archive) => <div key={archive.id}>
+      <h3>{archive.name}</h3><p>{archive.minecraftVersion} · {t('worldwork.backup.files', { count: archive.fileCount, formatted: number(archive.fileCount) })} · {formatBytes(archive.sizeBytes)}</p>
+      <p className="muted">{t('worldwork.archive.verified')} {new Date(archive.createdAt).toLocaleString(i18n.language)}</p>
+    </div>) : <p className="muted">{t('worldwork.archive.empty')}</p>}
   </section>;
 }

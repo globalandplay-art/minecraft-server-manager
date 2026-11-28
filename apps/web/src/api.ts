@@ -18,6 +18,11 @@ import {
   whitelistMutationResponseSchema, type WhitelistMutationResponse, whitelistCandidatesResponseSchema, type WhitelistCandidatesResponse,
   backupScheduleResponseSchema, type BackupScheduleResponse, type BackupScheduleUpdate,
   backupRetentionResponseSchema, type BackupRetentionResponse, type BackupRetentionUpdate,
+  resticStatusResponseSchema, resticSnapshotsResponseSchema, resticQueueResponseSchema,
+  resticExportResponseSchema, type ResticExportResponse, resticExportQuarantineResponseSchema, type ResticExportQuarantineResponse,
+  worldOperationQueueResponseSchema, type WorldOperationQueueResponse,
+  resticMaintenanceResponseSchema, type ResticMaintenanceRequest, type ResticMaintenanceResponse,
+  type ResticStatusResponse, type ResticSnapshotsResponse, type ResticBackupRequest, type ResticConnectRequest, type ResticQueueResponse,
   worldImportUploadResponseSchema,
   type WorldImportUploadResponse,
   worldImportUploadsResponseSchema, worldImportDiscardResponseSchema,
@@ -27,6 +32,9 @@ import {
   worldLibraryResponseSchema, worldLibraryImportPlanResponseSchema, worldActivationPlanResponseSchema,
   type WorldActivationPlanResponse, type WorldActivationApproval,
   worldReplacementPlanResponseSchema, type WorldReplacementPlanResponse, type WorldReplacementApproval,
+  worldReplacementInspectionResponseSchema, type WorldReplacementInspectionResponse,
+  type WorldReplacementRollbackRequest,
+  pendingRollbackPredecessorResponseSchema, type PendingRollbackPredecessorResponse,
   type WorldLibraryResponse, type WorldLibraryImportPlanResponse, type WorldLibraryImportRequest,
   healthResponseSchema,
   overviewResponseSchema,
@@ -274,9 +282,18 @@ export const api = {
   replaceWorld: (serverId: string, body: WorldReplacementApproval, key: string) =>
     requestJson<LifecycleActionResponse>(`/servers/${encodeURIComponent(serverId)}/world-library/replace`, lifecycleActionResponseSchema,
       { method: 'POST', body, headers: { 'X-Manager-Intent': 'local-ui', 'Idempotency-Key': key }, expectedStatus: 202, timeoutMs: 120_000 }),
-  verifyWorldReplacement: (serverId: string, operationId: string) =>
+  inspectWorldReplacement: (serverId: string, operationId: string) =>
+    requestJson<WorldReplacementInspectionResponse>(`/servers/${encodeURIComponent(serverId)}/world-library/replacement-inspection`,
+      worldReplacementInspectionResponseSchema, { method: 'POST', body: { operationId }, headers: { 'X-Manager-Intent': 'local-ui' }, timeoutMs: 120_000 }),
+  rollbackWorldReplacement: (serverId: string, body: WorldReplacementRollbackRequest) =>
+    requestJson<OperationResponse>(`/servers/${encodeURIComponent(serverId)}/world-library/replacement-rollback`, operationResponseSchema,
+      { method: 'POST', body, headers: { 'X-Manager-Intent': 'local-ui' }, expectedStatus: 200, timeoutMs: 120_000 }),
+  verifyWorldReplacement: (serverId: string, operationId: string, intent: 'confirm-current-state' | 'confirm-rollback-predecessor' = 'confirm-current-state') =>
     requestJson<OperationResponse>(`/servers/${encodeURIComponent(serverId)}/world-library/replacement-verification`, operationResponseSchema,
-      { method: 'POST', body: { operationId, intent: 'confirm-current-state' }, headers: { 'X-Manager-Intent': 'local-ui' }, expectedStatus: 200, timeoutMs: 120_000 }),
+      { method: 'POST', body: { operationId, intent }, headers: { 'X-Manager-Intent': 'local-ui' }, expectedStatus: 200, timeoutMs: 120_000 }),
+  pendingRollbackPredecessor: (serverId: string, signal?: AbortSignal) =>
+    requestJson<PendingRollbackPredecessorResponse>(`/servers/${encodeURIComponent(serverId)}/world-library/pending-rollback-predecessor`,
+      pendingRollbackPredecessorResponseSchema, { signal }),
   worldLibraryImportPlan: (serverId: string, body: { uploadId: string; name: string }, signal?: AbortSignal) =>
     requestJson<WorldLibraryImportPlanResponse>(`/servers/${encodeURIComponent(serverId)}/world-library/import-plan`, worldLibraryImportPlanResponseSchema,
       { method: 'POST', body, signal, headers: { 'X-Manager-Intent': 'local-ui' }, expectedStatus: 200, timeoutMs: 120_000 }),
@@ -326,6 +343,9 @@ export const api = {
       return payload;
     } finally { window.clearTimeout(timer); }
   },
+  stageLegacyBackup: (serverId: string, backupId: string) =>
+    requestJson<WorldImportUploadResponse>(`/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/stage-world`,
+      worldImportUploadResponseSchema, { method: 'POST', body: {}, headers: { 'X-Manager-Intent': 'local-ui' }, timeoutMs: 120_000 }),
   restorePlan: (serverId: string, backupId: string, signal?: AbortSignal) =>
     getJson<RestorePlanResponse>(`/servers/${encodeURIComponent(serverId)}/backups/${encodeURIComponent(backupId)}/restore`, restorePlanResponseSchema, signal),
   rollbackPlan: (serverId: string, operationId: string, signal?: AbortSignal) =>
@@ -469,6 +489,47 @@ export const api = {
     }),
   backups: (serverId: string, signal?: AbortSignal) =>
     getJson<BackupsResponse>(`/servers/${encodeURIComponent(serverId)}/backups`, backupsResponseSchema, signal),
+  reviewBackupRetention: (serverId: string, revision: string) =>
+    requestJson<BackupScheduleResponse>(`/servers/${encodeURIComponent(serverId)}/backup-schedule/retention-review`, backupScheduleResponseSchema,
+      { method: 'POST', body: { revision, confirm: true }, headers: { 'X-Manager-Intent': 'local-ui' }, timeoutMs: 30 * 60_000 }),
+  resticStatus: (signal?: AbortSignal) =>
+    requestJson<ResticStatusResponse>('/restic', resticStatusResponseSchema, { signal }),
+  resticMaintenance: (signal?: AbortSignal) =>
+    requestJson<ResticMaintenanceResponse>('/restic/maintenance', resticMaintenanceResponseSchema, { signal }),
+  startResticMaintenance: (body: ResticMaintenanceRequest) =>
+    requestJson<ResticMaintenanceResponse>('/restic/maintenance', resticMaintenanceResponseSchema,
+      { method: 'POST', body, headers: { 'X-Manager-Intent': 'local-ui' }, expectedStatus: 202 }),
+  connectRestic: (body: ResticConnectRequest) =>
+    requestJson<ResticStatusResponse>('/restic', resticStatusResponseSchema,
+      { method: 'POST', body, headers: { 'X-Manager-Intent': 'local-ui' }, timeoutMs: 60_000 }),
+  resticSnapshots: (serverId: string, worldId: string, signal?: AbortSignal) =>
+    requestJson<ResticSnapshotsResponse>(`/servers/${encodeURIComponent(serverId)}/restic/snapshots?worldId=${encodeURIComponent(worldId)}`,
+      resticSnapshotsResponseSchema, { signal }),
+  createResticBackup: (serverId: string, worldId: string, key: string, expectedRepository?: ResticBackupRequest['expectedRepository']) =>
+    requestJson<LifecycleActionResponse>(`/servers/${encodeURIComponent(serverId)}/restic/snapshots`, lifecycleActionResponseSchema,
+      { method: 'POST', body: { worldId, ...(expectedRepository ? { expectedRepository } : {}) },
+        headers: { 'X-Manager-Intent': 'local-ui', 'Idempotency-Key': key }, expectedStatus: 202 }),
+  resticQueue: (serverId: string, signal?: AbortSignal) =>
+    requestJson<ResticQueueResponse>(`/servers/${encodeURIComponent(serverId)}/restic/queue`, resticQueueResponseSchema, { signal }),
+  cancelResticBackup: (serverId: string, operationId: string) =>
+    requestJson<OperationResponse>(`/servers/${encodeURIComponent(serverId)}/restic/queue/${encodeURIComponent(operationId)}/cancel`,
+      operationResponseSchema, { method: 'POST', body: {}, headers: { 'X-Manager-Intent': 'local-ui' } }),
+  worldOperationQueue: (serverId: string, signal?: AbortSignal) =>
+    requestJson<WorldOperationQueueResponse>(`/servers/${encodeURIComponent(serverId)}/world-operations/queue`, worldOperationQueueResponseSchema, { signal }),
+  cancelWorldOperation: (serverId: string, operationId: string) =>
+    requestJson<OperationResponse>(`/servers/${encodeURIComponent(serverId)}/world-operations/queue/${encodeURIComponent(operationId)}/cancel`,
+      operationResponseSchema, { method: 'POST', body: {}, headers: { 'X-Manager-Intent': 'local-ui' } }),
+  stageResticRestore: (serverId: string, worldId: string, snapshotId: string, mode: 'replace' | 'independent' = 'replace') =>
+    requestJson<WorldImportUploadResponse>(`/servers/${encodeURIComponent(serverId)}/restic/stage-restore`, worldImportUploadResponseSchema,
+      { method: 'POST', body: { worldId, snapshotId, mode }, headers: { 'X-Manager-Intent': 'local-ui' }, timeoutMs: 30 * 60_000 }),
+  prepareResticExport: (serverId: string, worldId: string, snapshotId: string) =>
+    requestJson<ResticExportResponse>(`/servers/${encodeURIComponent(serverId)}/restic/exports`, resticExportResponseSchema,
+      { method: 'POST', body: { worldId, snapshotId }, headers: { 'X-Manager-Intent': 'local-ui' }, timeoutMs: 30 * 60_000 }),
+  quarantineResticExport: () =>
+    requestJson<ResticExportQuarantineResponse>('/restic/exports/quarantine', resticExportQuarantineResponseSchema,
+      { method: 'POST', body: { confirm: true }, headers: { 'X-Manager-Intent': 'local-ui' } }),
+  resticDownloadUrl: (serverId: string, exportId: string) =>
+    `/api/v1/servers/${encodeURIComponent(serverId)}/restic/exports/${encodeURIComponent(exportId)}/download`,
   createBackup: (serverId: string, body: BackupCreateRequest, idempotencyKey: string, signal?: AbortSignal) =>
     requestJson<LifecycleActionResponse>(`/servers/${encodeURIComponent(serverId)}/backups`, lifecycleActionResponseSchema, {
       method: 'POST', body,
@@ -543,6 +604,6 @@ export function shouldRetry(failureCount: number, error: Error) {
 }
 
 export function errorMessage(error: unknown) {
-  if (error instanceof ApiClientError) return localizeClientError(error.message);
+  if (error instanceof ApiClientError) return localizeClientError(error.message, error.code);
   return localizeClientError('发生未知错误，请稍后重试。');
 }

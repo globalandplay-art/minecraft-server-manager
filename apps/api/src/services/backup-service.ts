@@ -14,7 +14,7 @@ import { DomainError } from "./domain-errors.js";
 import type { OperationAdmission, OperationService } from "./operation-service.js";
 import { ServerNotFoundError } from "./server-service.js";
 import type { TransactionJournalStore } from "./transaction-journal.js";
-import { inspectVanillaWorld } from "./world-inventory-service.js";
+import { inspectVanillaWorld, readWorldRevision } from "./world-inventory-service.js";
 import { backupDirectoryIdentity } from "./backup-identity.js";
 import { writeRestoreJson } from "./restore-files.js";
 
@@ -117,6 +117,10 @@ async function requireCapacity(directory: string, total: number, availableBytes:
   }
 }
 
+export function backupRequestBody(body: BackupCreateRequest, origin: "manual" | "auto"): string {
+  return JSON.stringify(body) + (origin === "auto" ? "\nauto" : "");
+}
+
 export class BackupService {
   constructor(
     private readonly registry: AdapterRegistry,
@@ -127,7 +131,8 @@ export class BackupService {
     private readonly availableBytes: (directory: string) => Promise<number> = async (directory) => {
       const volume = await statfs(directory);
       return Number(volume.bavail) * Number(volume.bsize);
-    }
+    },
+    private readonly readActiveWorldId?: (serverId: string, rootPath: string, name: string) => Promise<string | undefined>
   ) {}
 
   /** Read immutable backup metadata only; never derive export paths from the live world. */
@@ -179,19 +184,63 @@ export class BackupService {
 
   async create(serverId: string, body: BackupCreateRequest, idempotencyKey: string, origin: "manual" | "auto" = "manual", additionalPreflight?: () => void | Promise<void>, admission?: OperationAdmission): Promise<Operation> {
     const adapter = this.#adapter(serverId);
-    return this.operations.requestBackup(serverId, idempotencyKey, JSON.stringify(body) + (origin === "auto" ? "\nauto" : ""),
+    return this.operations.requestBackup(serverId, idempotencyKey, backupRequestBody(body, origin),
       async (context) => { await additionalPreflight?.(); await this.#create(context, adapter, body, origin); },
       async () => {
         await additionalPreflight?.();
-        if (adapter.plan.serverInfo.type !== "vanilla") {
-          throw new DomainError(501, "CAPABILITY_UNSUPPORTED", "当前服务端类型暂不支持备份", "unsupported-server-type");
-        }
-        if (!(await adapter.getCapabilities()).backup) {
-          throw new DomainError(501, "CAPABILITY_UNSUPPORTED", "此实例未声明备份能力", "backup-capability-unavailable");
-        }
-        const state = await adapter.getStatus();
-        requireBackupState(state, body.allowStop);
+        await this.#checkBackup(adapter, body.allowStop);
       }, "backup", undefined, admission);
+  }
+
+  async queueManualWorldBackup(serverId: string, request: BackupCreateRequest, key: string, admission?: OperationAdmission): Promise<Operation> {
+    return this.queueWorldBackup(serverId, request, key, "manual", undefined, admission);
+  }
+
+  async queueScheduledWorldBackup(serverId: string, request: BackupCreateRequest, key: string, check: () => Promise<void>): Promise<Operation> {
+    return this.queueWorldBackup(serverId, request, key, "auto", check);
+  }
+
+  private async queueWorldBackup(serverId: string, request: BackupCreateRequest, key: string, origin: "manual" | "auto",
+    check?: () => Promise<void>, admission?: OperationAdmission): Promise<Operation> {
+    const body = structuredClone(request);
+    if (body.scope !== "world-set") return this.create(serverId, body, key, origin, check, admission);
+    let target: string | undefined;
+    const verify = (current: string) => {
+      if (target !== undefined && current !== target) {
+        throw new DomainError(409, "WORLD_REVISION_CONFLICT", "排队期间世界已变化，请重新提交备份");
+      }
+      target = current;
+    };
+    const fingerprint = backupRequestBody(body, origin);
+    return this.operations.requestQueuedBackup(serverId, key, fingerprint,
+      async context => { await check?.(); await this.#create(context, this.#adapter(serverId), body, origin, verify); },
+      async () => {
+        await check?.();
+        const adapter = this.#adapter(serverId);
+        await this.#checkBackup(adapter, body.allowStop);
+        const [world] = await this.#roots(adapter, "world-set");
+        verify(await this.#worldTarget(adapter, world!, await backupDirectoryIdentity(adapter.plan.rootPath)));
+      }, admission);
+  }
+
+  async #checkBackup(adapter: LocalMinecraftServerAdapter, allowStop: boolean): Promise<void> {
+    if (adapter.plan.serverInfo.type !== "vanilla") {
+      throw new DomainError(501, "CAPABILITY_UNSUPPORTED", "当前服务端类型暂不支持备份", "unsupported-server-type");
+    }
+    if (!(await adapter.getCapabilities()).backup) {
+      throw new DomainError(501, "CAPABILITY_UNSUPPORTED", "此实例未声明备份能力", "backup-capability-unavailable");
+    }
+    requireBackupState(await adapter.getStatus(), allowStop);
+  }
+
+  async #worldTarget(adapter: LocalMinecraftServerAdapter, name: string, rootIdentity: string): Promise<string> {
+    const directory = path.join(adapter.plan.rootPath, name);
+    const identity = await backupDirectoryIdentity(directory);
+    const revision = await readWorldRevision(adapter.serverId, name, directory).catch((error: unknown) => {
+      if (missing(error)) return null;
+      throw error;
+    });
+    return JSON.stringify([rootIdentity, name, identity, revision]);
   }
 
   /** Create a private addon guard while the caller owns the server operation slot. */
@@ -257,8 +306,10 @@ export class BackupService {
     return adapter;
   }
 
-  async #create(context: RuntimeOperationContext, adapter: LocalMinecraftServerAdapter, request: BackupCreateRequest, origin: "manual" | "auto"): Promise<string> {
+  async #create(context: RuntimeOperationContext, adapter: LocalMinecraftServerAdapter, request: BackupCreateRequest, origin: "manual" | "auto",
+    verifyTarget?: (current: string) => void): Promise<string> {
     const beganAt = Date.now();
+    const started = performance.now();
     const serverRoot = adapter.plan.rootPath;
     await plainDirectory(serverRoot);
     const registeredRootIdentity = await backupDirectoryIdentity(serverRoot);
@@ -283,6 +334,7 @@ export class BackupService {
     requireBackupState(original, request.allowStop);
     const wasRunning = original.state === "running";
     const roots = await this.#roots(adapter, request.scope);
+    if (verifyTarget) verifyTarget(await this.#worldTarget(adapter, roots[0]!, registeredRootIdentity));
     const completeAddonSnapshot = request.scope === "server-snapshot" &&
       (["paper", "fabric", "forge", "neoforge"].includes(adapter.plan.serverInfo.type));
     const rootEntriesBeforeCopy = completeAddonSnapshot ? (await readdir(serverRoot)).sort() : undefined;
@@ -322,6 +374,9 @@ export class BackupService {
         throw new DomainError(409, "RECOVERY_REQUIRED", "复制前无法确认服务端已停止", "stop-not-confirmed", true);
       }
       await context.onStep("copying-snapshot");
+      const measuredName = origin === "auto" && request.scope === "world-set" && !wasRunning && this.readActiveWorldId ? roots[0] : undefined;
+      const measuredDirectory = measuredName ? path.join(serverRoot, measuredName) : undefined;
+      const measuredIdentity = measuredDirectory ? await backupDirectoryIdentity(measuredDirectory).catch(() => undefined) : undefined;
       const files: FileEntry[] = [];
       let total = 0;
       const sources: Array<{ source: string; relative: string; sizeBytes: number; mtimeMs: number; dev: number; ino: number }> = [];
@@ -469,7 +524,15 @@ export class BackupService {
         name: "server-restored", recordedAt: this.clock.now().toISOString()
       });
       await this.journal.setState(adapter.serverId, journal.transactionId, "committed", this.clock.now().toISOString());
-      await context.onResult?.({ resourceId: backupId, rollbackAvailable: false });
+      const durationMs = Math.round(performance.now() - started);
+      // Resolve advisory identity only after the backup has committed.
+      const verifiedWorld = measuredName && measuredDirectory && measuredIdentity ? await (async () => {
+        if (await backupDirectoryIdentity(measuredDirectory) !== measuredIdentity) return undefined;
+        const id = await this.readActiveWorldId?.(adapter.serverId, serverRoot, measuredName);
+        return await backupDirectoryIdentity(measuredDirectory) === measuredIdentity ? id : undefined;
+      })().catch(() => undefined) : undefined;
+      await context.onResult?.({ resourceId: backupId, rollbackAvailable: false,
+        legacyMetrics: { durationMs, sizeBytes: info.sizeBytes, wasRunning, ...(verifiedWorld ? { worldId: verifiedWorld } : {}) } });
       return backupId;
     } catch {
       // Preserve failure evidence and leave the server stopped. Only the completed

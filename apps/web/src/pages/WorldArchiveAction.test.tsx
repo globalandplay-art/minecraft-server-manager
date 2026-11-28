@@ -37,6 +37,17 @@ describe('明确归档完整世界集',() => {
     fireEvent.click(await screen.findByRole('button',{ name:'确认未完成的归档请求' }));
     await waitFor(() => expect(api.archiveWorld).toHaveBeenCalledTimes(2)); expect(vi.mocked(api.archiveWorld).mock.calls[1]).toEqual(sent);
   });
+  it('lets an administrator dismiss a cancelled archive and requires new confirmation', async () => {
+    vi.mocked(api.archiveWorld).mockResolvedValue({ data:{ operation:{ id:opId } },meta } as never);
+    vi.mocked(api.operation).mockResolvedValue({ data:{ state:'interrupted',step:'cancelled',error:null },meta } as never);
+    renderAction();
+    await confirm();
+    fireEvent.click(screen.getByRole('button',{ name:'确认归档并保持停服' }));
+    fireEvent.click(await screen.findByRole('button',{ name:'完成' }));
+    expect(sessionStorage.getItem('mcsm.pendingWorldArchive.archive-test')).toBeNull();
+    expect(screen.getByRole('button',{ name:'确认归档并保持停服' })).toBeDisabled();
+    expect(api.archiveWorld).toHaveBeenCalledTimes(1);
+  });
   it('does not inherit confirmation after definitive revision conflict',async () => {
     vi.mocked(api.archiveWorld).mockRejectedValue(new ApiClientError('世界变化','http',409,'WORLD_REVISION_CONFLICT'));
     renderAction(); await confirm(); fireEvent.click(screen.getByRole('button',{ name:'确认归档并保持停服' }));

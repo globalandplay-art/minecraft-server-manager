@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { cp, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, link, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { AdapterRegistry } from "../src/adapters/registry.js";
 import { TransactionJournalStore } from "../src/services/transaction-journal.js";
 import { BackupService } from "../src/services/backup-service.js";
 import { RestoreService } from "../src/services/restore-service.js";
+import { WorldLibraryStore } from "../src/services/world-library-store.js";
 import { OperationService } from "../src/services/operation-service.js";
 import { MemoryOperationStore } from "../src/services/operation-store.js";
 import { buildApp } from "../src/app.js";
@@ -73,6 +74,65 @@ async function fixture(inject?: (point: string) => Promise<void>) {
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 describe("P3.2 stopped-world transactions", () => {
+  it("stops restore verification during a file hash and allows a fresh full read", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "lt-restore-verify-"));
+    roots.push(root);
+    await writeFile(path.join(root, "level.dat"), Buffer.alloc(3 * 1024 ** 2, 42));
+    const files = await restoreFiles.inventoryRestoreTree(root);
+    const stopped = new Error("Manager shutdown");
+    let checks = 0;
+    await expect(restoreFiles.verifyRestoreTree(root, files, () => {
+      // One check at tree entry, one at file entry, then one per read.
+      if (++checks === 3) throw stopped;
+    })).rejects.toBe(stopped);
+    await expect(restoreFiles.verifyRestoreTree(root, files)).resolves.toBeUndefined();
+  });
+
+  it.each(["unchanged", "same-bytes-replacement", "revoked", "catalog-created"])("dispatches a queued restore only with valid approval (%s)", async scenario => {
+    const f = await fixture();
+    const service = new RestoreService(f.registry, f.ops, f.backups, f.journal, f.manager, clock, undefined,
+      new WorldLibraryStore(f.manager, clock));
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let enter = () => {};
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const lease = f.ops.runExclusive(f.adapter.serverId, async () => { enter(); await held; });
+    await entered;
+    let authorized = true;
+    let id: string;
+    try {
+      const operation = await service.restore(f.adapter.serverId, f.backup.id, f.body, randomUUID(), () => {
+        if (!authorized) throw new DomainError(401, "AUTH_REQUIRED", "Session expired");
+        return undefined;
+      });
+      expect(operation).toMatchObject({ state: "queued", step: "waiting" });
+      id = operation.id;
+      if (scenario === "same-bytes-replacement") {
+        const target = path.join(f.server, "world");
+        const original = path.join(f.server, "previous-directory");
+        await rename(target, original);
+        await cp(original, target, { recursive: true });
+      }
+      if (scenario === "revoked") authorized = false;
+      if (scenario === "catalog-created") await mkdir(path.join(f.manager, "world-library", f.adapter.serverId), { recursive: true });
+    } finally { release(); await lease; }
+    const outcome = await complete(f.ops, id);
+    const records = (await f.journal.scan()).records.filter(record => record.intent.kind === "restore");
+    if (scenario === "unchanged") {
+      expect(outcome.state).toBe("succeeded");
+      expect(records).toHaveLength(1);
+    } else {
+      expect(outcome).toMatchObject({ state: "failed", step: "waiting-rejected",
+        error: { code: { revoked: "AUTH_REQUIRED", "catalog-created": "ACTION_UNAVAILABLE", "same-bytes-replacement": "WORLD_REVISION_CONFLICT" }[scenario] } });
+      expect(records).toHaveLength(0);
+      expect(f.ops.getServerState(f.adapter.serverId).recoveryRequired).toBe(false);
+    }
+    expect(await readFile(path.join(f.server, "world", "region", "fixture.dat"), "utf8"))
+      .toBe(scenario === "unchanged" ? "backup:region" : "current-world");
+    expect(f.start).not.toHaveBeenCalled();
+    expect(f.stop).not.toHaveBeenCalled();
+  });
+
   it("restores all dimensions, pins a guard, preserves configuration and explicitly rolls back", async () => {
     const f = await fixture(); const before = await readFile(path.join(f.server, "server.properties"));
     const key = randomUUID(); const op = await f.restores.restore(f.adapter.serverId, f.backup.id, f.body, key);
@@ -397,6 +457,19 @@ describe("P3.2 stopped-world transactions", () => {
       expect((await app.inject({ method: "POST", url, headers, payload: { ...f.body, arbitraryPath: "C:/outside" } })).statusCode).toBe(400);
       expect((await app.inject({ method: "POST", url, headers: { ...headers, origin: "https://evil.example" }, payload: f.body })).statusCode).toBe(403);
       expect((await app.inject({ method: "POST", url, headers: { ...headers, "idempotency-key": "bad" }, payload: f.body })).statusCode).toBe(428);
+      const catalogRoot = path.join(f.manager, "world-library");
+      await mkdir(catalogRoot);
+      await mkdir(path.join(catalogRoot, "another-instance"));
+      const list = await app.inject({ url: `/api/v1/servers/${f.adapter.serverId}/backups`, headers });
+      expect(list.json().data.directRestoreBlocked).toBeUndefined();
+      // A retained identity anchor also blocks direct swaps when the catalog is missing.
+      await writeFile(path.join(catalogRoot, `${f.adapter.serverId}.identity.json`), "{}");
+      const blocked = await app.inject({ url: `/api/v1/servers/${f.adapter.serverId}/backups`, headers });
+      expect(blocked.json().data).toMatchObject({ directRestoreBlocked: true, items: [{ id: f.backup.id }] });
+      for (const attempt of [await app.inject({ url, headers }), await app.inject({ method: "POST", url, headers, payload: f.body })]) {
+        expect(attempt.statusCode).toBe(409);
+        expect(attempt.json().error).toMatchObject({ code: "ACTION_UNAVAILABLE", details: { reason: "legacy-restore-requires-staging" } });
+      }
     } finally { await app.close(); }
   });
 });

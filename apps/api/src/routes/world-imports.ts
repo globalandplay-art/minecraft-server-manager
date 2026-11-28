@@ -4,13 +4,15 @@ import { apiErrorResponseSchema, lifecycleActionResponseSchema, serverParamsSche
   type Mode, type ServerParams, type WorldImportPlanRequest, type WorldImportRequest,
   type WorldImportRecoveryPlanRequest, type WorldImportRecoveryRequest } from "@mcsm/contracts";
 import type { FastifyInstance } from "fastify";
+import type { HttpAuthentication } from "../auth/http-auth.js";
 import type { Clock } from "../clock.js";
 import { installWriteRequestGuard,responseMeta } from "../infra/http.js";
 import { DomainError } from "../services/domain-errors.js";
 import type { WorldImportService } from "../services/world-import-service.js";
 
-export function registerWorldImportRoutes(app: FastifyInstance, service: WorldImportService, clock: Clock, mode: Mode): void {
-  const errors = Object.fromEntries([400,403,404,409,415,428,500,501,507].map((code) => [code,apiErrorResponseSchema]));
+export function registerWorldImportRoutes(app: FastifyInstance, service: WorldImportService, clock: Clock, mode: Mode,
+  authentication?: Pick<HttpAuthentication, "assertMutation">): void {
+  const errors = Object.fromEntries([400,401,403,404,409,415,428,500,501,503,507].map((code) => [code,apiErrorResponseSchema]));
   const strict = (body: unknown, fields: Record<string,string>) => {
     if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => !(key in fields)) ||
       Object.entries(fields).some(([key,type]) => typeof (body as Record<string,unknown>)[key] !== type)) {
@@ -31,7 +33,12 @@ export function registerWorldImportRoutes(app: FastifyInstance, service: WorldIm
   app.post<{ Params:ServerParams; Body:WorldImportRequest }>("/api/v1/servers/:serverId/worlds/import",{
     preValidation:async (req) => strict(req.body,{ uploadId:"string",name:"string",uploadRevision:"string",worldRevision:"string",confirmWorldName:"string",allowStop:"boolean" }),
     preHandler:installWriteRequestGuard(clock,mode),schema:{ params:serverParamsSchema,body:worldImportRequestSchema,response:{202:lifecycleActionResponseSchema,...errors} }
-  },async (req,reply) => reply.code(202).send({ data:{ operation:await service.importWorld(req.params.serverId,req.body,key(req.headers)) },meta:responseMeta(req.id,clock,mode) }));
+  },async (req,reply) => {
+    const operation = await service.importWorld(req.params.serverId, req.body, key(req.headers), () => {
+      authentication?.assertMutation(req); return undefined;
+    });
+    return reply.code(202).send({ data:{ operation },meta:responseMeta(req.id,clock,mode) });
+  });
   app.post<{ Params:ServerParams; Body:WorldImportRecoveryPlanRequest }>("/api/v1/servers/:serverId/worlds/import-recovery-plan",{
     preValidation:async (req) => strict(req.body,{ operationId:"string" }),preHandler:installWriteRequestGuard(clock,mode),
     schema:{params:serverParamsSchema,body:worldImportRecoveryPlanRequestSchema,response:{200:worldImportRecoveryPlanResponseSchema,...errors}}

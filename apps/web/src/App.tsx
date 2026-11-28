@@ -18,8 +18,7 @@ const PhasePage = lazy(() => import('./pages/PhasePage').then((module) => ({ def
 const SettingsPage = lazy(() => import('./pages/PhasePage').then((module) => ({ default: module.SettingsPage })));
 const Servers = lazy(() => import('./pages/Servers').then((module) => ({ default: module.Servers })));
 const ConsolePage = lazy(() => import('./pages/Console').then((module) => ({ default: module.ConsolePage })));
-const BackupsPage = lazy(() => import('./pages/WorldsBackups').then((module) => ({ default: module.BackupsPage })));
-const WorldsPage = lazy(() => import('./pages/WorldsBackups').then((module) => ({ default: module.WorldsPage })));
+const WorldsBackupsWorkspace = lazy(() => import('./pages/WorldsBackups').then((module) => ({ default: module.WorldsBackupsWorkspace })));
 const PlayersPage = lazy(() => import('./pages/Players').then((module) => ({ default: module.PlayersPage })));
 const PropertiesPage = lazy(() => import('./pages/Properties').then((module) => ({ default: module.PropertiesPage })));
 const WhitelistPage = lazy(() => import('./pages/Whitelist').then((module) => ({ default: module.WhitelistPage })));
@@ -260,11 +259,11 @@ export function App() {
         } />
         <Route path="/players" element={invalidSelection ? <InvalidSelection /> : mode === 'local' && healthQuery.data?.data.features.players.implemented ? <PlayersPage key={selectedId} server={selectedServer} /> : phaseRoute('players')} />
         <Route path="/whitelist" element={invalidSelection ? <InvalidSelection /> : <WhitelistPage key={selectedId} server={selectedServer} />} />
-        <Route path="/worlds" element={invalidSelection ? <InvalidSelection /> : mode === 'local' ? <WorldsPage server={selectedServer} /> : phaseRoute('worlds')} />
+        <Route path="/worlds" element={invalidSelection ? <InvalidSelection /> : mode === 'local' ? <WorldsBackupsWorkspace key={selectedId} server={selectedServer} initialTab="worlds" /> : phaseRoute('worlds')} />
         <Route path="/addons" element={invalidSelection ? <InvalidSelection /> : <AddonsPage key={selectedId} server={selectedServer} />} />
         <Route path="/console" element={consoleRoute} />
         <Route path="/performance" element={invalidSelection ? <InvalidSelection /> : healthQuery.data?.data.features.performance.implemented ? <PerformancePage key={selectedId} server={selectedServer} /> : phaseRoute('performance')} />
-        <Route path="/backups" element={invalidSelection ? <InvalidSelection /> : mode === 'local' ? <BackupsPage server={selectedServer} /> : phaseRoute('backups')} />
+        <Route path="/backups" element={invalidSelection ? <InvalidSelection /> : mode === 'local' ? <WorldsBackupsWorkspace key={selectedId} server={selectedServer} initialTab="history" /> : phaseRoute('backups')} />
         <Route path="/crashes" element={invalidSelection ? <InvalidSelection /> : healthQuery.data?.data.features.crashAnalysis.implemented ? <CrashAnalysisPage key={selectedId} server={selectedServer} /> : phaseRoute('crashes')} />
         <Route path="/settings" element={invalidSelection ? <InvalidSelection /> : mode === 'local' ? <PropertiesPage key={selectedId} server={selectedServer} /> : <SettingsPage features={healthQuery.data?.data.features} />} />
         <Route path="*" element={<Navigate to={`/dashboard${selectedId ? `?server=${encodeURIComponent(selectedId)}` : ''}`} replace />} />

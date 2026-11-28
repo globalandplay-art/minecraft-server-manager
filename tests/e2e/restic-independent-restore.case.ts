@@ -1,0 +1,37 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtemp } from 'node:fs/promises';
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+
+test('restores a restic snapshot under a new world identity without changing the active world', async ({ page }) => {
+  const repository = await mkdtemp(path.resolve('test-results/restic-independent-repo-'));
+  await page.addInitScript(() => localStorage.setItem('lt.interface-language.v1', 'en'));
+  await page.goto('/backups?server=replace-360');
+  await page.getByRole('tab', { name: 'Backup settings' }).click();
+  await page.getByLabel('Absolute local repository path').fill(repository);
+  await page.getByLabel('Repository password').fill(randomBytes(32).toString('hex'));
+  const connecting = page.waitForResponse(response => response.url().endsWith('/api/v1/restic') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Initialize in an empty directory' }).click();
+  expect((await connecting).status()).toBe(200);
+  await expect(page.getByRole('tabpanel', { name: 'Backup settings' }).getByText('Repository connected', { exact: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'Tasks and history' }).click();
+  const libraryUrl = '/api/v1/servers/replace-360/world-library';
+  const beforeResponse = await page.request.get(libraryUrl);
+  expect(beforeResponse.ok()).toBe(true);
+  const before = (await beforeResponse.json()).data;
+  expect(before.activeWorldId).toBeTruthy();
+  await page.getByRole('button', { name: 'Create restic snapshot' }).click();
+  await expect(page.getByText('Snapshot created.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Restore as a separate world' }).click();
+  await page.getByLabel('New world name').fill('restored-copy');
+  await page.getByRole('button', { name: 'Check independent import plan' }).click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Confirm independent import' }).click();
+  await expect(page.getByText('Independent world installed; the active world is unchanged.')).toBeVisible();
+  const after = (await (await page.request.get(libraryUrl)).json()).data;
+  expect(after.activeWorldId).toBe(before.activeWorldId);
+  expect(after.items).toHaveLength(before.items.length + 1);
+  const copy = after.items.find((item: { levelName: string }) => item.levelName === 'restored-copy');
+  expect(copy).toMatchObject({ state: 'present', origin: 'import' });
+  expect(copy.worldId).not.toBe(before.activeWorldId);
+});

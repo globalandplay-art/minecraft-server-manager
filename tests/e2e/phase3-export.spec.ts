@@ -8,14 +8,15 @@ test.skip(process.env.MCSM_EXPORT_E2E !== '1', 'Requires the isolated synthetic 
 for (const width of [360, 768, 1440]) {
   test(`world export downloads a verified ZIP without page overflow at ${width}px`, async ({ page, request }) => {
     await page.setViewportSize({ width, height: 900 });
+    await page.addInitScript(() => localStorage.setItem('lt.interface-language.v1', 'zh-CN'));
     const response = await request.get('/api/v1/servers/vanilla-test/backups');
     expect(response.ok()).toBeTruthy();
     const backup = (await response.json()).data.items.find((item: { scope: string }) => item.scope === 'world-set');
     await page.goto('/backups?server=vanilla-test');
-    await expect(page.getByRole('button', { name: 'Download World Set' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: '导出世界备份' })).toHaveCount(1);
     await expect(page.getByText('私有服务端快照禁止下载')).toBeVisible();
     const downloadPromise = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Download World Set' }).click();
+    await page.getByRole('button', { name: '导出世界备份' }).click();
     const download = await downloadPromise;
     expect(await download.failure()).toBeNull();
     expect(download.suggestedFilename()).toBe(`world-set-${backup.id}.zip`);

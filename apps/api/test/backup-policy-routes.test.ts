@@ -20,12 +20,14 @@ function fixture() {
   });
   const schedule = { revision: "1".repeat(64), settings: { enabled: false, localTime: "02:00", timezone: "Asia/Shanghai", allowStop: false }, runs: [] };
   const retention = { revision: "2".repeat(64), settings: { enabled: false, retainCount: 10, retainDays: 7 }, lastRun: null };
-  const scheduleService = { get: vi.fn(async () => schedule), update: vi.fn(async () => schedule) };
+  const scheduleService = { get: vi.fn(async () => schedule), update: vi.fn(async () => schedule),
+    reviewRetention: vi.fn(async (_id: string, _body: unknown, admit: () => void) => { admit(); return schedule; }) };
   const retentionService = { get: vi.fn(async () => retention), update: vi.fn(async () => retention), run: vi.fn(async () => retention) };
-  registerBackupScheduleRoutes(app, scheduleService as unknown as BackupScheduleService, clock, "local");
+  const assertMutation = vi.fn();
+  registerBackupScheduleRoutes(app, scheduleService as unknown as BackupScheduleService, clock, "local", { assertMutation });
   registerBackupRetentionRoutes(app, retentionService as unknown as BackupRetentionService, clock, "local");
   const headers = { host: "127.0.0.1:8080", origin: "http://127.0.0.1:3000", "x-manager-intent": "local-ui" };
-  return { app, schedule, retention, scheduleService, retentionService, headers };
+  return { app, schedule, retention, scheduleService, retentionService, headers, assertMutation };
 }
 describe("backup policy HTTP contracts", () => {
   it.each(["backup-schedule", "backup-retention"])("GET %s follows frontend Value.Check and excludes private metadata", async (route) => {
@@ -49,5 +51,18 @@ describe("backup policy HTTP contracts", () => {
     expect(f.retentionService.run).not.toHaveBeenCalled();
     const reply = await f.app.inject({ method: "POST", url, headers: f.headers, payload: { revision: f.retention.revision, intent: "apply-backup-retention" } });
     expect(reply.statusCode).toBe(200); expect(f.retentionService.run).toHaveBeenCalledWith("test", { revision: f.retention.revision, intent: "apply-backup-retention" });
+  });
+  it("protects restic retention review and accepts only confirmation and revision", async () => {
+    const f = fixture(), url = "/api/v1/servers/test/backup-schedule/retention-review";
+    const payload = { revision: f.schedule.revision, confirm: true };
+    for (const body of [{ ...payload, confirm: "true" }, { ...payload, repository: "D:/other" }]) {
+      expect((await f.app.inject({ method: "POST", url, headers: f.headers, payload: body })).statusCode).toBe(400);
+    }
+    expect((await f.app.inject({ method: "POST", url, headers: { ...f.headers, origin: "http://invalid.example" }, payload })).statusCode).toBe(403);
+    expect(f.assertMutation).not.toHaveBeenCalled();
+    const reply = await f.app.inject({ method: "POST", url, headers: f.headers, payload });
+    expect(reply.statusCode).toBe(200);
+    expect(f.assertMutation).toHaveBeenCalledOnce();
+    expect(Value.Check(backupScheduleResponseSchema, reply.json())).toBe(true);
   });
 });

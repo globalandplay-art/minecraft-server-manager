@@ -43,8 +43,8 @@ export class WorldActivationService {
   async activate(serverId: string, body: WorldActivationApproval, key: string, admission?: OperationAdmission) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(key)) throw conflict();
     const request = structuredClone(body);
-    return this.operations.requestBackup(serverId, key, JSON.stringify(request), context => this.execute(serverId, request, context),
-      async () => { await this.check(serverId, request); }, "world-activate", undefined, admission);
+    return this.operations.requestQueuedWorldOperation(serverId, key, JSON.stringify(request), context => this.execute(serverId, request, context),
+      async () => { await this.check(serverId, request); }, "world-activate", admission);
   }
 
   private async check(serverId: string, body: WorldActivationApproval) {

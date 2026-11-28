@@ -36,17 +36,23 @@ export class WorldCreateService {
 
   async create(serverId: string, body: WorldCreateRequest, key: string, admission?: () => undefined): Promise<Operation> {
     const request = structuredClone(body);
-    let release: (() => undefined) | undefined;
-    try {
+    const authorize = () => {
       if (this.#closing) throw recovery();
-      return await this.operations.requestBackup(serverId, key, JSON.stringify(request), (ctx) => this.execute(serverId, request, ctx),
-        async () => { await this.check(serverId, request); }, "world-create", undefined, admission, this.generation ? () => {
-          if (this.#closing) throw recovery();
-          let resolve!: () => void;
-          const owner = new Promise<void>(done => { resolve = done; }); this.#owners.add(owner);
-          release = () => { this.#owners.delete(owner); resolve(); return undefined; }; return release;
-        } : undefined);
-    } catch (error) { release?.(); throw error; }
+      admission?.();
+      return undefined;
+    };
+    let target: string | undefined;
+    return this.operations.requestQueuedWorldOperation(serverId, key, JSON.stringify(request),
+      ctx => this.execute(serverId, request, ctx, target),
+      async () => { await this.check(serverId, request, target); }, "world-create", authorize, this.generation ? () => {
+        if (this.#closing) throw recovery();
+        let resolve!: () => void;
+        const owner = new Promise<void>(done => { resolve = done; }); this.#owners.add(owner);
+        return () => { this.#owners.delete(owner); resolve(); return undefined; };
+      } : undefined, async () => {
+        const { adapter, plan } = await this.checkConfirmation(serverId, request);
+        target = await this.waitingTarget(adapter, plan.currentWorldName);
+      });
   }
   async close(): Promise<void> {
     this.#closing = true;
@@ -95,13 +101,21 @@ export class WorldCreateService {
       throw error;
     }
   }
-  private async check(serverId: string, body: WorldCreateRequest) {
+  private async checkConfirmation(serverId: string, body: WorldCreateRequest) {
     const plan = await new WorldCreatePlanService(this.registry, this.operations).plan(serverId, body);
     const adapter = this.registry.getLocal(serverId)!;
     if (!plan.worldRevision || plan.worldRevision !== body.worldRevision || plan.currentWorldName !== body.confirmWorldName) throw conflict();
     const current = this.states.snapshot(serverId);
     if (current?.state !== "active" || current.levelName !== plan.currentWorldName || current.worldId !== worldIdentity(serverId, plan.currentWorldName)) throw conflict();
     if (plan.requiresStop && !body.allowStop) throw new DomainError(409, "SERVER_MUST_BE_STOPPED", "需要明确允许停服", "allow-stop-required");
+    return { adapter, plan, current };
+  }
+  private async waitingTarget(adapter: LocalMinecraftServerAdapter, name: string): Promise<string> {
+    return `${await backupDirectoryIdentity(adapter.plan.rootPath)}:${await backupDirectoryIdentity(path.join(adapter.plan.rootPath, name))}`;
+  }
+  private async check(serverId: string, body: WorldCreateRequest, target?: string) {
+    const { adapter, plan, current } = await this.checkConfirmation(serverId, body);
+    if (target !== undefined && await this.waitingTarget(adapter, plan.currentWorldName) !== target) throw conflict();
     const library = await this.generationPlan(adapter, plan.currentWorldName, current);
     return { adapter, plan, library };
   }
@@ -144,8 +158,8 @@ export class WorldCreateService {
     try { await handle.writeFile(text, "utf8"); await handle.sync(); } finally { await handle.close(); }
     await syncRestoreDirectory(path.dirname(file));
   }
-  private async execute(serverId: string, body: WorldCreateRequest, ctx: RuntimeOperationContext): Promise<void> {
-    const { adapter, plan, library } = await this.check(serverId, body);
+  private async execute(serverId: string, body: WorldCreateRequest, ctx: RuntimeOperationContext, target?: string): Promise<void> {
+    const { adapter, plan, library } = await this.check(serverId, body, target);
     const before = await this.properties(adapter);
     const after = updatePropertiesText(before, { "level-name": body.name, "level-seed": body.seed });
     const workspaceName = `.manager-world-create-${ctx.operationId}`;

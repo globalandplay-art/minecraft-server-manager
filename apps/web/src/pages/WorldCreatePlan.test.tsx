@@ -99,4 +99,14 @@ describe('new-world preview', () => {
     expect(await screen.findByText(/结果需要检查/)).toBeInTheDocument();
     expect(api.createWorld).toHaveBeenCalledTimes(1);
   });
+  it('unlocks the form after queued preparation is cancelled', async () => {
+    const id = '123e4567-e89b-42d3-a456-426614174000';
+    vi.mocked(api.createWorld).mockResolvedValue({ data: { operation: { id } }, meta } as never);
+    vi.mocked(api.operation).mockResolvedValue({ data: { state: 'interrupted', step: 'cancelled', error: null }, meta } as never);
+    show(); await approveCreate();
+    expect(await screen.findByText(/操作未运行/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '查看新的世界计划' }));
+    expect(screen.getByLabelText('新世界名称')).toBeEnabled();
+    expect(api.createWorld).toHaveBeenCalledTimes(1);
+  });
 });

@@ -28,6 +28,27 @@ function contains(parent: string, child: string): boolean {
   return key(parent) === key(child) || key(child).startsWith(key(parent) + path.sep);
 }
 
+export async function assertResticRepositoryLocation(repository: string, storageRoot: string, protectedRoots: readonly string[]) {
+  try {
+    const directory = localDirectory(repository), allowed = localDirectory(storageRoot);
+    if (!contains(allowed, directory)) throw unavailable();
+    for (const root of protectedRoots) {
+      const protectedDirectory = localDirectory(root);
+      if (contains(protectedDirectory, directory) || contains(directory, protectedDirectory)) throw unavailable();
+    }
+    await backupDirectoryIdentity(allowed);
+    return await backupDirectoryIdentity(directory);
+  } catch { throw unavailable(); }
+}
+
+export async function verifyBoundResticRepository(binding: ResticRepositoryBinding, storageRoot: string, protectedRoots: readonly string[]): Promise<void> {
+  try {
+    if (await assertResticRepositoryLocation(binding.directory, storageRoot, protectedRoots) !== binding.directoryIdentity) throw unavailable();
+    const file = await readPrivatePropertiesFile(path.join(binding.directory, "config"), 64 * 1024);
+    if (file.identity !== binding.configIdentity || file.checksum !== binding.configChecksum) throw unavailable();
+  } catch { throw unavailable(); }
+}
+
 /** Read-only identity observation for enrollment and subsequent comparison.
  * The caller owns the repository lease and supplies a successful, bounded
  * `cat config` from the same repository through its protected launcher.

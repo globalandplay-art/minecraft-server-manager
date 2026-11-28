@@ -8,6 +8,7 @@ import type { RuntimeOperationContext } from "../infra/runtime-contract.js";
 import type { BackupManifest, BackupService } from "./backup-service.js";
 import { DomainError } from "./domain-errors.js";
 import type { OperationAdmission, OperationService } from "./operation-service.js";
+import { inventoryRestoreTree, restoreFilesChecksum } from "./restore-files.js";
 
 // A deliberately bounded, stored ZIP profile: no ZIP64, encryption or nested archives.
 const MAX_BYTES = 2 * 1024 ** 3;
@@ -19,6 +20,10 @@ const SHA = /^[0-9a-f]{64}$/u;
 const forbidden = /^(?:server\.properties|ops\.json|whitelist(?:\.json)?|permissions(?:\..*)?|plugins|mods|config)$/iu;
 type ReadyArtifact = { schemaVersion: 1; backupId: string; manifestChecksum: string; sizeBytes: number; checksumSha256: string };
 type ExportStatus = BackupExportResponse["data"];
+type ArchiveManifest = Pick<BackupManifest, "id" | "serverType" | "includedRoots" | "files" | "sizeBytes" | "checksumSha256">;
+type ExportContext = { signal: AbortSignal; onStep?: RuntimeOperationContext["onStep"] };
+
+export const worldZipStagingLimits = { bytes: MAX_BYTES, entries: MAX_FILES } as const;
 
 function blocked(reason: string, code = "EXPORT_LAYOUT_UNSAFE"): DomainError {
   return new DomainError(409, code, code === "SENSITIVE_ARCHIVE"
@@ -91,7 +96,7 @@ function allowed(relative: string, roots: string[]): boolean {
     // Vanilla 26.3 writes namespaced saved data in the world and dimension roots.
     /^data\/minecraft\/[a-zA-Z0-9_.-]+\.dat$/u.test(rest);
 }
-function validateManifest(manifest: BackupManifest): void {
+function validateManifest(manifest: ArchiveManifest): void {
   if (manifest.files.length > MAX_FILES || manifest.sizeBytes > MAX_BYTES) {
     throw new DomainError(413, "EXPORT_TOO_LARGE", "初版导出最多支持 2 GiB 世界数据和 60,000 个文件。", "export-size-limit");
   }
@@ -107,7 +112,7 @@ function validateManifest(manifest: BackupManifest): void {
   }
   if (!manifest.files.some((file) => file.path === manifest.includedRoots[0] + "/level.dat")) throw blocked("missing-level-data");
 }
-async function validateTree(root: string, manifest: BackupManifest): Promise<void> {
+async function validateTree(root: string, manifest: ArchiveManifest): Promise<void> {
   const expected = new Set(manifest.files.map((file) => file.path));
   const directories = new Set<string>();
   for (const file of manifest.files) {
@@ -180,10 +185,11 @@ function endRecord(count: number, centralSize: number, centralOffset: number): B
 /** Verify the actual downloadable bytes, not just a forgeable cached metadata hash.
  * The fixed ZIP profile disallows comments, extra fields, prefixes and trailing bytes.
  */
-async function verifyArchive(handle: FileHandle, manifest: BackupManifest, artifact: ReadyArtifact): Promise<void> {
+async function verifyArchive(handle: FileHandle, manifest: ArchiveManifest, artifact: ReadyArtifact, signal?: AbortSignal): Promise<void> {
   let position = 0;
   const archiveHash = createHash("sha256");
   const read = async (size: number): Promise<Buffer> => {
+    signal?.throwIfAborted();
     const data = Buffer.alloc(size);
     let filled = 0;
     while (filled < size) {
@@ -257,12 +263,7 @@ export class BackupExportService {
     validateManifest(manifest);
     const artifact = await this.#ready(root, manifest);
     if (!artifact) throw new DomainError(409, "EXPORT_NOT_READY", "请先生成并校验世界导出。", "export-not-ready");
-    const file = await regular(root, "world-set.zip");
-    try {
-      await verifyArchive(file, manifest, artifact);
-      return { stream: file.createReadStream({ start: 0, autoClose: true }), sizeBytes: artifact.sizeBytes,
-        filename: `world-set-${backupId}.zip`, checksumSha256: artifact.checksumSha256 };
-    } catch (error) { await file.close(); throw error; }
+    return openWorldZip(root, manifest, artifact);
   }
 
   async #ready(root: string, manifest: BackupManifest): Promise<ReadyArtifact | null> {
@@ -295,94 +296,124 @@ export class BackupExportService {
       try { await verifyArchive(archive, manifest, cached); } finally { await archive.close(); }
       return;
     }
-    const payload = path.join(root, "payload");
-    await validateTree(payload, manifest);
-    const volume = await statfs(root);
-    const estimate = manifest.sizeBytes + manifest.files.reduce((size, file) => size + 128 + Buffer.byteLength(file.path) * 2, 22);
-    if (Number(volume.bavail) * Number(volume.bsize) < estimate + 128 * 1024 ** 2) {
-      throw new DomainError(507, "BACKUP_STORAGE_LOW", "导出可用磁盘空间不足。", "export-space-low");
+    await buildWorldZip(root, manifest, context);
+  }
+}
+
+/** Export from a verified restic restore in a Manager-owned payload/world directory. */
+export async function prepareStagedWorldZip(root: string, snapshotId: string, context: ExportContext) {
+  if (!SHA.test(snapshotId)) throw blocked("invalid-snapshot-id");
+  const files = (await inventoryRestoreTree(path.join(root, "payload", "world")))
+    .map(file => ({ ...file, path: "world/" + file.path }));
+  const manifest: ArchiveManifest = {
+    id: snapshotId, serverType: "vanilla", includedRoots: ["world"], files,
+    sizeBytes: files.reduce((total, file) => total + file.sizeBytes, 0),
+    checksumSha256: restoreFilesChecksum(files),
+  };
+  validateManifest(manifest);
+  const artifact = await buildWorldZip(root, manifest, context);
+  return (signal?: AbortSignal) => openWorldZip(root, manifest, artifact, signal);
+}
+
+async function openWorldZip(root: string, manifest: ArchiveManifest, artifact: ReadyArtifact, signal?: AbortSignal) {
+  const file = await regular(root, "world-set.zip");
+  try {
+    await verifyArchive(file, manifest, artifact, signal);
+    signal?.throwIfAborted();
+    return { stream: file.createReadStream({ start: 0, autoClose: true, ...(signal ? { signal } : {}) }), sizeBytes: artifact.sizeBytes,
+      filename: `world-set-${manifest.id}.zip`, checksumSha256: artifact.checksumSha256 };
+  } catch (error) { await file.close(); throw error; }
+}
+
+async function buildWorldZip(root: string, manifest: ArchiveManifest, context: ExportContext): Promise<ReadyArtifact> {
+  const payload = path.join(root, "payload");
+  await validateTree(payload, manifest);
+  const volume = await statfs(root);
+  const estimate = manifest.sizeBytes + manifest.files.reduce((size, file) => size + 128 + Buffer.byteLength(file.path) * 2, 22);
+  if (Number(volume.bavail) * Number(volume.bsize) < estimate + 128 * 1024 ** 2) {
+    throw new DomainError(507, "BACKUP_STORAGE_LOW", "导出可用磁盘空间不足。", "export-space-low");
+  }
+  const temporaryName = randomUUID() + ".export.tmp";
+  const temporary = path.join(root, temporaryName);
+  const metadataTemporary = path.join(root, randomUUID() + ".export-json.tmp");
+  await directory(root);
+  const output = await open(temporary, "wx", 0o600);
+  let position = 0;
+  const archiveHash = createHash("sha256");
+  const write = async (data: Buffer): Promise<void> => {
+    archiveHash.update(data);
+    let written = 0;
+    while (written < data.length) {
+      const result = await output.write(data, written, data.length - written, position);
+      if (result.bytesWritten === 0) throw new Error("short-write");
+      written += result.bytesWritten; position += result.bytesWritten;
     }
-    const temporaryName = randomUUID() + ".export.tmp";
-    const temporary = path.join(root, temporaryName);
-    const metadataTemporary = path.join(root, randomUUID() + ".export-json.tmp");
-    await directory(root);
-    const output = await open(temporary, "wx", 0o600);
-    let position = 0;
-    const archiveHash = createHash("sha256");
-    const write = async (data: Buffer): Promise<void> => {
-      archiveHash.update(data);
-      let written = 0;
-      while (written < data.length) {
-        const result = await output.write(data, written, data.length - written, position);
-        if (result.bytesWritten === 0) throw new Error("short-write");
-        written += result.bytesWritten; position += result.bytesWritten;
-      }
-      if (position > MAX_BYTES + 64 * 1024 ** 2) throw blocked("archive-limit");
-    };
-    try {
-      const central: Buffer[] = [];
-      await context.onStep("scanning");
-      for (const entry of manifest.files) {
-        context.signal.throwIfAborted();
-        const handle = await regular(payload, entry.path);
-        try {
-          const before = await handle.stat();
-          if (before.size !== entry.sizeBytes) throw blocked("payload-size-changed");
-          const text = /\.json$/iu.test(entry.path);
-          if (text) {
-            if (before.size > MAX_TEXT_BYTES) throw blocked("text-scan-limit", "SENSITIVE_ARCHIVE");
-            const parts: Buffer[] = [];
-            let scannedBytes = 0;
-            for await (const data of chunks(handle)) {
-              scannedBytes += data.length;
-              if (scannedBytes > MAX_TEXT_BYTES) throw blocked("text-scan-limit", "SENSITIVE_ARCHIVE");
-              parts.push(data);
-            }
-            scanText(Buffer.concat(parts));
-          }
-          const name = Buffer.from(entry.path, "utf8");
-          const offset = position;
-          await write(localHeader(name)); await write(name);
-          let crc = 0xffffffff;
-          let size = 0;
-          const hash = createHash("sha256");
+    if (position > MAX_BYTES + 64 * 1024 ** 2) throw blocked("archive-limit");
+  };
+  try {
+    const central: Buffer[] = [];
+    await context.onStep?.("scanning");
+    for (const entry of manifest.files) {
+      context.signal.throwIfAborted();
+      const handle = await regular(payload, entry.path);
+      try {
+        const before = await handle.stat();
+        if (before.size !== entry.sizeBytes) throw blocked("payload-size-changed");
+        const text = /\.json$/iu.test(entry.path);
+        if (text) {
+          if (before.size > MAX_TEXT_BYTES) throw blocked("text-scan-limit", "SENSITIVE_ARCHIVE");
+          const parts: Buffer[] = [];
+          let scannedBytes = 0;
           for await (const data of chunks(handle)) {
-            size += data.length;
-            if (size > entry.sizeBytes) throw blocked("payload-grew");
-            for (const byte of data) crc = (CRC_TABLE[(crc ^ byte) & 255]! ^ (crc >>> 8)) >>> 0;
-            hash.update(data); await write(data);
+            scannedBytes += data.length;
+            if (scannedBytes > MAX_TEXT_BYTES) throw blocked("text-scan-limit", "SENSITIVE_ARCHIVE");
+            parts.push(data);
           }
-          const after = await handle.stat();
-          if (size !== entry.sizeBytes || hash.digest("hex") !== entry.sha256 ||
-            before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw blocked("payload-checksum-changed");
-          const checksum = (crc ^ 0xffffffff) >>> 0;
-          await write(descriptor(checksum, size));
-          central.push(centralHeader(name, checksum, size, offset), name);
-        } finally { await handle.close(); }
-      }
-      await context.onStep("exporting");
-      const centralOffset = position;
-      for (const data of central) await write(data);
-      await write(endRecord(manifest.files.length, position - centralOffset, centralOffset));
-      await output.sync(); await output.close();
-      await directory(root);
-      await rename(temporary, path.join(root, "world-set.zip"));
-      await syncDirectory(root);
-      const artifact: ReadyArtifact = { schemaVersion: 1, backupId, manifestChecksum: manifest.checksumSha256,
-        sizeBytes: position, checksumSha256: archiveHash.digest("hex") };
-      const metadata = await open(metadataTemporary, "wx", 0o600);
-      try { await metadata.writeFile(JSON.stringify(artifact)); await metadata.sync(); } finally { await metadata.close(); }
-      await directory(root);
-      await rename(metadataTemporary, path.join(root, "export.json"));
-      await syncDirectory(root);
-      await context.onStep("ready");
-    } finally {
-      await output.close().catch(() => {});
-      // Only unlink this job's fixed staging files after rechecking the private boundary.
-      await directory(root);
-      for (const file of [temporary, metadataTemporary]) {
-        await unlink(file).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
-      }
+          scanText(Buffer.concat(parts));
+        }
+        const name = Buffer.from(entry.path, "utf8");
+        const offset = position;
+        await write(localHeader(name)); await write(name);
+        let crc = 0xffffffff;
+        let size = 0;
+        const hash = createHash("sha256");
+        for await (const data of chunks(handle)) {
+          size += data.length;
+          if (size > entry.sizeBytes) throw blocked("payload-grew");
+          for (const byte of data) crc = (CRC_TABLE[(crc ^ byte) & 255]! ^ (crc >>> 8)) >>> 0;
+          hash.update(data); await write(data);
+        }
+        const after = await handle.stat();
+        if (size !== entry.sizeBytes || hash.digest("hex") !== entry.sha256 ||
+          before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw blocked("payload-checksum-changed");
+        const checksum = (crc ^ 0xffffffff) >>> 0;
+        await write(descriptor(checksum, size));
+        central.push(centralHeader(name, checksum, size, offset), name);
+      } finally { await handle.close(); }
+    }
+    await context.onStep?.("exporting");
+    const centralOffset = position;
+    for (const data of central) await write(data);
+    await write(endRecord(manifest.files.length, position - centralOffset, centralOffset));
+    await output.sync(); await output.close();
+    await directory(root);
+    await rename(temporary, path.join(root, "world-set.zip"));
+    await syncDirectory(root);
+    const artifact: ReadyArtifact = { schemaVersion: 1, backupId: manifest.id, manifestChecksum: manifest.checksumSha256,
+      sizeBytes: position, checksumSha256: archiveHash.digest("hex") };
+    const metadata = await open(metadataTemporary, "wx", 0o600);
+    try { await metadata.writeFile(JSON.stringify(artifact)); await metadata.sync(); } finally { await metadata.close(); }
+    await directory(root);
+    await rename(metadataTemporary, path.join(root, "export.json"));
+    await syncDirectory(root);
+    await context.onStep?.("ready");
+    return artifact;
+  } finally {
+    await output.close().catch(() => {});
+    // Only unlink this job's fixed staging files after rechecking the private boundary.
+    await directory(root);
+    for (const file of [temporary, metadataTemporary]) {
+      await unlink(file).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     }
   }
 }

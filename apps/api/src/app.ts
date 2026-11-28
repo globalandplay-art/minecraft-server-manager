@@ -43,6 +43,7 @@ import { registerWorldLibraryRoutes, registerWorldStopInspectionRoute } from "./
 import { WorldLibraryStore } from "./services/world-library-store.js";
 import { WorldLibraryImportService } from "./services/world-library-import-service.js";
 import { registerWorldLibraryImportRoutes } from "./routes/world-library-imports.js";
+import { registerResticBackupRoutes } from "./routes/restic-backups.js";
 import { registerWorldCreatePlanRoutes, registerWorldGenerationRoute, registerFirstManagedWorldRoutes } from "./routes/world-create-plans.js";
 import { WorldCreatePlanService } from "./services/world-create-plan-service.js";
 import { WorldCreateService } from "./services/world-create-service.js";
@@ -119,6 +120,7 @@ export interface BuildAppOptions {
   managerRoot?: string;
   importAutomaticCleanup?: boolean;
   backupSchedulerTimers?: boolean;
+  resticExecutable?: string;
   activeWorldState?: Pick<ActiveWorldStateStore, "initialize" | "isActive" | "reconcileAfterStart"> & Partial<Pick<ActiveWorldStateStore, "register" | "unregister" | "snapshot" | "prepareGeneration" | "installImportedWorld" | "archiveCurrentWorld" | "protectedGenerationRecovery" | "prepareSettledGenerationAcceptance">>;
 }
 
@@ -198,6 +200,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   let worldReplacementRecovery: WorldReplacementRecovery | undefined;
   let worldArchives: WorldArchiveService | undefined;
   let backupSchedules: BackupScheduleService | undefined;
+  let resticSession: ReturnType<typeof registerResticBackupRoutes> | undefined;
   let backupRetention: BackupRetentionService | undefined;
   let properties: PropertiesWriteService | undefined;
   let addonInstalls: AddonInstallService | undefined;
@@ -287,9 +290,17 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       if (issue.serverId) activationServers.add(issue.serverId);
       else for (const adapter of registry.list()) activationServers.add(adapter.serverId);
     }
-    for (const operation of await operations.storedOutcomes()) if (["world-activate", "world-replace"].includes(operation.kind)) activationServers.add(operation.serverId);
+    const outcomes = await operations.storedOutcomes();
+    for (const operation of outcomes) if (["world-activate", "world-replace"].includes(operation.kind)) activationServers.add(operation.serverId);
     const activeRecovery = await phase('active-world-state', async () => options.activeWorldState?.initialize(restoreWorlds,importWorlds,archiveWorlds,archiveServers,managerRecovery.check,activationServers) ?? []);
     operations.requireStartupWorldRecovery(activeRecovery, serverId => options.activeWorldState?.protectedGenerationRecovery?.(serverId) ?? null);
+    if (worldReplacementRecovery && outcomes.some(operation => operation.kind === "world-replace" && operation.step === "rollback-verified")) {
+      await phase('world-replacement-rollback-reconcile', async () => {
+        const check = (): undefined => { managerRecovery.check(); if (closing) throw new Error('Manager is closing'); return undefined; };
+        const blocked = await worldReplacementRecovery!.reconcileAcceptedRollbacks(outcomes, check);
+        if (blocked) app.log.warn({ blocked }, 'Accepted replacement rollback evidence requires inspection.');
+      });
+    }
     if (options.worldGenerationSettlementRecovery && worldGeneration) await phase('world-generation-settlement-reconcile', async () => {
       const servers = new Set(scan?.records.filter(record => record.schemaVersion === 14 && record.state === 'committed' && record.intent.worldChange?.generation)
         .map(record => record.intent.serverId));
@@ -337,12 +348,16 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   });
   app.addHook("onClose", async () => {
     await managerRecovery.close();
-    // A failed drain must not dispose adapters still used by owned proofs/jobs.
-    await Promise.all([worldGeneration?.close(), worldCreates?.close(), worldReplacements?.close(), worldReplacementRecovery?.close()]);
-    whitelistMembers?.close();
-    await Promise.all([backupRetention?.close(), backupSchedules?.close()]);
-    streams.close();
-    await service.close();
+    // Signal world owners to stop before waiting for all owned work to drain.
+    await Promise.all([backupSchedules?.close(), operations.closeBackupQueue(), resticSession?.waitForMaintenance(),
+      worldGeneration?.close(), worldCreates?.close(), worldReplacements?.close(), worldReplacementRecovery?.close()]);
+    try { await resticSession?.close(); }
+    finally {
+      whitelistMembers?.close();
+      await backupRetention?.close();
+      streams.close();
+      await service.close();
+    }
   });
   registerHealthRoute(app, clock, mode, options.transactionJournal !== undefined && options.managerRoot !== undefined);
   registerAccessRoutes(app, new AccessCoordinator(options.authentication !== undefined), clock, mode, accessOperations,
@@ -375,7 +390,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       }, id => operations.isUnregistered(id)) : undefined, clock, mode, options.authentication);
   registerPerformanceRoutes(app, performanceService, clock, mode);
   registerCrashAnalysisRoutes(app, new CrashAnalysisService(registry, clock), clock, mode);
-  registerOperationRoutes(app, service, clock, mode, options.authentication);
+  registerOperationRoutes(app, service, clock, mode, options.authentication, operations);
   registerWorldRoutes(app, worlds, clock, mode);
   let worldActivationEnabled = false;
   if (worldLibrary && options.activeWorldState?.snapshot) registerWorldLibraryRoutes(app, worldLibrary, registry,
@@ -392,7 +407,14 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     }, operations.readStartupWorldStopCandidate.bind(operations));
   if (options.transactionJournal !== undefined && options.managerRoot !== undefined) {
     const uploads = new WorldImportUploadService(registry, operations, options.managerRoot,undefined,options.transactionJournal,clock,options.importAutomaticCleanup ?? false);
-    const backups = new BackupService(registry, operations, options.transactionJournal, options.managerRoot, clock);
+    const activeSnapshot = options.activeWorldState?.snapshot?.bind(options.activeWorldState);
+    const backups = new BackupService(registry, operations, options.transactionJournal, options.managerRoot, clock, undefined,
+      worldLibrary && activeSnapshot ? async (serverId, rootPath, name) => {
+        const state = activeSnapshot(serverId);
+        if (state?.state !== "active" || state.levelName !== name) return undefined;
+        const catalog = await worldLibrary.list({ serverId, rootPath }, state);
+        return catalog.state === "ready" ? catalog.activeWorldId ?? undefined : undefined;
+      } : undefined);
     if (worldLibrary && options.activeWorldState?.snapshot) {
       const recovery = new WorldActivationReconciler(registry, operations, options.transactionJournal, worldLibrary, uploads, backups, options.managerRoot);
       worldActivationRecovery = recovery;
@@ -459,6 +481,12 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         options.worldReplacementExecution ? worldReplacements : undefined,
         options.worldReplacementExecution ? worldReplacementRecovery : undefined);
       registerWorldLibraryImportRoutes(app, worldLibraryImports, clock, mode, options.authentication);
+      if (mode === "local" && options.resticExecutable && options.worldReplacementExecution) {
+        resticSession = registerResticBackupRoutes(app, { executable: options.resticExecutable, managerRoot: options.managerRoot,
+          registry, operations, states: { snapshot: options.activeWorldState.snapshot.bind(options.activeWorldState) },
+          library: worldLibrary, uploads, clock, authentication: options.authentication,
+          assertReady: managerRecovery.check });
+      }
       if (options.worldActivationExecution && options.activeWorldState.installImportedWorld) {
         const imports = worldLibraryImports;
         const activationProtection = successorProtection ?? historyProtection;
@@ -498,8 +526,9 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     registerBackupRetentionRoutes(app, backupRetention, clock, mode);
     if (options.activeWorldState?.snapshot) {
       backupSchedules = new BackupScheduleService(registry, operations, backups, options.managerRoot, clock,
-        (serverId) => options.activeWorldState!.snapshot!(serverId)?.state === "active");
-      registerBackupScheduleRoutes(app, backupSchedules, clock, mode);
+        (serverId) => options.activeWorldState!.snapshot!(serverId)?.state === "active", resticSession?.submitScheduled, resticSession?.retainAutomatic,
+        resticSession?.verifyRetention);
+      registerBackupScheduleRoutes(app, backupSchedules, clock, mode, options.authentication);
     }
     const active = options.activeWorldState;
     if (active?.snapshot) {
@@ -509,7 +538,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     if (active?.snapshot && active.archiveCurrentWorld) {
       worldArchives = new WorldArchiveService(registry,operations,options.transactionJournal,backups,options.managerRoot,
         { snapshot:active.snapshot.bind(active),archiveCurrentWorld:active.archiveCurrentWorld.bind(active) },clock);
-      registerWorldArchiveRoutes(app,worldArchives,clock,mode);
+      registerWorldArchiveRoutes(app,worldArchives,clock,mode,options.authentication);
     }
     if (active?.snapshot && active.prepareGeneration && (!options.worldGenerationPreparation || (options.operationStore && worldLibrary))) {
       worldCreates = new WorldCreateService(registry, operations, options.transactionJournal, backups, options.managerRoot,
@@ -533,17 +562,22 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     if (active?.snapshot && active.installImportedWorld) {
       worldImports = new WorldImportService(registry,operations,options.transactionJournal,backups,options.managerRoot,
         { snapshot:active.snapshot.bind(active),installImportedWorld:active.installImportedWorld.bind(active) },clock,uploads);
-      registerWorldImportRoutes(app,worldImports,clock,mode);
+      registerWorldImportRoutes(app,worldImports,clock,mode,options.authentication);
     }
-    restores = new RestoreService(registry, operations, backups, options.transactionJournal, options.managerRoot, clock);
-    registerRestoreRoutes(app, restores, clock, mode);
+    const restoreService = new RestoreService(registry, operations, backups, options.transactionJournal, options.managerRoot, clock, undefined,
+      worldLibrary ?? new WorldLibraryStore(options.managerRoot, clock));
+    restores = restoreService;
+    registerRestoreRoutes(app, restores, clock, mode, options.authentication,
+      options.worldReplacementExecution && worldReplacements ? uploads : undefined);
     registerBackupRoutes(
       app,
       backups,
       clock,
       mode,
       new BackupExportService(backups, operations),
-      options.authentication
+      options.authentication,
+      Boolean(options.worldReplacementExecution && worldReplacements),
+      serverId => restoreService.directRestoreBlocked(serverId)
     );
   }
   registerPropertiesRoutes(app, properties, clock, mode);

@@ -344,9 +344,9 @@ export class WorldGenerationService {
   /** Explicit immutable reference issuance, still unmounted and recovery-gated. */
   async sealPublishedGenesisReference(serverId: string, executionId: string, authorize: OperationAdmission) {
     return this.withPublishedSlotWriter(serverId, executionId, authorize,
-      (before, observe, guard) => sealGenerationReference(this.managerRoot, before, {
+      (before, _observe, guard) => sealGenerationReference(this.managerRoot, before, {
         serverId, rootPath: this.registry.getLocal(serverId)!.plan.rootPath,
-        registeredExecutionDigest: before.registeredExecutionDigest }, observe, guard));
+        registeredExecutionDigest: before.registeredExecutionDigest }, guard));
   }
 
   /** Detached initial schema7 candidate, NOT a publication/startup capability. */

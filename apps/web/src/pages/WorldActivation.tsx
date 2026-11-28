@@ -1,3 +1,4 @@
+import { worldOperationDidNotStart } from './world-operation-status';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -75,6 +76,7 @@ function ActivationPreparation({ library }: { library: WorldLibraryResponse['dat
   const observed = operation.data?.data;
   const bound = observed?.id === pending?.operationId && observed?.serverId === library.serverId && observed?.kind === 'world-activate';
   const freshOperation = operation.isSuccess && operation.isFetchedAfterMount && !operation.isFetching;
+  const notStarted = freshOperation && bound && worldOperationDidNotStart(observed);
   useEffect(() => {
     if (!freshOperation || !bound || !observed || !['succeeded', 'failed', 'interrupted'].includes(observed.state) || notified.current === observed.id) return;
     notified.current = observed.id;
@@ -133,10 +135,11 @@ function ActivationPreparation({ library }: { library: WorldLibraryResponse['dat
       {!pending.operationId ? <><p role="status">{t(submission.isPending ? 'worldv2.submitting' : 'worldv2.unknown')}</p>
         <button className="button button--secondary" disabled={submission.isPending || generationPending} onClick={() => send(pending)}>{t('worldv2.confirmOriginal')}</button></> : <>
         <p>{t('worldv2.operationId')}: <code>{pending.operationId}</code></p>
-        {freshOperation && bound && observed ? <p role="status">{t(`worldv2.state.${observed.state}`)}</p> : <p role="status">{t(operation.isError ? 'worldv2.inspect' : 'worldv2.checking')}</p>}
-        {observed && (!bound || observed.state === 'failed' || observed.state === 'interrupted' || observed.state === 'succeeded' && !succeeded) ? <p role="alert">{t('worldv2.inspect')}</p> : null}
+        {freshOperation && bound && observed ? <p role="status">{t(notStarted ? 'worldqueue.notStarted' : observed.step === 'waiting' ?
+          'restic.waiting' : `worldv2.state.${observed.state}`)}</p> : <p role="status">{t(operation.isError ? 'worldv2.inspect' : 'worldv2.checking')}</p>}
+        {observed && !notStarted && (!bound || observed.state === 'failed' || observed.state === 'interrupted' || observed.state === 'succeeded' && !succeeded) ? <p role="alert">{t('worldv2.inspect')}</p> : null}
         {succeeded && !verified ? <p role="status">{t(verification.isError || verification.data && !verification.isFetching ? 'worldv2.inspect' : 'worldv2.verifyList')}</p> : null}
-        {verified ? <><p role="status">{t('worldv2.activationSuccess')}</p><button className="button button--secondary" onClick={() => {
+        {verified || notStarted ? <>{verified ? <p role="status">{t('worldv2.activationSuccess')}</p> : null}<button className="button button--secondary" onClick={() => {
           try {
             if (restore(storageKey, library.serverId).pending?.key !== pending.key) throw new Error('pending-request-changed');
             sessionStorage.removeItem(storageKey);

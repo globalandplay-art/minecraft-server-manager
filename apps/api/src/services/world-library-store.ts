@@ -298,6 +298,24 @@ export function verifyReplacementCatalogSnapshot(bytes: Uint8Array, original: Tr
   } catch { throw unsafe(); } finally { copy.fill(0); }
 }
 
+/** Match the reserved catalog to its retained pre-move snapshot and exact journal prefix. */
+export function verifyDisplacedReplacementCatalog(before: Uint8Array, current: Uint8Array,
+  record: TransactionJournalRecord, prefix: readonly TransactionJournalRecord[], phase: "pending" | "restored" = "pending"): LibraryRecord {
+  verifyReplacementCatalogSnapshot(before, record, prefix);
+  const original = JSON.parse(Buffer.from(before).toString("utf8")) as LibraryRecord;
+  if (phase === "restored") {
+    if (!Buffer.from(current).equals(before)) throw unsafe();
+    return original;
+  }
+  const history = orderedWorldTransitionRecords(record.intent.serverId, prefix);
+  const expected = withTransitionHead(original, {
+    sequence: record.intent.worldReplacement!.sequence, transactionId: record.transactionId,
+    intentDigest: digest(JSON.stringify(record.intent)), previousDigest: digest(JSON.stringify(history)), state: "pending", recordDigest: null,
+  });
+  if (!Buffer.from(current).equals(Buffer.from(JSON.stringify(expected) + "\n"))) throw unsafe();
+  return original;
+}
+
 /** Sidecar lineage registry. Legacy active-state/backup/journal bytes are never rewritten.
  * Mutators are backend-only and must be called under the owning instance operation lease.
  * A stored directory identity is containment evidence, never proof of world loadability.
@@ -317,6 +335,22 @@ export class WorldLibraryStore {
     this.#tail = new Promise<void>(resolve => { release = resolve; });
     await before;
     try { return await action(); } finally { release(); }
+  }
+
+  /** A legacy directory swap must not bypass an existing catalog, even if
+   * the catalog is damaged and cannot be read. */
+  async hasIdentityRecords(serverId: string): Promise<boolean> {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u.test(serverId) || this.#observed.has(serverId)) return true;
+    try {
+      await plainRestoreDirectory(path.dirname(this.#root));
+      try { await plainRestoreDirectory(this.#root); }
+      catch (error) { if (missingFile(error)) return false; throw error; }
+      for (const name of [serverId, `${serverId}.identity.json`]) {
+        try { await lstat(path.join(this.#root, name)); return true; }
+        catch (error) { if (!missingFile(error)) throw error; }
+      }
+      return false;
+    } catch { return true; }
   }
 
   private async directory(binding: Binding, create = false): Promise<string> {
@@ -629,6 +663,26 @@ export class WorldLibraryStore {
 
   private async commit(binding: Binding, record: LibraryRecord, previous: string | null, expectedFileIdentity?: string): Promise<string> {
     return (await this.commitWithReadback(binding, record, previous, expectedFileIdentity)).revision;
+  }
+
+  /** Return the exact approved catalog while retaining replacement recovery. */
+  async restoreDisplacedCatalog(binding: Binding, record: TransactionJournalRecord, prefix: readonly TransactionJournalRecord[]) {
+    return this.exclusive(async () => {
+      const current = await this.read(binding), value = record.intent.worldReplacement;
+      if (!current || !value || binding.serverId !== record.intent.serverId ||
+          record.checkpoints.at(-1)?.name !== "replacement-rollback-catalog-intent") throw unsafe();
+      const before = await readPrivatePropertiesFile(path.join(binding.rootPath, value.workspaceName, "catalog.before"), 1024 * 1024);
+      try {
+        const observed = await readPrivatePropertiesFile(path.join(await this.directory(binding), "state.json"), 1024 * 1024);
+        try {
+          if (observed.identity !== current.fileIdentity || observed.checksum !== current.revision) throw unsafe();
+          const original = verifyDisplacedReplacementCatalog(before.bytes, observed.bytes, record, prefix);
+          if (!before.bytes.equals(Buffer.from(JSON.stringify(original) + "\n"))) throw unsafe();
+          const revision = await this.commit(binding, original, current.revision, current.fileIdentity);
+          if (revision !== value.libraryRevision) throw unsafe();
+        } finally { observed.bytes.fill(0); }
+      } finally { before.bytes.fill(0); }
+    });
   }
 
   private async commitWithReadback(binding: Binding, record: LibraryRecord, previous: string | null, expectedFileIdentity?: string) {
@@ -1534,7 +1588,8 @@ export class WorldLibraryStore {
   /** Only after physical completion and committed journal publication. A crash
    * before this publication leaves pending evidence, never an accepted prefix. */
   async completeReplacement(binding: Binding, expectedRevision: string, originalRecords: readonly TransactionJournalRecord[],
-    installed: { phase: "installed-files"; recordDigest: string; recheck: () => Promise<void> }): Promise<string> {
+    installed: { phase: "installed-files"; recordDigest: string; recheck: () => Promise<void> },
+    afterPublish?: () => Promise<void>): Promise<string> {
     const records = structuredClone(originalRecords);
     const initial = await this.exclusive(() => this.read(binding));
     if (!initial) throw unsafe();
@@ -1574,6 +1629,7 @@ export class WorldLibraryStore {
         current.revision, current.fileIdentity);
     });
     try {
+      await afterPublish?.();
       await verify();
       await this.exclusive(async () => {
         const current = await this.read(binding);

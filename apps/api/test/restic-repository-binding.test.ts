@@ -2,7 +2,7 @@ import { link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { observeResticRepository } from "../src/services/restic-repository-binding.js";
+import { observeResticRepository, verifyBoundResticRepository } from "../src/services/restic-repository-binding.js";
 
 const repositoryId = "a".repeat(64);
 const configured = () => Promise.resolve(JSON.stringify({ version: 2, id: repositoryId }));
@@ -58,9 +58,11 @@ describe("restic repository binding", () => {
   it("rejects new directories or same-byte config replacements before command execution", async () => {
     const readConfig = vi.fn(configured), file = path.join(repo, "config");
     const original = await observeResticRepository(repo, storage, [world], configured);
+    await expect(verifyBoundResticRepository(original, storage, [world])).resolves.toBeUndefined();
     await rename(file, file + "-old");
     await writeFile(file, "encrypted fixture bytes");
     await expect(observeResticRepository(repo, storage, [world], readConfig, original)).rejects.toMatchObject(error);
+    await expect(verifyBoundResticRepository(original, storage, [world])).rejects.toMatchObject(error);
     await rename(repo, repo + "-old");
     await mkdir(repo);
     await writeFile(file, "encrypted fixture bytes");

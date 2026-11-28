@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import * as maturityIo from "../src/services/world-generation-maturity-io.js";
 import * as completionWriter from "../src/services/world-generation-completion.js";
+import * as genesisWriter from "../src/services/world-generation-genesis.js";
 import * as restoreFiles from "../src/services/restore-files.js";
 import { inspectInitialMaturityPublicationMetadata } from "../src/services/world-generation-maturity-publication.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -672,6 +673,15 @@ describe("read-only published generation current-state proof", () => {
     });
     await expect(f.verify()).rejects.toThrow();
   });
+  it("rejects a rebound generation directory with its original level file and bytes", async () => {
+    const f = await currentStateFixture(), proof = await f.verify();
+    const target = path.join(f.server, "NewWorld"), preserved = path.join(f.server, "PreservedWorld");
+    await rename(target, preserved);
+    await mkdir(target);
+    for (const name of await readdir(preserved)) await rename(path.join(preserved, name), path.join(target, name));
+    await expect(proof.recheck()).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
+    await expect(f.verify()).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
+  });
   it.each(["birth", "parent-receipt", "execution-receipt", "level", "runtime", "registration"])("rejects missing or unsafe %s evidence", async scenario => {
     const f = await currentStateFixture();
     if (scenario === "birth") await rm(path.join(f.manager, "world-library", `${f.serverId}.generation-birth.json`));
@@ -712,33 +722,53 @@ describe("read-only published generation current-state proof", () => {
 describe("published generation finalization", () => {
   let f: Awaited<ReturnType<typeof fixture>>;
   let operationId: string;
+  let directTiming: { started: number; phases: { phase: string; startedMs: number; finishedMs?: number; result?: "fulfilled" | "rejected" }[] } | undefined;
   beforeEach(async () => {
     f = await fixture(true);
     const operation = await f.service.generate(f.serverId, randomUUID(), f.target, () => undefined);
     await f.settle();
     operationId = operation.id;
   }, 5000);
+  afterEach(async () => {
+    const timing = directTiming;
+    directTiming = undefined;
+    if (!timing) return;
+    const file = `worlds-v2-direct-finalizer-${randomUUID()}.json`;
+    await writeFile(new URL(`../../../test-results/${file}`, import.meta.url), JSON.stringify({
+      clock: "node-performance-monotonic", observedMs: performance.now() - timing.started, phases: timing.phases
+    }, null, 2) + "\n");
+    console.info(`Direct finalizer trace: ${file}`);
+  });
   it("finalizes a published generated world through the real metadata writers", async () => {
-    const phases: { phase: string; durationMs: number; completed: boolean }[] = [];
-    const methods = ["sealPublishedCompletion", "sealPublishedGenesis", "sealPublishedGenesisReference", "publishInitialMaturity"] as const;
-    for (const method of methods) {
-      const original = f.service[method].bind(f.service);
-      vi.spyOn(f.service, method).mockImplementation((async (...args: unknown[]) => {
-        const started = performance.now();
-        const sample = { phase: method, durationMs: 0, completed: false };
-        phases.push(sample);
-        try {
-          const result = await (original as (...values: unknown[]) => Promise<unknown>)(...args);
-          sample.completed = true;
-          return result;
-        } finally {
-          sample.durationMs = performance.now() - started;
-          await writeFile(new URL("../../../test-results/worlds-v2-finalizer-phase-timing.json", import.meta.url),
-            JSON.stringify({ clock: "node-performance-monotonic", phases }) + "\n");
-        }
-      }) as never);
-    }
-    const result = await f.service.finalizePublishedGeneration(f.serverId, operationId, () => undefined);
+    const timing: NonNullable<typeof directTiming> = { started: performance.now(), phases: [] };
+    directTiming = timing;
+    const trace = <Args extends unknown[], T>(phase: string, call: (...args: Args) => Promise<T>) => async (...args: Args) => {
+      const sample: typeof timing.phases[number] = { phase, startedMs: performance.now() - timing.started };
+      timing.phases.push(sample);
+      try {
+        const value = await call(...args);
+        sample.result = "fulfilled";
+        return value;
+      } catch (error) {
+        sample.result = "rejected";
+        throw error;
+      } finally { sample.finishedMs = performance.now() - timing.started; }
+    };
+    const inspectMaturity = trace("inspect-existing-maturity", f.library.inspectInitialGenerationMaturity.bind(f.library));
+    const sealGenesis = trace("seal-completion-and-genesis", genesisWriter.sealGenerationCompletionAndGenesis);
+    const verifyCurrent = trace("verify-generation-current-state", currentStateVerification.verifyGenerationCurrentState);
+    const issueReference = trace("issue-genesis-reference", f.service.sealPublishedGenesisReference.bind(f.service));
+    const prepareMaturity = trace("prepare-maturity-catalog", f.library.prepareInitialGenerationMaturity.bind(f.library));
+    const readMaturity = trace("read-published-maturity", f.library.readInitialMaturePublishedEvidence.bind(f.library));
+    const publishMaturity = trace("publish-maturity", f.service.publishInitialMaturity.bind(f.service));
+    vi.spyOn(f.library, "inspectInitialGenerationMaturity").mockImplementation(inspectMaturity);
+    vi.spyOn(genesisWriter, "sealGenerationCompletionAndGenesis").mockImplementation(sealGenesis);
+    vi.spyOn(currentStateVerification, "verifyGenerationCurrentState").mockImplementation(verifyCurrent);
+    vi.spyOn(f.service, "sealPublishedGenesisReference").mockImplementation(issueReference);
+    vi.spyOn(f.library, "prepareInitialGenerationMaturity").mockImplementation(prepareMaturity);
+    vi.spyOn(f.library, "readInitialMaturePublishedEvidence").mockImplementation(readMaturity);
+    vi.spyOn(f.service, "publishInitialMaturity").mockImplementation(publishMaturity);
+    const result = await trace("finalize", f.service.finalizePublishedGeneration.bind(f.service))(f.serverId, operationId, () => undefined);
     expect(result).toMatchObject({ worldId: f.target.worldId, catalogPublicationVerified: true, recoveryRequired: true });
     expect(f.start).toHaveBeenCalledOnce();
     expect(f.stop).toHaveBeenCalledOnce();
@@ -796,13 +826,14 @@ describe("published generation finalization", () => {
       expect(f.stop).toHaveBeenCalledOnce();
     } finally { await app.close(); await mark("http-closed"); }
   });
-  it.each(["completion-delete", "completion-replace", "intent-replace", "tree-drift", "stage"])("rejects %s between combined writers", async fault => {
+  it.each(["completion-delete", "completion-replace", "intent-replace", "slot-replace", "tree-drift", "stage"])("rejects %s between combined writers", async fault => {
     const complete = completionWriter.sealGenerationCompletion;
     let injected = false;
     vi.spyOn(completionWriter, "sealGenerationCompletion").mockImplementation(async (...args) => {
       const result = await complete(...args);
       const prefix = path.join(f.manager, "active-worlds", `${f.serverId}.${operationId}.generation-slot`);
-      const file = prefix + (fault.startsWith("completion") ? ".completion.json" : ".json");
+      const file = fault === "slot-replace" ? path.join(f.manager, "active-worlds", `${f.serverId}.json`) :
+        prefix + (fault.startsWith("completion") ? ".completion.json" : ".json");
       if (fault === "tree-drift") await writeFile(path.join(f.server, "NewWorld", "external.dat"), "changed");
       else if (fault === "stage") await writeFile(prefix + ".tmp", "injected");
       else if (fault.endsWith("delete")) await rm(file);
@@ -1466,26 +1497,31 @@ describe("settled schema8 catalog reader", () => {
   describe("owned settlement publication", () => {
     let fixture: Awaited<ReturnType<typeof stoppedSettlementFixture>>;
     beforeEach(async () => { fixture = await stoppedSettlementFixture(); });
+    async function seedStartupAdmission() {
+      // The production issuer has separate tests. This fixture exercises
+      // startup reading an already admitted settlement.
+      const library = new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store,
+        registeredExecutionDigest: binding => binding.serverId === f.serverId && binding.rootPath === f.server
+          ? createHash("sha256").update(JSON.stringify(f.adapter.getRegisteredExecutionIdentity!())).digest("hex") : undefined });
+      const proof = await library.inspectSettledGenerationTerminal(f.binding, fixture.saved.stopOperationId, () => undefined, async (evidence, name) => {
+        const stop = evidence.stop.worldLifecycle;
+        if (stop?.action !== "stop") throw new Error("Expected stop");
+        expect(await observeStoppedWorld(f.adapter, f.server, name, stop, () => undefined)).toEqual({
+          treeChecksum: evidence.revision.treeChecksum, propertiesChecksum: evidence.revision.propertiesChecksum,
+          propertiesIdentity: evidence.revision.propertiesIdentity, levelIdentity: evidence.revision.levelIdentity });
+      });
+      try {
+        expect(proof.validateAdmission(proof.admission)).toBe(true);
+        await f.store.createWorldGenerationAdmission(proof.admission);
+      } finally { proof.close(); }
+    }
     it.each(["off", "exact", "admitted-save", "admitted-version", "admitted-layout", "admitted-running", "admitted-unknown",
       "admitted-during-proof", "no-anchor", "published-proof-drift", "published-physical-drift", "world-drift", "foreign-cause"])("shows the settled catalog through buildApp with initial recovery consumer (%s)", async scenario => {
       const recover = scenario !== "off";
       await publishGenerationSettlementCatalog(f.manager, f.server, fixture.candidate, fixture.saved.catalog,
         () => undefined, async () => {});
       if (!["no-anchor", "world-drift"].includes(scenario)) {
-        // Coherent admission fixture for the startup decoder, not execution of
-        // the production issuer. The issuer has its own fault/business tests.
-        const library = new WorldLibraryStore(f.manager, clock, { journal: f.journal, receipts: f.store,
-          registeredExecutionDigest: binding => binding.serverId === f.serverId && binding.rootPath === f.server
-            ? createHash("sha256").update(JSON.stringify(f.adapter.getRegisteredExecutionIdentity!())).digest("hex") : undefined });
-        const proof = await library.inspectSettledGenerationTerminal(f.binding, fixture.saved.stopOperationId, () => undefined, async (evidence, name) => {
-          const stop = evidence.stop.worldLifecycle;
-          if (stop?.action !== "stop") throw new Error("Expected stop");
-          expect(await observeStoppedWorld(f.adapter, f.server, name, stop, () => undefined)).toEqual({
-            treeChecksum: evidence.revision.treeChecksum, propertiesChecksum: evidence.revision.propertiesChecksum,
-            propertiesIdentity: evidence.revision.propertiesIdentity, levelIdentity: evidence.revision.levelIdentity });
-        });
-        expect(proof.validateAdmission(proof.admission)).toBe(true); proof.close();
-        await f.store.createWorldGenerationAdmission(proof.admission);
+        await seedStartupAdmission();
       }
       if (scenario === "world-drift") await writeFile(path.join(f.server, "NewWorld", "level.dat"), testWorldLevel("changed", true, 5023));
       if (["admitted-save", "admitted-version"].includes(scenario)) {
@@ -1566,6 +1602,7 @@ describe("settled schema8 catalog reader", () => {
     });
     it("keeps the opted-in startup consumer bounded and joins a held proof on shutdown", async () => {
       await publishGenerationSettlementCatalog(f.manager, f.server, fixture.candidate, fixture.saved.catalog, () => undefined, async () => {});
+      await seedStartupAdmission();
       let release!: () => void;
       const inspect = WorldLibraryStore.prototype.inspectSettledGenerationTerminal;
       vi.spyOn(WorldLibraryStore.prototype, "inspectSettledGenerationTerminal").mockImplementation(async function (this: WorldLibraryStore, ...args) {

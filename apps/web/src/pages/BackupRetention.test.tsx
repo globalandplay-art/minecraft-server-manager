@@ -16,8 +16,9 @@ describe('retention consent', () => {
   });
   it('rejects invalid count/day locally and sends bound settings only', async () => {
     vi.mocked(api.saveBackupRetention).mockResolvedValue(response); show();
-    fireEvent.change(await screen.findByLabelText('至少保留最近份数'), { target: { value: '0' } }); expect(screen.getByRole('button', { name: '保存保留策略' })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('至少保留最近份数'), { target: { value: '3' } }); fireEvent.click(screen.getByRole('button', { name: '保存保留策略' }));
+    const count = await screen.findByLabelText('每个世界至少保留最近份数');
+    fireEvent.change(count, { target: { value: '0' } }); expect(screen.getByRole('button', { name: '保存保留策略' })).toBeDisabled();
+    fireEvent.change(count, { target: { value: '3' } }); fireEvent.click(screen.getByRole('button', { name: '保存保留策略' }));
     await waitFor(() => expect(api.saveBackupRetention).toHaveBeenCalledWith('test', { revision: response.data.revision, settings: { ...response.data.settings, retainCount: 3 } }));
   });
   it('keeps partial cleanup visible and requires explicit confirmation for manual run', async () => {
@@ -25,7 +26,9 @@ describe('retention consent', () => {
       state: 'partial', code: 'RETENTION_INSPECTION_REQUIRED', completedAt: response.meta.generatedAt, removed: [], retained: [{ id: 'preserved', reason: 'cleanup-receipt-inspection-required' }]
     } } });
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false); show();
-    expect(await screen.findByRole('status')).toHaveTextContent('partial');
+    expect(await screen.findByRole('status')).toHaveTextContent('部分完成');
+    expect(screen.getByRole('status')).toHaveTextContent('RETENTION_INSPECTION_REQUIRED');
+    expect(screen.getByRole('status')).toHaveTextContent('需要检查上次清理记录');
     fireEvent.click(screen.getByRole('button', { name: '按已保存策略清理' })); expect(api.runBackupRetention).not.toHaveBeenCalled(); confirm.mockRestore();
   });
 });

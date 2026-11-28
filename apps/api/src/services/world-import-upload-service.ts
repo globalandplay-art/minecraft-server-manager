@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import type { WorldImportUploadResponse, WorldImportUploadsResponse, WorldImportDiscardRequest, WorldImportCleanupResponse } from "@mcsm/contracts";
+import { BACKUP_RESTORE_MAX_BYTES, stagedBackupSourceSchema, type StagedBackupSource, type WorldImportUploadResponse,
+  type WorldImportUploadsResponse, type WorldImportDiscardRequest, type WorldImportCleanupResponse } from "@mcsm/contracts";
+import { Value } from "@sinclair/typebox/value";
 import { readBoundedRegularFile } from "../config/properties.js";
 import { isLocalAdapter } from "../adapters/contract.js";
 import type { AdapterRegistry } from "../adapters/registry.js";
@@ -10,7 +12,7 @@ import { DomainError } from "./domain-errors.js";
 import type { OperationService } from "./operation-service.js";
 import { ServerNotFoundError } from "./server-service.js";
 import { plainRestoreDirectory, restoreCapacity, restoreFilesChecksum, syncRestoreDirectory, writeRestoreJson, missingFile, inventoryRestoreTree } from "./restore-files.js";
-import { stageWorldImportArchive, WORLD_IMPORT_ARCHIVE_LIMITS, allowedWorldImportFile } from "./world-import-archive.js";
+import { stageWorldImportArchive, WORLD_IMPORT_ARCHIVE_LIMITS, allowedWorldImportFile, type StagedWorldImport } from "./world-import-archive.js";
 import { readWorldVersion } from "./world-inventory-service.js";
 import type { TransactionJournalRecord, TransactionJournalStore } from "./transaction-journal.js";
 import { systemClock, type Clock } from "../clock.js";
@@ -18,7 +20,11 @@ import { systemClock, type Clock } from "../clock.js";
 // Reserve the full worst-case upload/extraction budget for each retained directory,
 // including interrupted and rejected uploads. Never silently evict possible evidence.
 export const WORLD_IMPORT_UPLOAD_SLOTS = 3;
-const reservation = WORLD_IMPORT_ARCHIVE_LIMITS.zipBytes + WORLD_IMPORT_ARCHIVE_LIMITS.expandedBytes;
+const zipReservation = WORLD_IMPORT_ARCHIVE_LIMITS.zipBytes + WORLD_IMPORT_ARCHIVE_LIMITS.expandedBytes;
+export const BACKUP_RESTORE_STAGING_LIMITS = Object.freeze({
+  expandedBytes: BACKUP_RESTORE_MAX_BYTES, entries: WORLD_IMPORT_ARCHIVE_LIMITS.entries,
+  fileBytes: WORLD_IMPORT_ARCHIVE_LIMITS.fileBytes, depth: WORLD_IMPORT_ARCHIVE_LIMITS.depth
+});
 const unsafe = () => new DomainError(409, "IMPORT_STAGING_UNSAFE", "导入暂存区需要人工检查", "unsafe-import-staging");
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -27,6 +33,7 @@ const referencesUpload = (record: TransactionJournalRecord, id: string) =>
   [record.intent.worldImport?.uploadId, record.intent.worldLibraryImport?.uploadId, record.intent.worldReplacement?.uploadId]
     .some(reference => reference?.toLowerCase() === id.toLowerCase());
 type Lifecycle = { schemaVersion: 1; id: string; serverId: string; directoryIdentity: string; createdAt: string; state: "receiving" | "failed" | "validated" };
+type ImportStager = (directory: string, version: string) => Promise<{ staged: StagedWorldImport; bytes: number }>;
 async function directoryIdentity(directory: string): Promise<string> {
   await plainRestoreDirectory(directory);
   const canonical = await realpath(directory), info = await lstat(directory, { bigint: true });
@@ -132,7 +139,7 @@ export class WorldImportUploadService {
   }
 
   /** Must be called while holding withLease. Rechecks physical content, version and both identities. */
-  async validatedSource(serverId: string, id: string, expectedRevision?: string, operationId?: string) {
+  async validatedSource(serverId: string, id: string, expectedRevision?: string, operationId?: string, check?: () => void) {
     const adapter = this.registry.getLocal(serverId), root = await this.root();
     if (!adapter) throw new ServerNotFoundError();
     if (!root) throw new DomainError(404, "RESOURCE_NOT_FOUND", "暂存记录不存在", "upload-not-found");
@@ -152,12 +159,14 @@ export class WorldImportUploadService {
     const marker = path.join(record.directory,"validated.json");
     if ((await lstat(marker)).nlink !== 1) throw unsafe();
     const validated = JSON.parse(await readBoundedRegularFile(marker,4 * 1024 ** 2,"上传校验记录"));
-    const files = await inventoryRestoreTree(path.join(record.directory,"world"));
+    const files = await inventoryRestoreTree(path.join(record.directory,"world"), check);
     const checksumSha256 = restoreFilesChecksum(files), sizeBytes = files.reduce((sum,f) => sum + f.sizeBytes,0);
     const minecraftVersion = (await adapter.getServerInfo()).minecraftVersion;
+    const limits = record.owner.source === "backup" ? BACKUP_RESTORE_STAGING_LIMITS : WORLD_IMPORT_ARCHIVE_LIMITS;
     if (!minecraftVersion || validated.schemaVersion !== 1 || validated.id !== id || validated.serverId !== serverId ||
       validated.minecraftVersion !== minecraftVersion || validated.checksumSha256 !== checksumSha256 || validated.sizeBytes !== sizeBytes ||
-      files.length > WORLD_IMPORT_ARCHIVE_LIMITS.entries || sizeBytes > WORLD_IMPORT_ARCHIVE_LIMITS.expandedBytes || files.some((f) => !allowedWorldImportFile(f.path) || f.sizeBytes > WORLD_IMPORT_ARCHIVE_LIMITS.fileBytes || f.path.split("/").length > WORLD_IMPORT_ARCHIVE_LIMITS.depth) ||
+      (record.owner.source === "backup" && validated.uploadBytes !== 0) ||
+      files.length > limits.entries || sizeBytes > limits.expandedBytes || files.some((f) => !allowedWorldImportFile(f.path) || f.sizeBytes > limits.fileBytes || f.path.split("/").length > limits.depth) ||
       await readWorldVersion(path.join(record.directory,"world")) !== minecraftVersion ||
       !Array.isArray(validated.files) || restoreFilesChecksum(validated.files) !== checksumSha256) throw unsafe();
     const revision = hash(`${record.revision}\0${checksumSha256}\0${minecraftVersion}`);
@@ -226,9 +235,11 @@ export class WorldImportUploadService {
       // Only a durable, identity-bound discard receipt can authorize a retry.
       try { ownerText = await this.ownerText(this.receiptPath(id)); } catch { throw unsafe(); }
     }
-    let owner: { id: string; serverId: string; serverRoot: string; rootIdentity?: string; directoryIdentity?: string; createdAt?: string };
+    let owner: { id: string; serverId: string; serverRoot: string; rootIdentity?: string; directoryIdentity?: string; createdAt?: string;
+      source?: "backup"; backupSource?: unknown };
     try { owner = JSON.parse(ownerText); } catch { throw unsafe(); }
-    if (!owner || owner.id !== id || typeof owner.serverId !== "string" || typeof owner.serverRoot !== "string") throw unsafe();
+    if (!owner || owner.id !== id || typeof owner.serverId !== "string" || typeof owner.serverRoot !== "string" ||
+      (owner.source !== undefined && owner.source !== "backup")) throw unsafe();
     const identity = await directoryIdentity(directory);
     return { directory, owner, ownerText, revision: hash(`${ownerText}\0${identity}`), identity };
   }
@@ -266,7 +277,9 @@ export class WorldImportUploadService {
       else { try { const value = await this.lifecycle(record); lifecycle = value.value.state; expiresAt = value.expiresAt; } catch { /* Legacy or ambiguous lifecycle is retained. */ } }
       let discardAllowed = verified && !consumed;
       if (discardAllowed) { try { await this.assertUnreferenced(serverId,id,record.directory); } catch { discardAllowed = false; } }
+      const backupSource = record.owner.backupSource;
       items.push({ id, state: !verified ? "identity-unverified" : consumed ? "consumed" : validated ? "validated" : "incomplete", discardAllowed, revision: record.revision, lifecycle,
+        ...(verified && record.owner.source === "backup" && Value.Check(stagedBackupSourceSchema, backupSource) ? { backupSource } : {}),
         ...(expiresAt ? { expiresAt } : {}), ...(importOperationId ? { importOperationId } : {}) });
     }
     return { items, occupiedSlots: ids.length, limit: 3 };
@@ -355,6 +368,49 @@ export class WorldImportUploadService {
     if (!/^[^\\/:<>"|?*\u0000-\u001f\u007f]{1,124}\.zip$/iu.test(filename) || /[. ]$/u.test(filename) || filename.trim() !== filename) {
       throw new DomainError(400, "VALIDATION_ERROR", "请选择不含路径的 .zip 文件", "invalid-import-filename");
     }
+    return this.receive(serverId, async () => async (directory, version) => {
+      const file = await open(path.join(directory, "upload.zip"), "wx", 0o600);
+      let bytes = 0;
+      const timer = setTimeout(() => stream.destroy(new DomainError(408, "IMPORT_UPLOAD_TIMEOUT", "世界上传超时", "import-timeout")), 60_000);
+      timer.unref();
+      try {
+        for await (const chunk of stream) {
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          bytes += buffer.length;
+          if (bytes > WORLD_IMPORT_ARCHIVE_LIMITS.zipBytes) throw new DomainError(413, "UPLOAD_TOO_LARGE", "世界 ZIP 不能超过 128 MiB", "import-upload-limit");
+          await file.writeFile(buffer);
+        }
+        if (!bytes) throw new DomainError(400, "VALIDATION_ERROR", "世界 ZIP 不能为空", "empty-import-upload");
+        await file.sync();
+      } finally { clearTimeout(timer); await file.close(); }
+      return { staged: await stageWorldImportArchive(path.join(directory, "upload.zip"), path.join(directory, "world"), version), bytes };
+    });
+  }
+
+  /** The source prepares and checks capacity for its verified size under the
+   * instance lock, before reserving a staging slot. */
+  async stageRestoredWorld(serverId: string, prepare: (stagingRoot: string) => Promise<(target: string) => Promise<void>>,
+    backupSource: StagedBackupSource) {
+    return this.receive(serverId, async stagingRoot => {
+      const restore = await prepare(stagingRoot);
+      return async (directory, minecraftVersion) => {
+        const target = path.join(directory, "world");
+        await restore(target);
+        const files = await inventoryRestoreTree(target);
+        const sizeBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
+        const limits = BACKUP_RESTORE_STAGING_LIMITS;
+        if (files.length > limits.entries || sizeBytes > limits.expandedBytes ||
+          files.some(file => file.sizeBytes > limits.fileBytes)) {
+          throw new DomainError(413, "BACKUP_TOO_LARGE", "The selected backup exceeds the supported staging size or file count.");
+        }
+        if (files.some(file => !allowedWorldImportFile(file.path) || file.path.split("/").length > limits.depth) ||
+          await readWorldVersion(target) !== minecraftVersion) throw unsafe();
+        return { staged: { minecraftVersion, files, sizeBytes }, bytes: 0 };
+      };
+    }, backupSource);
+  }
+
+  private async receive(serverId: string, prepare: (stagingRoot: string) => Promise<ImportStager>, backupSource?: StagedBackupSource): Promise<WorldImportUploadResponse["data"]> {
     if (this.automaticCleanup) await this.cleanupExpired(serverId);
     // Serialize global slot admission across servers before creating any directory.
     if (this.#busy) throw new DomainError(409, "OPERATION_CONFLICT", "已有世界上传正在校验，请稍后重试", "import-upload-active");
@@ -386,7 +442,8 @@ export class WorldImportUploadService {
         if (entries.length >= WORLD_IMPORT_UPLOAD_SLOTS) {
           throw new DomainError(507, "IMPORT_STAGING_QUOTA", "世界暂存配额已满，请先人工检查保留的上传", "import-slot-limit");
         }
-        await restoreCapacity(root, reservation);
+        if (!backupSource) await restoreCapacity(root, zipReservation);
+        const stage = await prepare(root);
         const id = randomUUID(), directory = path.join(root, id);
         await mkdir(directory, { mode: 0o700 });
         await plainRestoreDirectory(directory);
@@ -396,25 +453,11 @@ export class WorldImportUploadService {
         await writeRestoreJson(path.join(directory, "owner.json"), {
           schemaVersion: 1, id, serverId, serverRoot: await realpath(adapter.plan.rootPath),
           rootIdentity: await directoryIdentity(adapter.plan.rootPath), directoryIdentity: await directoryIdentity(directory),
-          minecraftVersion: version, state: "receiving", createdAt
+          minecraftVersion: version, state: "receiving", createdAt, ...(backupSource ? { source: "backup", backupSource } : {})
         });
         await writeRestoreJson(path.join(directory,"lifecycle.json"),lifecycle);
         try {
-        const file = await open(path.join(directory, "upload.zip"), "wx", 0o600);
-        let bytes = 0;
-        const timer = setTimeout(() => stream.destroy(new DomainError(408, "IMPORT_UPLOAD_TIMEOUT", "世界上传超时", "import-timeout")), 60_000);
-        timer.unref();
-        try {
-          for await (const chunk of stream) {
-            const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            bytes += buffer.length;
-            if (bytes > WORLD_IMPORT_ARCHIVE_LIMITS.zipBytes) throw new DomainError(413, "UPLOAD_TOO_LARGE", "世界 ZIP 不能超过 128 MiB", "import-upload-limit");
-            await file.writeFile(buffer);
-          }
-          if (!bytes) throw new DomainError(400, "VALIDATION_ERROR", "世界 ZIP 不能为空", "empty-import-upload");
-          await file.sync();
-        } finally { clearTimeout(timer); await file.close(); }
-        const staged = await stageWorldImportArchive(path.join(directory, "upload.zip"), path.join(directory, "world"), version);
+        const { staged, bytes } = await stage(directory, version);
         const checksumSha256 = restoreFilesChecksum(staged.files);
         await writeRestoreJson(path.join(directory, "validated.json"), {
           schemaVersion: 1, id, serverId, minecraftVersion: version, files: staged.files,

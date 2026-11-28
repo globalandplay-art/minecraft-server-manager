@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { RestoreRequest, RollbackRequest } from '@mcsm/contracts';
+import type { Operation, RestoreRequest, RollbackRequest } from '@mcsm/contracts';
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ApiClientError, api, errorMessage, shouldRetry } from '../api';
+import { formatBytes } from '../format';
+import { worldOperationDidNotStart } from './world-operation-status';
 
 type Pending = { key: string; body: RestoreRequest | RollbackRequest; savedAt: number; operationId?: string };
 const TTL = 24 * 60 * 60 * 1000;
@@ -21,13 +24,15 @@ function readPending(storageKey: string, rollback: boolean): Pending | null {
 }
 
 export function RestoreAction({ serverId, resourceId, rollback = false }: { serverId: string; resourceId: string; rollback?: boolean }) {
+  const { t } = useTranslation();
+  const action = rollback ? 'worldwork.restore.rollback' : 'worldwork.restore.restore';
   const storageKey = `mcsm.restore.${serverId}.${rollback ? 'rollback' : 'restore'}.${resourceId}`;
   const [pending, setPending] = useState<Pending | null>(() => readPending(storageKey, rollback));
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState('');
   const [consent, setConsent] = useState(false);
   const [startAfter, setStartAfter] = useState(false);
-  const [previousResult, setPreviousResult] = useState<string | null>(null);
+  const [previousResult, setPreviousResult] = useState<Operation | null>(null);
   const client = useQueryClient();
   const plan = useQuery({ queryKey: ['restore-plan', serverId, resourceId, rollback], enabled: open && !pending,
     queryFn: ({ signal }) => rollback ? api.rollbackPlan(serverId, resourceId, signal) : api.restorePlan(serverId, resourceId, signal), retry: shouldRetry });
@@ -36,6 +41,7 @@ export function RestoreAction({ serverId, resourceId, rollback = false }: { serv
     onSuccess: (response, p) => {
       const saved = { ...p, operationId: response.data.operation.id };
       sessionStorage.setItem(storageKey, JSON.stringify(saved)); setPending(saved);
+      if (!rollback) void client.invalidateQueries({ queryKey: ['world-operation-queue', serverId] });
     },
     onError: (error) => {
       if (error instanceof ApiClientError && error.kind === 'http' && error.status && error.status < 500 && error.code !== 'OPERATION_CONFLICT') {
@@ -49,7 +55,10 @@ export function RestoreAction({ serverId, resourceId, rollback = false }: { serv
     refetchInterval: (query) => ['succeeded', 'failed', 'interrupted'].includes(query.state.data?.data.state ?? '') ? false : 500 });
   const state = operation.data?.data.state;
   const terminal = ['succeeded', 'failed', 'interrupted'].includes(state ?? '');
-  const resultText = `${rollback ? '回滚' : '恢复'}状态：${state ?? '正在查询'} · ${operation.data?.data.step ?? '已提交'}${operation.data?.data.error ? `；${operation.data.data.error.message}` : ''}`;
+  const outcome = operation.data?.data;
+  const resultText = (result?: Operation) => worldOperationDidNotStart(result) ? t('worldqueue.notStarted') :
+    result?.step === 'waiting' ? t('restic.waiting') : result ?
+      `${t(`${action}.status`, { state: t(`worldv2.state.${result.state}`) })} · ${result.step}${result.error ? ` · ${result.error.message}` : ''}` : t('worldv2.checking');
   useEffect(() => {
     if (terminal) {
       sessionStorage.removeItem(storageKey);
@@ -68,40 +77,44 @@ export function RestoreAction({ serverId, resourceId, rollback = false }: { serv
     sessionStorage.setItem(storageKey, JSON.stringify(p)); setPending(p); mutation.mutate(p);
   };
   return <div className="page-stack">
-    {!open && !pending ? <button className="button button--secondary" onClick={() => setOpen(true)}>{rollback ? '显式回滚' : '恢复世界'}</button> : null}
-    {open && !pending ? <section className="resource-card" role="dialog" aria-label={rollback ? '回滚确认' : '恢复确认'}>
-      <h3>{rollback ? '回滚到恢复前的世界' : '仅恢复世界存档'}</h3>
-      <p>停服 → 保护当前世界 → 切换世界 → 按你的选择启动并检查。失败保留现场，必须显式回滚。</p>
-      {plan.isPending ? <p>正在验证备份和世界…</p> : plan.isError ? <p role="alert">{errorMessage(plan.error)}</p> : plan.data ? <>
-        <p>世界：{plan.data.data.worldName} · 版本：{plan.data.data.minecraftVersion} · {(plan.data.data.sizeBytes / 1024 ** 2).toFixed(1)} MB</p>
-        <label className="field-label">输入世界名确认覆盖<input autoFocus value={confirmation} maxLength={128} onChange={(event) => setConfirmation(event.target.value)} /></label>
-        <label className="checkbox-line"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />我确认覆盖此世界，并允许必要的停服</label>
-        <label className="checkbox-line"><input type="checkbox" checked={startAfter} onChange={(event) => setStartAfter(event.target.checked)} />{rollback ? '回滚后启动服务器' : '恢复后启动服务器'}（默认保持停止）</label>
-        <button className="button button--primary" disabled={mutation.isPending || plan.isFetching || !consent || confirmation !== plan.data.data.worldName} onClick={submit}>确认{rollback ? '回滚' : '恢复'}</button>
+    {!open && !pending ? <button className="button button--secondary" onClick={() => setOpen(true)}>{t(`${action}.open`)}</button> : null}
+    {open && !pending ? <section className="resource-card" role="dialog" aria-label={t(`${action}.dialog`)}>
+      <h3>{t(`${action}.title`)}</h3>
+      <p>{t('worldwork.restore.help')}</p>
+      {plan.isPending ? <p>{t('worldwork.restore.loading')}</p> : plan.isError ? <p role="alert">{errorMessage(plan.error)}</p> : plan.data ? <>
+        <p>{plan.data.data.worldName} · {plan.data.data.minecraftVersion} · {formatBytes(plan.data.data.sizeBytes)}</p>
+        <label className="field-label">{t('worldwork.restore.name')}<input autoFocus value={confirmation} maxLength={128} onChange={(event) => setConfirmation(event.target.value)} /></label>
+        <label className="checkbox-line"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />{t('worldwork.restore.approve')}</label>
+        <label className="checkbox-line"><input type="checkbox" checked={startAfter} onChange={(event) => setStartAfter(event.target.checked)} />{t(`${action}.start`)}</label>
+        <button className="button button--primary" disabled={mutation.isPending || plan.isFetching || !consent || confirmation !== plan.data.data.worldName} onClick={submit}>{t(`${action}.confirm`)}</button>
       </> : null}
-      <button className="button button--secondary" onClick={() => void plan.refetch()}>刷新确认信息</button>
-      <button className="button button--secondary" onClick={() => setOpen(false)}>取消</button>
+      <button className="button button--secondary" onClick={() => void plan.refetch()}>{t('worldwork.restore.reload')}</button>
+      <button className="button button--secondary" onClick={() => setOpen(false)}>{t('common.cancel')}</button>
     </section> : null}
-    {pending && !operationId ? <><p role="status">请求可能已被接受。使用同一请求确认，不会重复切换世界。</p><button className="button button--secondary" disabled={mutation.isPending} onClick={submit}>用相同请求确认状态</button></> : null}
-    {previousResult ? <p>{previousResult}</p> : null}
-    {operationId ? <p role="status">{resultText}</p> : null}
+    {pending && !operationId ? <><p role="status">{t('worldwork.restore.unknown')}</p><button className="button button--secondary" disabled={mutation.isPending} onClick={submit}>{t('worldwork.restore.retry')}</button></> : null}
+    {previousResult ? <p>{resultText(previousResult)}</p> : null}
+    {operationId ? <p role="status">{resultText(outcome)}</p> : null}
+    {worldOperationDidNotStart(outcome) && outcome?.error ? <p role="alert">{outcome.error.message}</p> : null}
     {terminal ? <button className="button button--secondary" onClick={() => {
-      setPreviousResult(resultText); sessionStorage.removeItem(storageKey); setPending(null);
+      setPreviousResult(outcome ?? null); sessionStorage.removeItem(storageKey); setPending(null);
       setConfirmation(''); setConsent(false); setStartAfter(false); mutation.reset(); setOpen(true);
       void plan.refetch();
-    }}>重新确认{rollback ? '回滚' : '恢复'}</button> : null}
+    }}>{t(`${action}.again`)}</button> : null}
     {mutation.isError ? <p role="alert">{errorMessage(mutation.error)}</p> : null}
-    {operation.isError ? <><p role="alert">{errorMessage(operation.error)}</p><button className="button button--secondary" onClick={() => void operation.refetch()}>重新查询进度</button></> : null}
+    {operation.isError ? <><p role="alert">{errorMessage(operation.error)}</p><button className="button button--secondary" onClick={() => void operation.refetch()}>{t('worldwork.restore.poll')}</button></> : null}
   </div>;
 }
 
 export function RestoreHistory({ serverId }: { serverId: string }) {
+  const { t, i18n } = useTranslation();
   const history = useQuery({ queryKey: ['restore-history', serverId], queryFn: ({ signal }) => api.restoreHistory(serverId, signal), retry: shouldRetry });
-  return <section className="resource-card page-stack"><h2>恢复与回滚记录</h2>
-    <button className="button button--secondary" onClick={() => void history.refetch()}>刷新恢复记录</button>
+  return <section className="resource-card page-stack"><h2>{t('worldwork.restore.history')}</h2>
+    <button className="button button--secondary" onClick={() => void history.refetch()}>{t('worldwork.restore.historyRefresh')}</button>
     {history.isError ? <p role="alert">{errorMessage(history.error)}</p> : null}
-    {history.data?.data.items.map((item) => <div key={item.operationId} className="page-stack"><p>恢复操作 {item.operationId} · {item.state}</p>
-      {item.rollbackAvailable ? <RestoreAction serverId={serverId} resourceId={item.operationId} rollback /> : <p className="muted">{item.state === 'rolled-back' ? '已回滚' : '当前没有可安全执行的回滚；请检查操作或保留现场。'}</p>}
+    {history.data?.data.items.map((item) => <div key={item.operationId} className="page-stack">
+      <p>{t('worldwork.restore.record', { id: item.operationId })} · {i18n.exists(`worldwork.restore.state.${item.state}`) ? t(`worldwork.restore.state.${item.state}`) : item.state}</p>
+      {item.rollbackAvailable ? <RestoreAction serverId={serverId} resourceId={item.operationId} rollback /> :
+        item.state === 'rolled-back' ? null : <p className="muted">{t('worldwork.restore.noRollback')}</p>}
     </div>)}
   </section>;
 }

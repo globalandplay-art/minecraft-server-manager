@@ -17,20 +17,20 @@ const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Replacement instal
 /** Shared retained-source/claim observation. Parsed journal input only; caller
  * holds upload lease and separately verifies target/live state. Never mutates. */
 export async function readReplacementSource(record: TransactionJournalRecord, managerRoot: string,
-  uploads: Pick<WorldImportUploadService, "validatedSource">) {
+  uploads: Pick<WorldImportUploadService, "validatedSource">, check?: () => void) {
   if (record.schemaVersion !== 13 || !record.intent.worldReplacement) throw fail();
-  return readRetainedWorldSource(record, managerRoot, uploads);
+  return readRetainedWorldSource(record, managerRoot, uploads, check);
 }
 
 /** Same mandatory claim evidence for an ordinary retained import birth. */
 export async function readRetainedWorldSource(record: TransactionJournalRecord, managerRoot: string,
-  uploads: Pick<WorldImportUploadService, "validatedSource">) {
+  uploads: Pick<WorldImportUploadService, "validatedSource">, check?: () => void) {
   try {
     const value = record.schemaVersion === 13 && record.intent.kind === "world-replace" ? record.intent.worldReplacement :
       record.schemaVersion === 9 && record.intent.kind === "world-library-import" ? record.intent.worldLibraryImport : undefined;
     if (!value || !/^[0-9a-f-]{36}$/iu.test(value.uploadId) || !/^[0-9a-f-]{36}$/iu.test(record.intent.operationId)) throw fail();
     const uploadId = value.uploadId.toLowerCase(), operationId = record.intent.operationId.toLowerCase();
-    const source = structuredClone(await uploads.validatedSource(record.intent.serverId, uploadId, value.uploadRevision, operationId));
+    const source = structuredClone(await uploads.validatedSource(record.intent.serverId, uploadId, value.uploadRevision, operationId, check));
     const expected = path.resolve(managerRoot, "world-imports", uploadId), normalize = (name: string) => process.platform === "win32" ? path.resolve(name).toLowerCase() : path.resolve(name);
     if (normalize(source.directory) !== normalize(expected) || source.revision !== value.uploadRevision ||
         source.checksumSha256 !== value.importedChecksum || source.minecraftVersion !== "26.3") throw fail();
@@ -62,9 +62,6 @@ export async function verifyReplacementInstalledFiles(original: TransactionJourn
     const record = structuredClone(original), prefix = structuredClone(originalPrefix), value = record.intent.worldReplacement;
     if (record.schemaVersion !== 13 || !value?.approval) throw fail();
     const event = replacementTransitionEvent(record), approval = value.approval, root = adapter.plan.rootPath, target = path.join(root, value.levelName);
-    const protection = await verifyReplacementProtection(record, adapter, managerRoot, backups, check);
-    const snapshots = await verifyReplacementApprovalSnapshots(record, root, prefix, check, generation);
-    if (protection.recordDigest !== snapshots.recordDigest) throw fail();
     const installedObject = record.checkpoints.find(point => point.name === "replacement-world-installed")!.details!.filesystemIdentity;
     const installedIdentities = async () => {
       check();
@@ -84,21 +81,30 @@ export async function verifyReplacementInstalledFiles(original: TransactionJourn
       }
     };
     const verifySourceAndTarget = async () => {
-      const retained = await readReplacementSource(record, managerRoot, uploads);
-      await unchangedControls(); await verifyRestoreTree(target, retained.source.files); await unchangedControls();
+      const retained = await readReplacementSource(record, managerRoot, uploads, check);
+      await unchangedControls(); await verifyRestoreTree(target, retained.source.files, check); await unchangedControls();
       await retained.recheckClaim();
+    };
+    await runtime(); await unchangedControls();
+    // Both proof factories already verify their inputs. Use those fresh reads
+    // for the opening of the first pass under the same instance/upload leases.
+    const protection = await verifyReplacementProtection(record, adapter, managerRoot, backups, check);
+    const snapshots = await verifyReplacementApprovalSnapshots(record, root, prefix, check, generation);
+    if (protection.recordDigest !== snapshots.recordDigest) throw fail();
+    const verifyAndClose = async () => {
+      await verifySourceAndTarget();
+      await snapshots.recheck(); await protection.recheck(); await runtime();
+      // Final bounded pass follows the last awaited guard/snapshot/status
+      // phase: a directory identity alone cannot certify world contents.
+      await verifySourceAndTarget(); await installedIdentities(); check();
     };
     const recheck = async () => {
       try {
         await runtime(); await unchangedControls(); await protection.recheck(); await snapshots.recheck();
-        await verifySourceAndTarget();
-        await snapshots.recheck(); await protection.recheck(); await runtime();
-        // Final bounded pass follows the last awaited guard/snapshot/status
-        // phase: a directory identity alone cannot certify world contents.
-        await verifySourceAndTarget(); await installedIdentities(); check();
+        await verifyAndClose();
       } catch { throw fail(); }
     };
-    await recheck();
+    await verifyAndClose();
     return { recheck, recordDigest: protection.recordDigest, phase: "installed-files" as const };
   } catch { throw fail(); }
 }

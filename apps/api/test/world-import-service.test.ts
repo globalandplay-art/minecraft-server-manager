@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { cp, link, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, link, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -12,6 +12,7 @@ import { buildApp } from "../src/app.js";
 import { parseProperties } from "../src/config/properties.js";
 import { ActiveWorldStateStore } from "../src/services/active-world-state-store.js";
 import { BackupService } from "../src/services/backup-service.js";
+import { DomainError } from "../src/services/domain-errors.js";
 import { OperationService } from "../src/services/operation-service.js";
 import { MemoryOperationStore } from "../src/services/operation-store.js";
 import { TransactionJournalStore } from "../src/services/transaction-journal.js";
@@ -104,6 +105,45 @@ async function assertOldWorld(f: Fixture) {
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 describe("guarded imported-world transaction", () => {
+  it.each(["unchanged", "replaced-directory", "revoked-session"])("binds a waiting import to the approved world and request (%s)", async scenario => {
+    const f = await fixture();
+    let release = () => {};
+    const pause = new Promise<void>(resolve => { release = resolve; });
+    let signal = () => {};
+    const entered = new Promise<void>(resolve => { signal = resolve; });
+    const lease = f.ops.runExclusive(f.adapter.serverId, async () => { signal(); await pause; });
+    await entered;
+    let allowed = true;
+    let id: string;
+    try {
+      const plan = await f.service.plan(f.adapter.serverId, { name: f.body.name, uploadId: f.body.uploadId });
+      expect(plan.worldRevision).toBe(f.body.worldRevision);
+      const queued = await f.service.importWorld(f.adapter.serverId, f.body, randomUUID(), () => {
+        if (!allowed) throw new DomainError(401, "AUTH_REQUIRED", "Session expired");
+        return undefined;
+      });
+      expect(queued).toMatchObject({ state: "queued", step: "waiting" });
+      id = queued.id;
+      if (scenario === "replaced-directory") {
+        const world = path.join(f.server, "world"), original = path.join(f.server, "original");
+        await rename(world, original); await cp(original, world, { recursive: true });
+      }
+      if (scenario === "revoked-session") allowed = false;
+    } finally { release(); await lease; }
+    const outcome = await complete(f.ops, id);
+    const records = (await f.journal.scan()).records;
+    if (scenario === "unchanged") {
+      expect(outcome.state).toBe("succeeded");
+      expect(records[0]).toMatchObject({ state: "committed", intent: { kind: "world-import" } });
+    } else {
+      expect(outcome).toMatchObject({ state: "failed", step: "waiting-rejected",
+        error: { code: scenario === "revoked-session" ? "AUTH_REQUIRED" : "WORLD_REVISION_CONFLICT" } });
+      expect(records).toHaveLength(0);
+      expect(await readFile(path.join(f.server, "server.properties"), "utf8")).toBe(originalProperties);
+      expect((await f.uploads.list(f.adapter.serverId)).items[0]?.discardAllowed).toBe(true);
+    }
+    expect(f.start).not.toHaveBeenCalled(); expect(f.stop).not.toHaveBeenCalled();
+  });
   it("previews without writes then imports, preserves all old dimensions, consumes upload and never starts",async () => {
     const f=await fixture(); const names=await readdir(f.server);
     const plan=await f.service.plan(f.adapter.serverId,{uploadId:f.body.uploadId,name:f.body.name});

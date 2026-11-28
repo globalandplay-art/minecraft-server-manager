@@ -19,6 +19,28 @@ export const replacementExecutionCheckpoints = ["replacement-intent-persisted", 
   "replacement-world-installed", "replacement-identity-installed"] as const;
 const hash = /^[0-9a-f]{64}$/u;
 const invalid = () => new DomainError(409, "RECOVERY_REQUIRED", "Mixed world history requires inspection", "world-transition-record-unverified", true);
+export const replacementRollbackSteps = ["replacement-rollback-intent", "replacement-rollback-world-restored",
+  "replacement-rollback-catalog-intent", "replacement-rollback-catalog-restored"] as const;
+const beforeInstall = replacementExecutionCheckpoints.slice(0, replacementExecutionCheckpoints.indexOf("replacement-install-intent"));
+
+export function verifyDisplacedRollbackPrefix(record: TransactionJournalRecord, mode: "displaced" | "displaced-intent" | "returned" | "terminal") {
+  verifyReplacementAdmissionPrefix(record);
+  const value = record.intent.worldReplacement!, detail = record.checkpoints[beforeInstall.length - 1]?.details;
+  const rollback = record.checkpoints.slice(beforeInstall.length);
+  const allowedState = mode === "terminal" ? record.state === "rolled-back" : ["active", "recovery-required"].includes(record.state);
+  if (!allowedState ||
+      record.checkpoints.slice(0, beforeInstall.length).some((point, index) => point.name !== beforeInstall[index] ||
+        point.sequence !== index + 1 || point.details?.resourceId !== value.worldId) ||
+      detail?.checksumSha256 !== value.currentContentChecksum || detail?.filesystemIdentity !== value.currentObjectIdentity ||
+      record.checkpoints[6]?.details?.checksumSha256 !== value.importedChecksum ||
+      record.checkpoints[9]?.details?.checksumSha256 !== value.importedChecksum ||
+      (mode === "displaced" ? rollback.length !== 0 : mode === "displaced-intent" ? rollback.length !== 1 :
+        mode === "terminal" ? rollback.length !== replacementRollbackSteps.length :
+        rollback.length < 1 || rollback.length > replacementRollbackSteps.length) ||
+      rollback.some((point, index) => point.name !== replacementRollbackSteps[index] ||
+        point.sequence !== beforeInstall.length + index + 1 || point.details?.resourceId !== value.previousWorldId ||
+        point.details.checksumSha256 !== value.currentContentChecksum || point.details.filesystemIdentity !== value.currentObjectIdentity)) throw invalid();
+}
 
 /** Checks the first five immutable-approval markers only; caller enforces exact
  * phase length and physically verifies the copies/originals. No authority token. */
@@ -99,7 +121,13 @@ export function orderedWorldTransitionRecords(serverId: string, records: readonl
   genesis?: WorldTransitionGenesis, generation?: GenerationActivationOrigin): readonly TransactionJournalRecord[] {
   if (!Array.isArray(records) || records.length > 10_000) throw invalid();
   const relevant = records.filter(record => record.intent.serverId === serverId &&
-    (record.intent.worldActivation || record.intent.worldReplacement || ["world-replace", "world-activate"].includes(record.intent.kind)));
+    (record.intent.worldActivation || record.intent.worldReplacement || ["world-replace", "world-activate"].includes(record.intent.kind))).filter(record => {
+    if (record.state !== "rolled-back" || !record.intent.worldReplacement) return true;
+    // Retain the journal as evidence while excluding a proven terminal rollback
+    // from the world-identity timeline. Runtime recovery remains separate.
+    verifyDisplacedRollbackPrefix(record, "terminal");
+    return false;
+  });
   if (relevant.some(record => (!record.intent.worldActivation && !record.intent.worldReplacement) ||
       (record.intent.worldActivation && record.intent.worldReplacement))) throw invalid();
   // A verified generation caller supplies its immutable seed, never a seed

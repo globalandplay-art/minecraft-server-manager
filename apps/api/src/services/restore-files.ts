@@ -4,6 +4,7 @@ import path from "node:path";
 import { DomainError } from "./domain-errors.js";
 
 export type RestoreFile = { path: string; sizeBytes: number; sha256: string };
+const WORLD_IO_CHUNK_BYTES = 1024 ** 2;
 const RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 export const failLayout = () => new DomainError(409, "RESTORE_LAYOUT_UNSAFE", "恢复文件布局未通过安全检查", "unsafe-restore-layout");
 export const missingFile = (error: unknown) => typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
@@ -37,16 +38,17 @@ export async function restoreCapacity(directory: string, bytes: number): Promise
     throw new DomainError(507, "RESTORE_STORAGE_LOW", "磁盘空间不足，未开始切换世界", "insufficient-restore-space");
   }
 }
-async function fileHash(file: string, expectedSize?: number): Promise<{ sizeBytes: number; sha256: string }> {
+async function fileHash(file: string, expectedSize: number, check?: () => void): Promise<{ sizeBytes: number; sha256: string }> {
   const info = await lstat(file);
-  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || (expectedSize !== undefined && info.size !== expectedSize)) throw failLayout();
+  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size !== expectedSize) throw failLayout();
   const handle = await open(file, "r");
   const hash = createHash("sha256");
   let sizeBytes = 0;
   try {
-    const buffer = Buffer.alloc(128 * 1024);
+    const buffer = Buffer.alloc(Math.min(WORLD_IO_CHUNK_BYTES, Math.max(1, info.size)));
     while (true) {
       const read = await handle.read(buffer, 0, buffer.length, null);
+      check?.();
       if (!read.bytesRead) break;
       sizeBytes += read.bytesRead;
       if (sizeBytes > info.size) throw failLayout();
@@ -59,7 +61,8 @@ async function fileHash(file: string, expectedSize?: number): Promise<{ sizeByte
 export function restoreFilesChecksum(files: readonly RestoreFile[]): string {
   return createHash("sha256").update(files.map((f) => `${f.path}\0${f.sizeBytes}\0${f.sha256}`).join("\n")).digest("hex");
 }
-export async function inventoryRestoreTree(root: string): Promise<RestoreFile[]> {
+export async function inventoryRestoreTree(root: string, check?: () => void): Promise<RestoreFile[]> {
+  check?.();
   await plainRestoreDirectory(root);
   const files: RestoreFile[] = [];
   const normalized = new Set<string>();
@@ -68,6 +71,7 @@ export async function inventoryRestoreTree(root: string): Promise<RestoreFile[]>
   const visit = async (directory: string, prefix: string) => {
     await plainRestoreDirectory(directory);
     for await (const child of await opendir(directory)) {
+      check?.();
       const relative = prefix + child.name;
       if (++entries > 200_000 || !safeRestorePath(relative) || normalized.has(relative.toLowerCase())) throw failLayout();
       normalized.add(relative.toLowerCase());
@@ -79,7 +83,7 @@ export async function inventoryRestoreTree(root: string): Promise<RestoreFile[]>
         if (!info.isFile() || info.nlink !== 1 || files.length >= 100_000) throw failLayout();
         bytes += info.size;
         if (!Number.isSafeInteger(bytes) || bytes > 250 * 1024 ** 3) throw failLayout();
-        files.push({ path: relative, ...await fileHash(file, info.size) });
+        files.push({ path: relative, ...await fileHash(file, info.size, check) });
       }
     }
   };
@@ -88,8 +92,8 @@ export async function inventoryRestoreTree(root: string): Promise<RestoreFile[]>
   if (!files.some((f) => f.path === "level.dat")) throw failLayout();
   return files;
 }
-export async function verifyRestoreTree(root: string, expected: readonly RestoreFile[]): Promise<void> {
-  const actual = await inventoryRestoreTree(root);
+export async function verifyRestoreTree(root: string, expected: readonly RestoreFile[], check?: () => void): Promise<void> {
+  const actual = await inventoryRestoreTree(root, check);
   const sorted = [...expected].sort((a, b) => a.path.localeCompare(b.path));
   if (actual.length !== sorted.length || restoreFilesChecksum(actual) !== restoreFilesChecksum(sorted)) throw failLayout();
 }
@@ -112,7 +116,7 @@ export async function copyRestoreTree(source: string, destination: string, files
     let output;
     try {
       output = await open(path.join(destination, ...parts), "wx", 0o600);
-      const buffer = Buffer.alloc(128 * 1024);
+      const buffer = Buffer.alloc(Math.min(WORLD_IO_CHUNK_BYTES, Math.max(1, file.sizeBytes)));
       const hash = createHash("sha256");
       let total = 0;
       while (true) {

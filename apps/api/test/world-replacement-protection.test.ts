@@ -361,7 +361,6 @@ describe("replacement catalog completion, no runtime exposure or recovery cleari
     const proof = { ...f.proof, recheck: async () => {
       if (++calls === 2) {
         if (problem === "post-proof-failure") throw new Error("controlled");
-        if (problem === "post-target-change") await writeFile(path.join(f.target, "level.dat"), "changed-after-publication");
         if (problem === "post-catalog-object") {
           const bytes = await readFile(f.catalogPath);
           await rename(f.catalogPath, path.join(f.manager, `retained-completion-${randomUUID()}.json`)); await writeFile(f.catalogPath, bytes);
@@ -373,7 +372,12 @@ describe("replacement catalog completion, no runtime exposure or recovery cleari
       }
       await f.proof.recheck();
     } };
-    await expect(f.library.completeReplacement(f.binding, f.revision, [f.record], proof)).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
+    const afterPublish = problem === "post-target-change" ? async () => {
+      const catalog = JSON.parse(await readFile(f.catalogPath, "utf8"));
+      expect(catalog.transitionHead.state).toBe("committed");
+      await writeFile(path.join(f.target, "level.dat"), "changed-after-publication");
+    } : undefined;
+    await expect(f.library.completeReplacement(f.binding, f.revision, [f.record], proof, afterPublish)).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
     const catalog = JSON.parse(await readFile(f.catalogPath, "utf8"));
     if (problem === "post-other-head") expect(await readFile(f.catalogPath, "utf8")).toBe(changedHeadBytes);
     else expect(catalog.transitionHead).toMatchObject({ state: "pending", recordDigest: null });
@@ -395,6 +399,19 @@ describe("replacement catalog completion, no runtime exposure or recovery cleari
 });
 
 describe("latest installed-file proof, not publication/recovery acceptance", () => {
+  it("rejects guard drift after the opening protection proof", async () => {
+    const f = await installedFixture(), original = f.uploads.validatedSource;
+    let calls = 0;
+    f.uploads.validatedSource = async (...args) => {
+      const source = await original(...args);
+      calls++;
+      await writeFile(path.join(f.payload, "level.dat"), "guard-drift-after-opening");
+      return source;
+    };
+    await expect(verifyReplacementInstalledFiles(f.record, [], f.adapter, f.manager, f.backups, f.uploads))
+      .rejects.toMatchObject({ code: "RECOVERY_REQUIRED", reason: "world-replacement-installed-unverified" });
+    expect(calls).toBe(1);
+  });
   it("rejects equal-content target object substitution during final source validation", async () => {
     const f = await installedFixture(), original = f.uploads.validatedSource; let calls = 0;
     f.uploads.validatedSource = async (...args) => {

@@ -93,13 +93,13 @@ export async function inspectIssuedGenerationReference(managerRoot: string, serv
  * plus EXISTING snapshot/completion is mandatory. No CAS, missing-evidence repair,
  * catalog migration, operation settlement or recovery release occurs here.
  * Strong object provenance begins at this issuance, not before legacy records. */
-export async function sealGenerationReference(managerRoot: string, initial: Proof, expected: Binding,
-  observe: () => Promise<Proof>, authorize: () => undefined) {
+export async function sealGenerationReference(managerRoot: string, current: Proof, expected: Binding, authorize: () => undefined) {
   try {
-    const binding = structuredClone(expected), guard = guardOf(authorize), initialDigest = generationSlotProofDigest(initial), initialSlot = structuredClone(initial.slot);
-    guard(); if (typeof observe !== "function") throw fail(); const current = await observe(); guard();
-    if (current.slot.state !== "active" || generationSlotProofDigest(current) !== initialDigest || !same(current.slot, initialSlot) ||
-        current.serverId !== binding.serverId || current.registeredExecutionDigest !== binding.registeredExecutionDigest) throw fail();
+    const binding = structuredClone(expected), guard = guardOf(authorize), proofDigest = generationSlotProofDigest(current);
+    // The caller just acquired this proof under the same writer lease.
+    guard();
+    if (current.slot.state !== "active" || current.serverId !== binding.serverId ||
+        current.registeredExecutionDigest !== binding.registeredExecutionDigest) throw fail();
     const location = paths(managerRoot, current.serverId, current.operationId);
     const readLink = async (file: string, limit: number) => {
       const object = await generationReferenceObjectWitness(file), value = await readPrivatePropertiesFile(file, limit);
@@ -113,7 +113,7 @@ export async function sealGenerationReference(managerRoot: string, initial: Proo
     if (reference.snapshot.checksum !== current.catalogRevision) throw fail();
     const before = await inspectGenerationGenesisReference(managerRoot, reference, binding, authorize); guard();
     if (before.objects.snapshot !== snapshot.object || before.objects.completion !== completion.object ||
-        before.proofDigest !== initialDigest || before.receiptDigest !== current.receiptDigest ||
+        before.proofDigest !== proofDigest || before.receiptDigest !== current.receiptDigest ||
         before.installedSlot.checksum !== current.slot.checksum || before.installedSlot.identity !== current.slot.identity) throw fail();
     const value = payload(before), text = JSON.stringify(value) + "\n";
     if (!Value.Check(schema, value)) throw fail();

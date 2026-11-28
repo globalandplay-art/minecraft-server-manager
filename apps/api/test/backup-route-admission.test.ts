@@ -12,9 +12,9 @@ it.each(["backup", "export"] as const)("forwards a request-bound final admission
   const app = fastify(); let valid = true;
   const auth = { assertMutation: vi.fn(() => { if (!valid) throw new DomainError(401, "AUTH_REQUIRED", "Authentication required"); }) };
   const denied = async (admission?: OperationAdmission) => { await Promise.resolve(); valid = false; admission?.(); throw new Error("missing-admission"); };
-  const create = vi.fn(async (_server: string, _body: unknown, _key: string, _origin: string, _preflight: unknown, admission?: OperationAdmission) => denied(admission));
+  const create = vi.fn(async (_server: string, _body: unknown, _key: string, admission?: OperationAdmission) => denied(admission));
   const request = vi.fn(async (_server: string, _backup: string, _key: string, admission?: OperationAdmission) => denied(admission));
-  registerBackupRoutes(app, { create } as unknown as BackupService, clock, "mock",
+  registerBackupRoutes(app, { queueManualWorldBackup: create } as unknown as BackupService, clock, "mock",
     { request } as unknown as BackupExportService, auth);
   app.setErrorHandler((error, req, reply) => { const domain = error instanceof DomainError ? error : undefined;
     void reply.code(domain?.statusCode ?? 500).send(errorResponse(req.id, clock, domain?.code ?? "INTERNAL_ERROR", "Request denied", "mock")); });

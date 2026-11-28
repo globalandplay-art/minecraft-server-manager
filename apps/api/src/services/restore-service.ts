@@ -10,10 +10,13 @@ import type { RuntimeOperationContext } from "../infra/runtime-contract.js";
 import { worldIdentity, type ActiveWorldState } from "./active-world-state-store.js";
 import type { BackupManifest, BackupService } from "./backup-service.js";
 import { DomainError } from "./domain-errors.js";
-import type { OperationService } from "./operation-service.js";
+import type { OperationAdmission, OperationService } from "./operation-service.js";
 import { ServerNotFoundError } from "./server-service.js";
 import type { TransactionJournalRecord, TransactionJournalStore } from "./transaction-journal.js";
 import { readWorldRevision, readWorldVersion } from "./world-inventory-service.js";
+import { allowedWorldImportFile } from "./world-import-archive.js";
+import { BACKUP_RESTORE_STAGING_LIMITS, type WorldImportUploadService } from "./world-import-upload-service.js";
+import type { WorldLibraryStore } from "./world-library-store.js";
 import {
   copyRestoreTree, failLayout, inventoryRestoreTree, makeRestoreDirectory, missingFile,
   plainRestoreDirectory, restoreCapacity, restoreFilesChecksum, safeRestorePath,
@@ -33,7 +36,8 @@ export class RestoreService {
     private readonly journal: TransactionJournalStore,
     private readonly managerRoot: string,
     private readonly clock: Clock,
-    private readonly inject?: (point: string) => Promise<void>
+    private readonly inject?: (point: string) => Promise<void>,
+    private readonly worldLibrary?: Pick<WorldLibraryStore, "hasIdentityRecords">
   ) {}
 
   async reconcileStartup(): Promise<void> {
@@ -156,22 +160,59 @@ export class RestoreService {
     return name;
   }
 
-  async #source(serverId: string, backupId: string, name: string) {
+  async #source(serverId: string, backupId: string, name?: string, forImport = false) {
     const source = await this.backups.exportSource(serverId, backupId);
     const m = source.manifest;
-    if (m.serverType !== "vanilla" || m.includedRoots.length !== 1 || m.includedRoots[0] !== name ||
+    name ??= m.includedRoots[0] ?? "";
+    if (!safeRestorePath(name) || name.includes("/") || m.serverType !== "vanilla" || m.includedRoots.length !== 1 || m.includedRoots[0] !== name ||
       m.files.length > 100_000 || m.sizeBytes > 250 * 1024 ** 3) throw failLayout();
     const files = m.files.map((f) => {
       if (!f.path.startsWith(name + "/")) throw failLayout();
       return { ...f, path: f.path.slice(name.length + 1) };
     });
     if (new Set(files.map((f) => f.path.toLowerCase())).size !== files.length || !files.every((f) => safeRestorePath(f.path))) throw failLayout();
+    if (forImport) {
+      const limits = BACKUP_RESTORE_STAGING_LIMITS;
+      if (m.sizeBytes > limits.expandedBytes || files.length > limits.entries || files.some(file => file.sizeBytes > limits.fileBytes)) {
+        throw new DomainError(413, "BACKUP_TOO_LARGE", "This legacy backup exceeds the world staging limits.");
+      }
+      if (files.some(file => !allowedWorldImportFile(file.path) || file.path.split("/").length > limits.depth)) throw failLayout();
+    }
     const root = path.join(source.directory, "payload", name);
     await plainRestoreDirectory(path.join(source.directory, "payload"));
     await verifyRestoreTree(root, files);
     const actualVersion = await readWorldVersion(root);
     if (actualVersion === null || actualVersion !== m.minecraftVersion) throw new DomainError(409, "VERSION_INCOMPATIBLE", "备份版本无法可靠确认", "backup-version-unavailable");
     return { ...source, root, files };
+  }
+
+  /** Copy a trusted local backup into existing import staging. Installation
+   * requires a separate approval and receives a new catalog identity. */
+  stageBackup(serverId: string, backupId: string, uploads: Pick<WorldImportUploadService, "stageRestoredWorld">, admit: () => void) {
+    const adapter = this.#adapter(serverId);
+    if (adapter.plan.serverInfo.minecraftVersion !== "26.3") {
+      throw new DomainError(501, "CAPABILITY_UNSUPPORTED", "Staging legacy backups requires local Vanilla 26.3.");
+    }
+    admit();
+    return uploads.stageRestoredWorld(serverId, async stagingRoot => {
+      admit();
+      if (this.registry.getLocal(serverId) !== adapter) throw recovery();
+      const status = await adapter.getStatus();
+      if (status.state !== "stopped" || status.ownership !== "none" || status.recoveryRequired) {
+        throw new DomainError(409, "SERVER_MUST_BE_STOPPED", "Stop the instance before staging a legacy backup.");
+      }
+      const source = await this.#source(serverId, backupId, undefined, true);
+      this.#version(adapter, source.manifest.minecraftVersion);
+      await restoreCapacity(stagingRoot, source.manifest.sizeBytes);
+      admit();
+      return async target => {
+        admit();
+        await restoreCapacity(path.dirname(target), source.manifest.sizeBytes);
+        await copyRestoreTree(source.root, target, source.files);
+        await this.#stopped(adapter);
+        admit();
+      };
+    }, { engine: "legacy", backupId });
   }
 
   #version(adapter: LocalMinecraftServerAdapter, version: string | null): void {
@@ -183,13 +224,33 @@ export class RestoreService {
 
   async plan(serverId: string, backupId: string): Promise<Plan> {
     const adapter = this.#adapter(serverId);
+    return (await this.#inspectRestore(adapter, backupId)).plan;
+  }
+
+  async directRestoreBlocked(serverId: string): Promise<boolean> {
+    return await this.worldLibrary?.hasIdentityRecords(serverId) ?? false;
+  }
+
+  async #inspectRestore(adapter: LocalMinecraftServerAdapter, backupId: string) {
+    const serverId = adapter.serverId;
+    if (await this.directRestoreBlocked(serverId)) {
+      throw new DomainError(409, "ACTION_UNAVAILABLE", "Prepare this backup through world import to preserve the registered world identity.", "legacy-restore-requires-staging");
+    }
     await this.#assertActiveWorld(serverId);
     const name = await this.#worldName(adapter);
     const source = await this.#source(serverId, backupId, name);
     this.#version(adapter, source.manifest.minecraftVersion);
-    this.#version(adapter, await readWorldVersion(path.join(adapter.plan.rootPath, name)));
-    return { worldName: name, worldRevision: await readWorldRevision(serverId, name, path.join(adapter.plan.rootPath, name)),
-      backupId, minecraftVersion: source.manifest.minecraftVersion!, sizeBytes: source.manifest.sizeBytes, rollbackAvailable: false };
+    const world = path.join(adapter.plan.rootPath, name);
+    await plainRestoreDirectory(world);
+    const identity = await lstat(world, { bigint: true });
+    const rootIdentity = await this.#rootIdentity(adapter);
+    this.#version(adapter, await readWorldVersion(world));
+    const revision = await readWorldRevision(serverId, name, world);
+    const worldRevision = createHash("sha256").update(JSON.stringify(["restore-plan-v2", rootIdentity,
+      String(identity.dev), String(identity.ino), String(identity.birthtimeNs), revision, backupId, source.manifest.checksumSha256])).digest("hex");
+    const plan: Plan = { worldName: name, worldRevision, backupId, minecraftVersion: source.manifest.minecraftVersion!,
+      sizeBytes: source.manifest.sizeBytes, rollbackAvailable: false };
+    return { plan, source, rootIdentity };
   }
 
   async #checkConfirmation(adapter: LocalMinecraftServerAdapter, plan: Plan, name: string, revision: string): Promise<void> {
@@ -200,12 +261,15 @@ export class RestoreService {
     if (!safe || status.recoveryRequired) throw new DomainError(409, "ACTION_UNAVAILABLE", "实例状态不能安全切换世界", "unsafe-restore-state");
   }
 
-  async restore(serverId: string, backupId: string, body: RestoreRequest, key: string): Promise<Operation> {
-    const adapter = this.#adapter(serverId);
-    await this.#assertActiveWorld(serverId);
-    return this.operations.requestBackup(serverId, key, JSON.stringify({ backupId, ...body }),
-      (ctx) => this.#restore(ctx, adapter, backupId, body),
-      async () => { await this.#checkConfirmation(adapter, await this.plan(serverId, backupId), body.confirmWorldName, body.worldRevision); }, "restore");
+  async restore(serverId: string, backupId: string, request: RestoreRequest, key: string, admission?: OperationAdmission): Promise<Operation> {
+    const body = structuredClone(request);
+    return this.operations.requestQueuedWorldOperation(serverId, key, JSON.stringify({ backupId, ...body }),
+      ctx => this.#restore(ctx, this.#adapter(serverId), backupId, body),
+      async () => {
+        const adapter = this.#adapter(serverId);
+        const { plan } = await this.#inspectRestore(adapter, backupId);
+        await this.#checkConfirmation(adapter, plan, body.confirmWorldName, body.worldRevision);
+      }, "restore", admission);
   }
 
   async #checkpoint(record: TransactionJournalRecord, name: string, details?: { resourceId?: string; checksumSha256?: string }): Promise<void> {
@@ -348,9 +412,8 @@ export class RestoreService {
   }
 
   async #restore(ctx: RuntimeOperationContext, adapter: LocalMinecraftServerAdapter, backupId: string, body: RestoreRequest): Promise<void> {
-    const plan = await this.plan(adapter.serverId, backupId);
+    const { plan, source, rootIdentity } = await this.#inspectRestore(adapter, backupId);
     await this.#checkConfirmation(adapter, plan, body.confirmWorldName, body.worldRevision);
-    const source = await this.#source(adapter.serverId, backupId, plan.worldName);
     await restoreCapacity(adapter.plan.rootPath, source.manifest.sizeBytes);
     const original = await adapter.getStatus();
     const guardBackupId = randomUUID();
@@ -364,7 +427,7 @@ export class RestoreService {
         { role: "staging", namespace: "server", relativePath: workspaceName },
         { role: "rollback", namespace: "manager", relativePath: `backups/${adapter.serverId}/${guardBackupId}` }
       ],
-      restore: { rootIdentity: await this.#rootIdentity(adapter), backupId, guardBackupId, levelName: plan.worldName, worldId: worldIdentity(adapter.serverId, plan.worldName),
+      restore: { rootIdentity, backupId, guardBackupId, levelName: plan.worldName, worldId: worldIdentity(adapter.serverId, plan.worldName),
         approvedRevision: plan.worldRevision, backupChecksum: source.manifest.checksumSha256, parentTransactionId: null,
         startAfter: body.startAfterRestore, workspaceName }
     });

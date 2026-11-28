@@ -396,20 +396,57 @@ describe("P3.3b guarded new-world configuration transaction", () => {
     await expect(next.service.create(f.adapter.serverId, f.body, randomUUID())).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
   });
 
-  it("locks concurrent create, backup and lifecycle while a guard checkpoint is held", async () => {
+  it("queues concurrent preparation while blocking immediate backup and lifecycle", async () => {
     let release: () => void = () => {}; let entered: () => void = () => {};
     const barrier = new Promise<void>((resolve) => { release = resolve; });
     const reached = new Promise<void>((resolve) => { entered = resolve; });
     const f = await fixture(async (point) => { if (point === "guard-verified") { entered(); await barrier; } });
     const key = randomUUID(); const op = await f.service.create(f.adapter.serverId, f.body, key);
+    let queuedId: string;
     try {
       await reached;
       expect((await f.service.create(f.adapter.serverId, f.body, key)).id).toBe(op.id);
-      await expect(f.service.create(f.adapter.serverId, f.body, randomUUID())).rejects.toMatchObject({ code: "OPERATION_CONFLICT" });
+      const queued = await f.service.create(f.adapter.serverId, f.body, randomUUID());
+      expect(queued).toMatchObject({ state: "queued", step: "waiting" });
+      queuedId = queued.id;
       await expect(f.backups.create(f.adapter.serverId, { scope: "world-set", allowStop: false }, randomUUID())).rejects.toMatchObject({ code: "OPERATION_CONFLICT" });
       await expect(f.ops.requestLifecycle(f.adapter.serverId, "start", randomUUID(), async () => {})).rejects.toMatchObject({ code: "OPERATION_CONFLICT" });
     } finally { release(); }
     expect((await complete(f.ops, op.id)).state).toBe("succeeded");
+    expect(await complete(f.ops, queuedId)).toMatchObject({ state: "failed", step: "waiting-rejected" });
+    expect((await f.journal.scan()).records).toHaveLength(1);
+  });
+
+  it.each([false, true])("queues 26.3 preparation for its original directory (replaced=%s)", async replaced => {
+    const f = await fixture(undefined, true);
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let signal = () => {};
+    const entered = new Promise<void>(resolve => { signal = resolve; });
+    const lease = f.ops.runExclusive(f.adapter.serverId, async () => { signal(); await held; });
+    await entered;
+    let id: string;
+    try {
+      const queued = await f.service.create(f.adapter.serverId, f.body, randomUUID());
+      expect(queued).toMatchObject({ state: "queued", step: "waiting" });
+      id = queued.id;
+      if (replaced) {
+        const world = path.join(f.server, "world"), previous = path.join(f.server, "old-directory");
+        await rename(world, previous); await cp(previous, world, { recursive: true });
+      }
+    } finally { release(); await lease; }
+    const outcome = await complete(f.ops, id);
+    const records = (await f.journal.scan()).records;
+    if (replaced) {
+      expect(outcome).toMatchObject({ state: "failed", step: "waiting-rejected", error: { code: "WORLD_REVISION_CONFLICT" } });
+      expect(records).toHaveLength(0);
+    } else {
+      expect(outcome.state).toBe("interrupted");
+      expect(records[0]).toMatchObject({ schemaVersion: 14, state: "committed", intent: { kind: "world-create" } });
+      expect(f.states.snapshot(f.adapter.serverId)).toMatchObject({ state: "pending-generation", levelName: f.body.name });
+      expect(f.ops.getServerState(f.adapter.serverId).recoveryRequired).toBe(true);
+    }
+    expect(f.start).not.toHaveBeenCalled(); expect(f.stop).not.toHaveBeenCalled();
   });
 
   it("confirms an uncertain committed operation only after verifying the physical configuration and guard", async () => {

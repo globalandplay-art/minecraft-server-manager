@@ -135,14 +135,15 @@ describe("read-only replacement preparation (no replacement executor)", () => {
     expect((await f.uploads.validatedSource(f.adapter.serverId, newer.id)).revision).toBeTruthy();
   });
   it("rejects changed configuration during the preview", async () => {
-    const f = await fixture(), original = f.uploads.validatedSource.bind(f.uploads); let calls = 0;
-    vi.spyOn(f.uploads, "validatedSource").mockImplementation(async (...args) => {
+    const f = await fixture(), original = f.uploads.validatedSource.bind(f.uploads);
+    const sourceRead = vi.spyOn(f.uploads, "validatedSource").mockImplementation(async (...args) => {
       const source = await original(...args);
-      if (++calls === 2) await writeFile(path.join(f.server, "server.properties"), properties + "motd=external\n");
+      await writeFile(path.join(f.server, "server.properties"), properties + "motd=external\n");
       return source;
     });
     await expect(f.service.planReplacement(f.adapter.serverId, { uploadId: f.request.uploadId }))
       .rejects.toMatchObject({ code: "WORLD_REVISION_CONFLICT" });
+    expect(sourceRead).toHaveBeenCalledOnce();
     expect((await f.journal.scan()).records).toHaveLength(0); expect(await f.store.list()).toHaveLength(0);
     expect(await readFile(path.join(f.server, "server.properties"), "utf8")).toBe(properties + "motd=external\n");
   });
@@ -1203,6 +1204,30 @@ describe("independent world import executor (isolated files, Fake Minecraft adap
     expect(await readFile(path.join(f.server, "world", "level.dat"))).toEqual(f.original);
     expect(await readFile(path.join(f.server, "server.properties"), "utf8")).toBe(properties);
     expect(f.start).not.toHaveBeenCalled(); expect(f.stop).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("revalidates a queued import before dispatch (changed revision: %s)", async changed => {
+    const f = await fixture();
+    const plan = await f.service.plan(f.adapter.serverId, f.request);
+    let release!: () => void;
+    let entered!: () => void;
+    const waiting = new Promise<void>(done => { release = done; });
+    const started = new Promise<void>(done => { entered = done; });
+    const holder = f.operations.runExclusive(f.adapter.serverId, async () => { entered(); await waiting; });
+    try {
+      await started;
+      const operation = await f.service.importIndependent(f.adapter.serverId, plan, randomUUID());
+      expect(operation.step).toBe("waiting");
+      if (changed) await writeFile(path.join(f.server, "world", "level.dat"), level("modified after approval"));
+      release();
+      if (changed) {
+        expect(await complete(f.operations, operation.id)).toMatchObject({ state: "failed", step: "waiting-rejected" });
+        expect((await f.journal.scan()).records).toEqual([]);
+      } else {
+        expect(await complete(f.operations, operation.id)).toMatchObject({ state: "succeeded" });
+        expect((await f.journal.scan()).records).toHaveLength(1);
+      }
+      expect(f.operations.getServerState(f.adapter.serverId).recoveryRequired).toBe(false);
+    } finally { release(); await holder; await f.operations.closeBackupQueue(); }
   });
   it("installs a distinct lineage without changing current world/configuration and replays no duplicate", async () => {
     const f = await fixture(); const active = f.states.snapshot(f.adapter.serverId);

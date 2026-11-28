@@ -28,7 +28,8 @@ function idempotencyKey(value: string | string[] | undefined): string {
 }
 
 export function registerBackupRoutes(app: FastifyInstance, service: BackupService, clock: Clock, mode: Mode, exports: BackupExportService | undefined,
-  authentication: Pick<HttpAuthentication, "assertMutation"> | undefined): void {
+  authentication: Pick<HttpAuthentication, "assertMutation"> | undefined, stageWorldAvailable = false,
+  directRestoreBlocked?: (serverId: string) => Promise<boolean>): void {
   const writeGuard = installWriteRequestGuard(clock, mode);
   const exportErrors = { 400: apiErrorResponseSchema, 403: apiErrorResponseSchema, 404: apiErrorResponseSchema, 413: apiErrorResponseSchema,
     409: apiErrorResponseSchema, 428: apiErrorResponseSchema, 500: apiErrorResponseSchema, 501: apiErrorResponseSchema, 507: apiErrorResponseSchema };
@@ -76,7 +77,9 @@ export function registerBackupRoutes(app: FastifyInstance, service: BackupServic
       }
     }
   }, async (request) => ({
-    data: { items: await service.list(request.params.serverId), nextCursor: null },
+    data: { items: await service.list(request.params.serverId), nextCursor: null,
+      ...(await directRestoreBlocked?.(request.params.serverId) ? { directRestoreBlocked: true as const } : {}),
+      ...(stageWorldAvailable ? { stageWorldAvailable: true as const } : {}) },
     meta: responseMeta(request.id, clock, mode)
   }));
 
@@ -88,6 +91,7 @@ export function registerBackupRoutes(app: FastifyInstance, service: BackupServic
       response: {
         202: lifecycleActionResponseSchema,
         400: apiErrorResponseSchema,
+        401: apiErrorResponseSchema,
         403: apiErrorResponseSchema,
         404: apiErrorResponseSchema,
         409: apiErrorResponseSchema,
@@ -95,15 +99,16 @@ export function registerBackupRoutes(app: FastifyInstance, service: BackupServic
         415: apiErrorResponseSchema,
         428: apiErrorResponseSchema,
         500: apiErrorResponseSchema,
+        503: apiErrorResponseSchema,
         507: apiErrorResponseSchema,
         501: apiErrorResponseSchema
       }
     }
   }, async (request, reply) => {
-    const operation = await service.create(
+    const operation = await service.queueManualWorldBackup(
       request.params.serverId,
       request.body,
-      idempotencyKey(request.headers["idempotency-key"]), "manual", undefined,
+      idempotencyKey(request.headers["idempotency-key"]),
       authentication ? () => { authentication.assertMutation(request); return undefined; } : undefined
     );
     return reply.code(202).send({

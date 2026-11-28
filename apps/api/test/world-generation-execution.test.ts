@@ -174,6 +174,9 @@ describe("unmounted one-time generation execution evidence", () => {
     const original = (await f.store.list()).find(record => record.operation.id === f.execution.executionOperationId);
     const restarted = new OperationService(new JsonOperationStore(f.manager), { now: () => new Date("2026-11-28T10:00:00Z") }, f.journal);
     await restarted.initialize(); expect(restarted.get(f.execution.executionOperationId)?.state).toBe("interrupted");
+    expect(restarted.worldTasks(f.serverId)).toMatchObject({ active: null, recent: expect.arrayContaining([
+      expect.objectContaining({ id: f.execution.executionOperationId, state: "interrupted", error: expect.objectContaining({ code: "RECOVERY_REQUIRED" }) }),
+    ]) });
     expect((await f.store.list()).find(record => record.operation.id === f.execution.executionOperationId)).toEqual(original);
     if (state === "queued" || state === "running") {
       const writer = vi.fn();

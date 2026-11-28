@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertResticBackupExit, verifyResticBackupResult } from "../src/services/restic-backup-result.js";
+import { assertResticBackupExit, isResticStorageFull, verifyResticBackupResult } from "../src/services/restic-backup-result.js";
 
 const tag = "lt-operation-11111111-1111-4111-8111-111111111111";
 const id = "abcdef01" + "0".repeat(56);
@@ -9,6 +9,16 @@ const report = JSON.stringify(summary);
 const listing = JSON.stringify([snapshot]);
 
 describe("restic backup evidence", () => {
+  it("recognizes disk-full only from a fatal restic result, ignoring filenames and nonfatal messages", () => {
+    const exit = (message: string) => JSON.stringify({ message_type: "exit_error", code: 1, message });
+    const warning = JSON.stringify({ message_type: "error", item: "disk is full", error: { message: "permission denied" } });
+    expect(isResticStorageFull(1, warning + "\r\n" + exit("write staging: There is not enough space on the disk.") + "\r\n", true)).toBe(true);
+    expect(isResticStorageFull(1, exit("write staging: winapi error #112"), true)).toBe(true);
+    expect(isResticStorageFull(1, "write staging: no space left on device", false)).toBe(true);
+    expect(isResticStorageFull(1, warning + "\n" + exit("cannot open disk is full: permission denied"), true)).toBe(false);
+    expect(isResticStorageFull(1, warning, true)).toBe(false);
+    expect(isResticStorageFull(3, exit("write staging: disk is full"), true)).toBe(false);
+  });
   it("matches a completed backup to its full tagged snapshot", () => {
     expect(verifyResticBackupResult(0, '{"message_type":"status"}\r\n' + report + "\r\n", listing, tag))
       .toEqual({ snapshotId: id, filesProcessed: 2, processedBytes: 42, transferredBytes: 88 });

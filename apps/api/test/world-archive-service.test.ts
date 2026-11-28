@@ -10,6 +10,7 @@ import { AdapterRegistry } from "../src/adapters/registry.js";
 import { buildApp } from "../src/app.js";
 import { ActiveWorldStateStore, worldIdentity } from "../src/services/active-world-state-store.js";
 import { BackupService } from "../src/services/backup-service.js";
+import { DomainError } from "../src/services/domain-errors.js";
 import { OperationService } from "../src/services/operation-service.js";
 import { MemoryOperationStore } from "../src/services/operation-store.js";
 import { TransactionJournalStore } from "../src/services/transaction-journal.js";
@@ -282,9 +283,38 @@ describe("P3.3 complete world-set archive",() => {
     const f = await fixture(async (point) => { if (point === "guard-verified") await pause; });
     const op = await f.service.archive(f.adapter.serverId,f.body,randomUUID());
     const server = new ServerService(f.registry,f.ops,f.states,true,true);
-    await expect(f.service.archive(f.adapter.serverId,f.body,randomUUID())).rejects.toMatchObject({ code:"OPERATION_CONFLICT" });
-    await expect(server.requestLifecycle(f.adapter.serverId,"start",randomUUID())).rejects.toMatchObject({ code:"OPERATION_CONFLICT" });
-    release(); expect((await complete(f.ops,op.id)).state).toBe("succeeded");
+    const waiting = await f.service.archive(f.adapter.serverId,f.body,randomUUID());
+    try {
+      expect(waiting).toMatchObject({ state:"queued",step:"waiting" });
+      await expect(server.requestLifecycle(f.adapter.serverId,"start",randomUUID())).rejects.toMatchObject({ code:"OPERATION_CONFLICT" });
+    } finally { release(); }
+    expect((await complete(f.ops,op.id)).state).toBe("succeeded");
+    expect(await complete(f.ops,waiting.id)).toMatchObject({ state:"failed",step:"waiting-rejected",error:{ code:"WORLD_REVISION_CONFLICT" } });
+    expect((await f.journal.scan()).records).toHaveLength(1);
+  });
+  it("rejects a queued archive whose session is revoked before dispatch", async () => {
+    const f = await fixture();
+    let release = () => {};
+    const pause = new Promise<void>(resolve => { release = resolve; });
+    let enter = () => {};
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const lease = f.ops.runExclusive(f.adapter.serverId, async () => { enter(); await pause; });
+    await entered;
+    let activeSession = true;
+    const admission = () => {
+      if (!activeSession) throw new DomainError(401, "AUTH_REQUIRED", "Session expired");
+      return undefined;
+    };
+    let operationId: string;
+    try {
+      const op = await f.service.archive(f.adapter.serverId, f.body, randomUUID(), admission);
+      expect(op.step).toBe("waiting");
+      operationId = op.id;
+      activeSession = false;
+    } finally { release(); await lease; }
+    expect(await complete(f.ops, operationId)).toMatchObject({ state:"failed",step:"waiting-rejected",error:{ code:"AUTH_REQUIRED" } });
+    expect((await f.journal.scan()).records).toHaveLength(0);
+    expect(f.stop).not.toHaveBeenCalled();
   });
   it("strict API rejects paths, coercion, missing intent/key and serves no-active-world inventory after restart",async () => {
     const f = await fixture(); const app = buildApp({ mode:"local",adapters:[f.adapter],managerRoot:f.manager,transactionJournal:f.journal,activeWorldState:f.states,operationStore:f.store,clock });

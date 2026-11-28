@@ -9,8 +9,9 @@ import { parseProperties, readBoundedRegularFile, SERVER_PROPERTIES_LIMIT, updat
 import type { RuntimeOperationContext } from "../infra/runtime-contract.js";
 import { worldIdentity, type ActiveWorldStateStore } from "./active-world-state-store.js";
 import type { BackupManifest, BackupService } from "./backup-service.js";
+import { backupDirectoryIdentity } from "./backup-identity.js";
 import { DomainError } from "./domain-errors.js";
-import type { OperationService } from "./operation-service.js";
+import type { OperationAdmission, OperationService } from "./operation-service.js";
 import type { TransactionJournalRecord, TransactionJournalStore } from "./transaction-journal.js";
 import { WorldCreatePlanService } from "./world-create-plan-service.js";
 import type { WorldImportUploadService } from "./world-import-upload-service.js";
@@ -29,7 +30,6 @@ export class WorldImportService {
     private readonly inject?: (point: string) => Promise<void>) {}
 
   async plan(serverId: string, body: WorldImportPlanRequest): Promise<WorldImportPlanResponse["data"]> {
-    if (this.operations.getServerState(serverId).activeOperationId) throw new DomainError(409,"OPERATION_CONFLICT","实例当前已有活动操作","operation-active");
     return this.uploads.withLease(async () => {
       const plan = await new WorldCreatePlanService(this.registry,this.operations).plan(serverId,{ name:body.name,seed:"" });
       if (!plan.worldRevision) throw conflict();
@@ -41,9 +41,15 @@ export class WorldImportService {
         fileCount:source.files.length,sizeBytes:source.sizeBytes,checksumSha256:source.checksumSha256,executionAvailable:true };
     });
   }
-  async importWorld(serverId: string, body: WorldImportRequest, key: string): Promise<Operation> {
-    return this.operations.requestBackup(serverId, key, JSON.stringify(body), (ctx) => this.uploads.withLease(() => this.execute(serverId, body, ctx)),
-      async () => { await this.uploads.withLease(() => this.check(serverId, body)); }, "world-import");
+  async importWorld(serverId: string, request: WorldImportRequest, key: string, admission?: OperationAdmission): Promise<Operation> {
+    const body = structuredClone(request);
+    let target: string | undefined;
+    return this.operations.requestQueuedWorldOperation(serverId, key, JSON.stringify(body),
+      ctx => this.uploads.withLease(() => this.execute(serverId, body, ctx, target)),
+      async () => { await this.uploads.withLease(() => this.check(serverId, body, target)); }, "world-import", admission, undefined, async () => {
+        const { adapter, plan } = await this.checkConfirmation(serverId, body);
+        target = await this.waitingTarget(adapter, plan.currentWorldName);
+      });
   }
   private async rootIdentity(adapter: LocalMinecraftServerAdapter): Promise<string> {
     await plainRestoreDirectory(adapter.plan.rootPath);
@@ -59,14 +65,22 @@ export class WorldImportService {
     if ((await lstat(file)).nlink !== 1) throw conflict();
     return readBoundedRegularFile(file, SERVER_PROPERTIES_LIMIT, "server.properties");
   }
-  private async check(serverId: string, body: WorldImportRequest) {
+  private async checkConfirmation(serverId: string, body: WorldImportRequest) {
     const plan = await new WorldCreatePlanService(this.registry, this.operations).plan(serverId, { name:body.name,seed:"" });
     const adapter = this.registry.getLocal(serverId)!;
     if (!plan.worldRevision || plan.worldRevision !== body.worldRevision || plan.currentWorldName !== body.confirmWorldName) throw conflict();
     const current = this.states.snapshot(serverId);
     if (current?.state !== "active" || current.levelName !== plan.currentWorldName || current.worldId !== worldIdentity(serverId, plan.currentWorldName)) throw conflict();
     if (plan.requiresStop && !body.allowStop) throw new DomainError(409, "SERVER_MUST_BE_STOPPED", "需要明确允许停服", "allow-stop-required");
-    const source = await this.uploads.validatedSource(serverId,body.uploadId,body.uploadRevision);
+    return { adapter, plan };
+  }
+  private async waitingTarget(adapter: LocalMinecraftServerAdapter, name: string): Promise<string> {
+    return `${await this.rootIdentity(adapter)}:${await backupDirectoryIdentity(path.join(adapter.plan.rootPath, name))}`;
+  }
+  private async check(serverId: string, body: WorldImportRequest, target?: string) {
+    const { adapter, plan } = await this.checkConfirmation(serverId, body);
+    if (target !== undefined && await this.waitingTarget(adapter, plan.currentWorldName) !== target) throw conflict();
+    const source = await this.uploads.validatedSource(serverId, body.uploadId, body.uploadRevision);
     return { adapter, plan, source };
   }
   private async checkpoint(record: TransactionJournalRecord, name: string, details?: { checksumSha256: string; resourceId?: string }): Promise<void> {
@@ -103,8 +117,8 @@ export class WorldImportService {
     try { await handle.writeFile(text, "utf8"); await handle.sync(); } finally { await handle.close(); }
     await syncRestoreDirectory(path.dirname(file));
   }
-  private async execute(serverId: string, body: WorldImportRequest, ctx: RuntimeOperationContext): Promise<void> {
-    const { adapter, plan, source } = await this.check(serverId, body);
+  private async execute(serverId: string, body: WorldImportRequest, ctx: RuntimeOperationContext, target?: string): Promise<void> {
+    const { adapter, plan, source } = await this.check(serverId, body, target);
     const before = await this.properties(adapter);
     const after = updatePropertiesText(before, { "level-name": body.name });
     const workspaceName = `.manager-world-import-${ctx.operationId}`;

@@ -24,10 +24,10 @@ export async function sealGenerationGenesis(managerRoot: string, initial: Proof,
 export async function sealGenerationCompletionAndGenesis(managerRoot: string, initial: Proof,
   observe: () => Promise<Proof>, authorize: () => undefined) {
   const completion = await sealGenerationCompletion(managerRoot, initial, observe, authorize);
-  return sealGenesisCore(managerRoot, await observe(), observe, authorize, completion);
+  return sealGenesisCore(managerRoot, undefined, observe, authorize, completion);
 }
 
-async function sealGenesisCore(managerRoot: string, initial: Proof,
+async function sealGenesisCore(managerRoot: string, initial: Proof | undefined,
   observe: () => Promise<Proof>, authorize: () => undefined,
   retained?: Awaited<ReturnType<typeof sealGenerationCompletion>>) {
   let source: Awaited<ReturnType<typeof readPrivatePropertiesFile>> | undefined;
@@ -37,10 +37,10 @@ async function sealGenesisCore(managerRoot: string, initial: Proof,
     if (result !== undefined) { void Promise.resolve(result).catch(() => undefined); throw fail(); }
   };
   try {
-    const expected = generationSlotProofDigest(initial), initialSlot = structuredClone(initial.slot);
+    const expected = initial && generationSlotProofDigest(initial), initialSlot = initial && structuredClone(initial.slot);
     guard(); const current = await observe(); guard();
-    if (current.slot.state !== "active" || generationSlotProofDigest(current) !== expected ||
-        JSON.stringify(current.slot) !== JSON.stringify(initialSlot) ||
+    if (current.slot.state !== "active" || (expected !== undefined &&
+        (generationSlotProofDigest(current) !== expected || JSON.stringify(current.slot) !== JSON.stringify(initialSlot))) ||
         !/^[a-z0-9][a-z0-9-]{0,62}$/u.test(current.serverId) ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(current.operationId)) throw fail();
     const directory = path.join(path.resolve(managerRoot), "active-worlds");
@@ -52,6 +52,7 @@ async function sealGenesisCore(managerRoot: string, initial: Proof,
     const originalCompletion = await readPrivatePropertiesFile(completionFile, 4096);
     const completedProof = inspectGenerationCompletion(originalCompletion.bytes);
     originalCompletion.bytes.fill(0); guard();
+    // In the combined path the retained completion binds this fresh proof.
     if (completedProof.proofDigest !== generationSlotProofDigest(current)) throw fail();
     const verified = retained ?? await sealGenerationCompletion(managerRoot, current, observe, authorize, { existingOnly: true }); guard();
     if (verified.serverId !== current.serverId || verified.operationId !== current.operationId ||

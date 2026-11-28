@@ -502,11 +502,30 @@ export const backupCreateRequestSchema = strictObject({
 });
 export type BackupCreateRequest = Static<typeof backupCreateRequestSchema>;
 
+const resticScheduleTargetSchema = strictObject({
+  repositoryId: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  directoryIdentity: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  worldId: worldLibraryEntrySchema.properties.worldId,
+});
+const resticBackupMetricsSchema = strictObject({
+  durationMs: Type.Integer({ minimum: 0 }),
+  processedBytes: Type.Integer({ minimum: 0 }),
+  transferredBytes: Type.Integer({ minimum: 0 }),
+});
+const legacyBackupMetricsSchema = strictObject({
+  durationMs: Type.Integer({ minimum: 0 }),
+  sizeBytes: Type.Integer({ minimum: 0 }),
+  wasRunning: Type.Boolean(),
+  worldId: Type.Optional(worldLibraryEntrySchema.properties.worldId),
+});
 export const backupScheduleSettingsSchema = strictObject({
   enabled: Type.Boolean(),
   localTime: Type.String({ pattern: "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }),
   timezone: Type.String({ minLength: 1, maxLength: 64 }),
-  allowStop: Type.Boolean()
+  allowStop: Type.Boolean(),
+  intervalMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 1440 })),
+  restic: Type.Optional(resticScheduleTargetSchema),
+  resticRetainCount: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
 });
 export type BackupScheduleSettings = Static<typeof backupScheduleSettingsSchema>;
 export const backupScheduleUpdateSchema = strictObject({
@@ -514,12 +533,28 @@ export const backupScheduleUpdateSchema = strictObject({
   settings: backupScheduleSettingsSchema
 });
 export type BackupScheduleUpdate = Static<typeof backupScheduleUpdateSchema>;
+export const backupScheduleRetentionReviewRequestSchema = strictObject({
+  revision: backupScheduleUpdateSchema.properties.revision,
+  confirm: Type.Literal(true),
+});
+export type BackupScheduleRetentionReviewRequest = Static<typeof backupScheduleRetentionReviewRequestSchema>;
 export const backupScheduleRunSchema = strictObject({
   id: Type.String({ pattern: "^[a-f0-9-]{36}$" }),
   localDate: Type.String({ pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }),
   timezone: Type.String({ minLength: 1, maxLength: 64 }),
   localTime: Type.String({ pattern: "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }),
   claimedAt: timestampSchema,
+  intervalMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 1440 })),
+  missedSlots: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  restic: Type.Optional(resticScheduleTargetSchema),
+  resticMetrics: Type.Optional(resticBackupMetricsSchema),
+  legacyMetrics: Type.Optional(legacyBackupMetricsSchema),
+  resticRetainCount: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+  resticRetention: Type.Optional(strictObject({
+    state: Type.Union([Type.Literal("pending"), Type.Literal("completed"), Type.Literal("blocked"), Type.Literal("unknown")]),
+    removed: Type.Integer({ minimum: 0, maximum: 32 }),
+    code: Type.Union([Type.String({ maxLength: 128 }), Type.Null()]),
+  })),
   operationId: Type.Union([Type.String({ pattern: "^[a-f0-9-]{36}$" }), Type.Null()]),
   state: Type.Union([Type.Literal("claimed"), Type.Literal("submitted"), Type.Literal("succeeded"), Type.Literal("failed"), Type.Literal("skipped"), Type.Literal("interrupted")]),
   code: Type.Union([Type.String({ maxLength: 128 }), Type.Null()])
@@ -527,6 +562,7 @@ export const backupScheduleRunSchema = strictObject({
 export type BackupScheduleRun = Static<typeof backupScheduleRunSchema>;
 export const backupScheduleResponseSchema = strictObject({
   data: strictObject({ revision: Type.String({ pattern: "^[a-f0-9]{64}$" }), settings: backupScheduleSettingsSchema,
+    resticRetentionReviewRequired: Type.Optional(Type.Literal(true)),
     runs: Type.Array(backupScheduleRunSchema, { maxItems: 30 }) }),
   meta: responseMetaSchema
 });
@@ -550,7 +586,8 @@ export const backupRetentionResponseSchema = strictObject({ data: strictObject({
 export type BackupRetentionResponse = Static<typeof backupRetentionResponseSchema>;
 
 export const backupsResponseSchema = strictObject({
-  data: strictObject({ items: Type.Array(backupInfoSchema, { maxItems: 1000 }), nextCursor: Type.Null() }),
+  data: strictObject({ items: Type.Array(backupInfoSchema, { maxItems: 1000 }), nextCursor: Type.Null(),
+    stageWorldAvailable: Type.Optional(Type.Literal(true)), directRestoreBlocked: Type.Optional(Type.Literal(true)) }),
   meta: responseMetaSchema
 });
 export type BackupsResponse = Static<typeof backupsResponseSchema>;
@@ -600,6 +637,65 @@ export const backupExportResponseSchema = strictObject({
 });
 export type BackupExportResponse = Static<typeof backupExportResponseSchema>;
 
+export const resticConnectSchema = strictObject({
+  directory: Type.String({ minLength: 3, maxLength: 1024 }),
+  password: Type.String({ minLength: 1, maxLength: 1024 }),
+  initialize: Type.Boolean(),
+});
+export const resticWorldRequestSchema = strictObject({ worldId: Type.String({ minLength: 1, maxLength: 80 }) });
+const resticRepositoryIdentitySchema = strictObject({
+  repositoryId: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  directoryIdentity: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+});
+export const resticBackupRequestSchema = strictObject({ ...resticWorldRequestSchema.properties,
+  expectedRepository: Type.Optional(resticRepositoryIdentitySchema) });
+export type ResticBackupRequest = Static<typeof resticBackupRequestSchema>;
+export const resticRestoreStageSchema = strictObject({ ...resticWorldRequestSchema.properties,
+  snapshotId: Type.String({ pattern: "^[a-f0-9]{64}$" }) });
+export const resticRestoreRequestSchema = strictObject({ ...resticRestoreStageSchema.properties,
+  mode: Type.Optional(Type.Union([Type.Literal("replace"), Type.Literal("independent")])) });
+export type ResticRestoreRequest = Static<typeof resticRestoreRequestSchema>;
+const resticExportIdSchema = Type.String({ pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" });
+export const resticExportResponseSchema = strictObject({
+  data: strictObject({ exportId: resticExportIdSchema }),
+  meta: responseMetaSchema,
+});
+export type ResticExportResponse = Static<typeof resticExportResponseSchema>;
+export const resticExportQuarantineRequestSchema = strictObject({ confirm: Type.Literal(true) });
+export const resticExportQuarantineResponseSchema = strictObject({
+  data: strictObject({ state: Type.Union([Type.Literal("quarantined"), Type.Literal("already-clear")]) }),
+  meta: responseMetaSchema,
+});
+export type ResticExportQuarantineResponse = Static<typeof resticExportQuarantineResponseSchema>;
+export const resticMaintenanceRequestSchema = strictObject({
+  action: Type.Union([Type.Literal("prune"), Type.Literal("verify")]),
+  ...resticRepositoryIdentitySchema.properties,
+  confirm: Type.Literal(true),
+});
+export const resticMaintenanceResponseSchema = strictObject({ data: strictObject({
+  state: Type.Union([Type.Literal("idle"), Type.Literal("pruning"), Type.Literal("checking"),
+    Type.Literal("completed"), Type.Literal("verified"), Type.Literal("inspection-required")]),
+  code: Type.Optional(Type.String({ pattern: "^[A-Z_]{1,64}$" })),
+}), meta: responseMetaSchema });
+export type ResticMaintenanceRequest = Static<typeof resticMaintenanceRequestSchema>;
+export type ResticMaintenanceResponse = Static<typeof resticMaintenanceResponseSchema>;
+export const resticStatusResponseSchema = strictObject({ data: strictObject({
+  configured: Type.Boolean(), connected: Type.Boolean(),
+  repositoryId: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
+  directoryIdentity: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
+}), meta: responseMetaSchema });
+export const resticSnapshotsResponseSchema = strictObject({ data: strictObject({
+  items: Type.Array(strictObject({ snapshotId: Type.String({ pattern: "^[a-f0-9]{64}$" }), createdAt: Type.String(),
+    origin: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("automatic"), Type.Literal("unknown")])),
+    parentId: Type.Union([Type.String(), Type.Null()]),
+    processedBytes: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+    transferredBytes: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+  })),
+}), meta: responseMetaSchema });
+export type ResticConnectRequest = Static<typeof resticConnectSchema>;
+export type ResticStatusResponse = Static<typeof resticStatusResponseSchema>;
+export type ResticSnapshotsResponse = Static<typeof resticSnapshotsResponseSchema>;
+
 export const errorDetailsSchema = strictObject({
   fieldErrors: Type.Optional(Type.Record(Type.String(), Type.Array(Type.String()))),
   reason: Type.Optional(Type.String({ minLength: 1, maxLength: 256 }))
@@ -619,6 +715,7 @@ export const serverParamsSchema = strictObject({
   serverId: Type.String({ pattern: "^[a-z0-9](?:[a-z0-9-]{0,62})$" })
 });
 export type ServerParams = Static<typeof serverParamsSchema>;
+export const resticExportParamsSchema = strictObject({ ...serverParamsSchema.properties, exportId: resticExportIdSchema });
 
 export const operationKindSchema = Type.Union([
   Type.Literal("start"),
@@ -660,6 +757,9 @@ export const operationSchema = strictObject({
     strictObject({
       resourceId: Type.Union([Type.String({ minLength: 1, maxLength: 128 }), Type.Null()]),
       rollbackAvailable: Type.Boolean(),
+      resticMetrics: Type.Optional(resticBackupMetricsSchema),
+      legacyMetrics: Type.Optional(legacyBackupMetricsSchema),
+      automaticResticTarget: Type.Optional(resticScheduleTargetSchema),
       restartRequired: Type.Optional(Type.Boolean())
     }),
     Type.Null()
@@ -673,6 +773,29 @@ export const operationSchema = strictObject({
   ])
 });
 export type Operation = Static<typeof operationSchema>;
+const queueItemsSchema = strictObject({
+  items: Type.Array(operationSchema, { maxItems: 5 }),
+});
+const worldTaskSchema = strictObject({
+  id: operationSchema.properties.id,
+  kind: operationKindSchema,
+  state: operationSchema.properties.state,
+  step: operationSchema.properties.step,
+  progress: operationSchema.properties.progress,
+  updatedAt: timestampSchema,
+  error: operationSchema.properties.error,
+  metrics: Type.Optional(resticBackupMetricsSchema),
+  legacyMetrics: Type.Optional(legacyBackupMetricsSchema),
+});
+export type WorldTask = Static<typeof worldTaskSchema>;
+export const worldOperationQueueResponseSchema = strictObject({ data: strictObject({
+  ...queueItemsSchema.properties,
+  active: Type.Optional(Type.Union([worldTaskSchema, Type.Null()])),
+  recent: Type.Optional(Type.Array(worldTaskSchema, { maxItems: 20 })),
+}), meta: responseMetaSchema });
+export type WorldOperationQueueResponse = Static<typeof worldOperationQueueResponseSchema>;
+export const resticQueueResponseSchema = strictObject({ data: queueItemsSchema, meta: responseMetaSchema });
+export type ResticQueueResponse = Static<typeof resticQueueResponseSchema>;
 
 export const logEntrySchema = strictObject({
   id: Type.String({ minLength: 1, maxLength: 128 }),
@@ -868,12 +991,13 @@ export const wsMessageSchema = Type.Union([
 ]);
 export type WsMessage = Static<typeof wsMessageSchema>;
 
+export const BACKUP_RESTORE_MAX_BYTES = 2 * 1024 ** 3;
 export const worldImportUploadResponseSchema = strictObject({
   data: strictObject({
     id: Type.String({ pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" }), serverId: Type.String({ minLength: 1, maxLength: 63 }),
     minecraftVersion: Type.String({ minLength: 1, maxLength: 128 }),
     fileCount: Type.Integer({ minimum: 1, maximum: 10_000 }),
-    sizeBytes: Type.Integer({ minimum: 1, maximum: 512 * 1024 ** 2 }),
+    sizeBytes: Type.Integer({ minimum: 1, maximum: BACKUP_RESTORE_MAX_BYTES }),
     checksumSha256: Type.String({ pattern: "^[0-9a-f]{64}$" }),
     state: Type.Literal("validated"), executionAvailable: Type.Literal(false)
   }), meta: responseMetaSchema
@@ -881,11 +1005,18 @@ export const worldImportUploadResponseSchema = strictObject({
 export type WorldImportUploadResponse = Static<typeof worldImportUploadResponseSchema>;
 
 const uploadIdSchema = Type.String({ pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" });
+export const stagedBackupSourceSchema = Type.Union([
+  strictObject({ engine: Type.Literal("legacy"), backupId: uploadIdSchema }),
+  strictObject({ engine: Type.Literal("restic"), worldId: resticWorldRequestSchema.properties.worldId,
+    snapshotId: resticRestoreStageSchema.properties.snapshotId }),
+]);
+export type StagedBackupSource = Static<typeof stagedBackupSourceSchema>;
 export const worldImportUploadParamsSchema = strictObject({ serverId: Type.String({ pattern: "^[a-z0-9](?:[a-z0-9-]{0,62})$" }), uploadId: uploadIdSchema });
 export const worldImportUploadsResponseSchema = strictObject({ data: strictObject({
   items: Type.Array(strictObject({ id: uploadIdSchema,
     state: Type.Union([Type.Literal("validated"), Type.Literal("incomplete"), Type.Literal("identity-unverified"), Type.Literal("consumed")]),
     discardAllowed: Type.Boolean(), revision: Type.String({ pattern: "^[0-9a-f]{64}$" }), importOperationId: Type.Optional(uploadIdSchema),
+    backupSource: Type.Optional(stagedBackupSourceSchema),
     lifecycle: Type.Optional(Type.Union([Type.Literal("receiving"), Type.Literal("failed"), Type.Literal("validated"), Type.Literal("discard-pending"), Type.Literal("requires-inspection")])),
     expiresAt: Type.Optional(Type.String({ pattern: "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}Z$" }))
   }), { maxItems: 3 }), occupiedSlots: Type.Integer({ minimum: 0, maximum: 3 }), limit: Type.Literal(3)
@@ -941,9 +1072,26 @@ export const worldReplacementPlanResponseSchema = strictObject({ data: strictObj
 }), meta: responseMetaSchema });
 export type WorldReplacementPlanResponse = Static<typeof worldReplacementPlanResponseSchema>;
 export const worldReplacementVerificationRequestSchema = strictObject({
-  operationId: uploadIdSchema, intent: Type.Literal("confirm-current-state")
+  operationId: uploadIdSchema, intent: Type.Union([Type.Literal("confirm-current-state"), Type.Literal("confirm-rollback-predecessor")])
 });
 export type WorldReplacementVerificationRequest = Static<typeof worldReplacementVerificationRequestSchema>;
+export const pendingRollbackPredecessorResponseSchema = strictObject({
+  data: Type.Union([Type.Null(), strictObject({ operationId: uploadIdSchema, worldId: worldLibraryEntrySchema.properties.worldId })]),
+  meta: responseMetaSchema
+});
+export type PendingRollbackPredecessorResponse = Static<typeof pendingRollbackPredecessorResponseSchema>;
+export const worldReplacementInspectionRequestSchema = strictObject({ operationId: uploadIdSchema });
+export const worldReplacementRollbackRequestSchema = strictObject({
+  operationId: uploadIdSchema, originalWorldId: worldLibraryEntrySchema.properties.worldId,
+  worldName: Type.String({ minLength: 1, maxLength: 128 }), guardBackupId: uploadIdSchema
+});
+export type WorldReplacementRollbackRequest = Static<typeof worldReplacementRollbackRequestSchema>;
+export const worldReplacementInspectionResponseSchema = strictObject({
+  data: strictObject({ operationId: uploadIdSchema, state: Type.Literal("preserved-before-install"),
+    originalWorldId: worldLibraryEntrySchema.properties.worldId, worldName: Type.String({ minLength: 1, maxLength: 128 }),
+    guardBackupId: uploadIdSchema }), meta: responseMetaSchema,
+});
+export type WorldReplacementInspectionResponse = Static<typeof worldReplacementInspectionResponseSchema>;
 
 export const worldActivationPlanRequestSchema = strictObject({ worldId: worldLibraryEntrySchema.properties.worldId });
 export type WorldActivationPlanRequest = Static<typeof worldActivationPlanRequestSchema>;

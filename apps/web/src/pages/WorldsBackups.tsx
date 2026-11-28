@@ -1,11 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BackupInfo, ServersResponse } from '@mcsm/contracts';
 import { AlertTriangle, Archive, DatabaseBackup, Download, RefreshCw } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import { ApiClientError, api, errorMessage, shouldRetry } from '../api';
 import { authState } from '../authState';
 import { EmptyState, ErrorState, PageHeading } from '../components/Ui';
+import { formatBytes } from '../format';
+import { number } from '../i18n';
+import { localizeClientError } from '../i18n/error-presentation';
+import { readableReadinessReason } from '../readiness';
 import { RestoreAction, RestoreHistory } from './RestoreAction';
 import { WorldCreatePlan } from './WorldCreatePlan';
 import { WorldGeneration } from './WorldGeneration';
@@ -14,14 +19,80 @@ import { WorldLibraryList } from './WorldLibraryList';
 import { WorldArchiveAction, WorldArchiveList } from './WorldArchiveAction';
 import { BackupSchedule } from './BackupSchedule';
 import { BackupRetention } from './BackupRetention';
+import { ResticBackups } from './ResticBackups';
+import { restoreStagingErrorKey } from './world-operation-status';
+import { WorldOperationQueue } from './WorldOperationQueue';
 
 type Server = ServersResponse['data']['items'][number];
-const metricText = (metric: { status: string; value: unknown }) => metric.status === 'unavailable' ? '不可用' : String(metric.value);
-const sizeText = (value: number) => value < 1024 ** 3 ? `${(value / 1024 ** 2).toFixed(1)} MB` : `${(value / 1024 ** 3).toFixed(2)} GB`;
+const workspaceTabs = ['worlds', 'import', 'schedule', 'history'] as const;
+type WorkspaceTab = (typeof workspaceTabs)[number];
+
+export function WorldsBackupsWorkspace({ server, initialTab }: { server: Server | undefined; initialTab: WorkspaceTab }) {
+  const { t } = useTranslation();
+  const [params, setParams] = useSearchParams();
+  const id = useId();
+  const active = workspaceTabs.find(tab => tab === params.get('tab')) ?? initialTab;
+  const [visited, setVisited] = useState<ReadonlySet<WorkspaceTab>>(() => new Set([active]));
+  const [stagedBackup, setStagedBackup] = useState<string | null>(null);
+  const tabs = useRef<Partial<Record<WorkspaceTab, HTMLButtonElement | null>>>({});
+  useEffect(() => setVisited(previous => previous.has(active) ? previous : new Set([...previous, active])), [active]);
+  const select = (tab: WorkspaceTab) => {
+    if (active === tab) return;
+    setParams(previous => {
+      const next = new URLSearchParams(previous);
+      if (tab === initialTab) next.delete('tab'); else next.set('tab', tab);
+      return next;
+    });
+  };
+  const navigate = (event: KeyboardEvent<HTMLButtonElement>, tab: WorkspaceTab) => {
+    const index = workspaceTabs.indexOf(tab);
+    const next = event.key === 'Home' ? workspaceTabs[0] : event.key === 'End' ? workspaceTabs[3] :
+      event.key === 'ArrowRight' ? workspaceTabs[(index + 1) % workspaceTabs.length] :
+        event.key === 'ArrowLeft' ? workspaceTabs[(index + workspaceTabs.length - 1) % workspaceTabs.length] : undefined;
+    if (!next) return;
+    event.preventDefault();
+    select(next);
+    tabs.current[next]?.focus();
+  };
+  const resticSupported = server?.server.type === 'vanilla' && server.server.minecraftVersion === '26.3';
+  const renderPanel = (tab: WorkspaceTab) => {
+    if (!server) return <EmptyState title={t('worldwork.noServer')} description={t('worldwork.selectServer')} />;
+    switch (tab) {
+      case 'worlds':
+        return <WorldsPage server={server} embedded />;
+      case 'import':
+        return server.capabilities.worlds ? <WorldImportUpload serverId={server.server.id} recoveryRequired={server.status.recoveryRequired}
+          preferredUploadId={stagedBackup} visible={active === 'import'} /> :
+          <EmptyState title={t('worldwork.importUnavailable')} description={t('worldwork.importUnavailableHelp')} />;
+      case 'schedule':
+        return <>
+          {resticSupported ? <ResticBackups serverId={server.server.id} stopped={false} section="repository" /> : null}
+          <BackupSchedule serverId={server.server.id} resticSupported={resticSupported} />
+          <BackupRetention serverId={server.server.id} />
+          <p className="muted">{t('worldwork.hotBackupPending')}</p>
+        </>;
+      case 'history':
+        return <BackupsPage server={server} embedded onLegacyStage={uploadId => { setStagedBackup(uploadId); select('import'); }}
+          onInspectStaging={() => select('import')} />;
+    }
+  };
+  return <div className="page-stack">
+    <PageHeading title={t('worldwork.title')} {...(server ? { description: [server.server.name, server.server.minecraftVersion].filter(Boolean).join(' · ') } : {})} />
+    <div className="world-workspace-tabs" role="tablist" aria-label={t('worldwork.title')}>
+      {workspaceTabs.map(tab => <button key={tab} ref={node => { tabs.current[tab] = node; }} type="button" className="button button--secondary"
+        id={`${id}-${tab}-tab`} role="tab" aria-controls={`${id}-${tab}-panel`} aria-selected={active === tab} tabIndex={active === tab ? 0 : -1}
+        onClick={() => select(tab)} onKeyDown={event => navigate(event, tab)}>{t(`worldwork.tab.${tab}`)}</button>)}
+    </div>
+    {workspaceTabs.map(tab => <div key={tab} id={`${id}-${tab}-panel`} role="tabpanel" aria-labelledby={`${id}-${tab}-tab`} hidden={active !== tab}>
+      {(active === tab || visited.has(tab)) ? <div className="page-stack">{renderPanel(tab)}</div> : null}
+    </div>)}
+  </div>;
+}
 const PENDING_BACKUP_TTL_MS = 24 * 60 * 60 * 1_000;
 type PendingBackup = { key: string; serverId: string; savedAt: number; body: { scope: 'world-set'; allowStop: boolean; label?: string } };
 
 function BackupDownload({ serverId, backup }: { serverId: string; backup: BackupInfo }) {
+  const { t } = useTranslation();
   const storageKey = `mcsm.pendingExport.${serverId}.${backup.id}`;
   const [key, setKey] = useState(() => {
     const saved = sessionStorage.getItem(storageKey);
@@ -51,12 +122,12 @@ function BackupDownload({ serverId, backup }: { serverId: string; backup: Backup
       link.current.click();
     }
   }, [ready, operationId, storageKey]);
-  if (backup.scope !== 'world-set') return <p className="muted">私有服务端快照禁止下载</p>;
+  if (backup.scope !== 'world-set') return <p className="muted">{t('worldwork.privateDownload')}</p>;
   const failed = ['failed', 'interrupted'].includes(operation.data?.data.state ?? '');
   const busy = mutation.isPending || (Boolean(operationId) && !succeeded && !failed && !operation.isError);
   const message = mutation.isError ? errorMessage(mutation.error) : operation.isError ? errorMessage(operation.error)
     : status.isError ? errorMessage(status.error) : operation.data?.data.error?.message;
-  const state = message || failed ? 'Failed' : ready ? 'Ready' : operation.data?.data.step === 'scanning' ? 'Scanning' : busy || succeeded ? 'Exporting' : 'Available';
+  const state = message || failed ? 'failed' : ready ? 'ready' : operation.data?.data.step === 'scanning' ? 'scanning' : busy || succeeded ? 'exporting' : 'available';
   const start = () => {
     const requestKey = succeeded || failed || (mutation.error instanceof ApiClientError && mutation.error.kind === 'http' && mutation.error.code !== 'OPERATION_CONFLICT')
       ? crypto.randomUUID() : key ?? crypto.randomUUID();
@@ -65,37 +136,56 @@ function BackupDownload({ serverId, backup }: { serverId: string; backup: Backup
     mutation.mutate(requestKey);
   };
   return <div className="page-stack">
-    <span className="phase-badge" role="status">{state}</span>
-    {!ready ? <button className="button button--secondary" disabled={busy} onClick={start}><Download size={15} />{busy ? '正在校验并导出…' : key && !failed ? '用相同请求确认导出' : 'Download World Set'}</button> : null}
-    {ready ? <><a className="button button--secondary" ref={link} href={api.backupDownloadUrl(serverId, backup.id)} download><Download size={15} />下载世界备份</a><p className="muted">Ready 表示导出已校验。下载由浏览器管理，请在下载列表确认完成；页面无法确认传输结果。失败可重新校验后重试。</p><button className="button button--secondary" disabled={busy} onClick={start}><RefreshCw size={15} />重新校验并下载</button></> : null}
+    <span className="phase-badge" role="status">{t(`worldwork.export.${state}`)}</span>
+    {!ready ? <button className="button button--secondary" disabled={busy} onClick={start}><Download size={15} />{t(busy ? 'worldwork.export.busy' : key && !failed ? 'worldwork.export.retry' : 'worldwork.export.prepare')}</button> : null}
+    {ready ? <><a className="button button--secondary" ref={link} href={api.backupDownloadUrl(serverId, backup.id)} download><Download size={15} />{t('worldwork.export.download')}</a><p className="muted">{t('worldwork.export.downloadHelp')}</p><button className="button button--secondary" disabled={busy} onClick={start}><RefreshCw size={15} />{t('worldwork.export.recheck')}</button></> : null}
     {message ? <p className="inline-warning" role="alert">{message}</p> : null}
   </div>;
 }
 
-export function WorldsPage({ server }: { server: Server | undefined }) {
+export function WorldsPage({ server, embedded = false }: { server: Server | undefined; embedded?: boolean }) {
   const { t } = useTranslation();
   const auth = useSyncExternalStore(authState.subscribe, authState.snapshot);
   const query = useQuery({ queryKey: ['worlds', server?.server.id], queryFn: ({ signal }) => api.worlds(server!.server.id, signal), enabled: Boolean(server), retry: shouldRetry });
   const localWorlds = Boolean(server?.capabilities.worlds && query.data?.meta.mode === 'local');
+  const metricText = <T extends string | number>(metric: { status: string; value: T | null }, format: (value: T) => string = String) =>
+    metric.status === 'unavailable' || metric.value === null ? t('worldwork.unavailable') : format(metric.value);
+  const propertyOption = (value: string) => t(`property.option.${value}`);
+  const worldChanges = server?.readiness.worldChanges;
+  const archiveAvailable = Boolean(worldChanges?.allowed || (worldChanges?.reason === 'operation-active' &&
+    server?.server.type === 'vanilla' && server.capabilities.backup && !server.status.recoveryRequired &&
+    ((server.status.state === 'stopped' && server.status.ownership === 'none') ||
+      (server.status.state === 'running' && server.status.ownership === 'managed'))));
   return <div className="page-stack">
-    <PageHeading eyebrow="WORLD INVENTORY" title="Worlds" description="读取当前 Vanilla 世界及可确认的元数据。世界写入、导入与恢复仍受后续事务阶段控制。" />
-    {!server ? <EmptyState title="尚无服务器实例" description="接入本地服务器后显示世界信息。" /> : query.isPending ? <p className="muted">正在读取世界目录…</p> : query.isError ? <ErrorState description={errorMessage(query.error)} retry={() => void query.refetch()} /> : query.data?.data.items.length ? query.data.data.items.map((world) => <section className="resource-card" key={world.worldId}>
-      <div className="resource-card__heading"><div><span className="eyebrow">{world.active ? 'ACTIVE WORLD' : 'WORLD'}</span><h2>{world.name.status === 'unavailable' ? world.worldId : world.name.value}</h2></div><span className="phase-badge">{world.active ? '当前世界' : '只读'}</span></div>
-      <dl className="resource-grid"><div><dt>Minecraft 版本</dt><dd>{metricText(world.minecraftVersion)}</dd></div><div><dt>Seed</dt><dd>{metricText(world.seed)}</dd></div><div><dt>占用空间</dt><dd>{world.sizeBytes.status === 'unavailable' ? '不可用' : sizeText(world.sizeBytes.value as number)}</dd></div><div><dt>难度 / 模式</dt><dd>{metricText(world.difficulty)} / {metricText(world.gameMode)}</dd></div><div><dt>维度</dt><dd>{world.dimensions.map((item) => item.kind).join(' · ')}</dd></div><div><dt>视距 / 模拟距离</dt><dd>{metricText(world.viewDistance)} / {metricText(world.simulationDistance)}</dd></div></dl>
-    </section>) : <EmptyState title="未发现可管理的世界" description="后端没有返回可确认的世界目录。" />}
-    {server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldArchiveAction key={`archive-${server.server.id}`} serverId={server.server.id} world={query.data.data.items.find((world) => world.active)} running={server.status.state === 'running'} allowed={Boolean(server.readiness.worldChanges?.allowed)} /> : null}
+    {!embedded ? <PageHeading title={t('worldwork.tab.worlds')} description={t('worldwork.inventoryDescription')} /> : null}
+    {!server ? <EmptyState title={t('worldwork.noServer')} description={t('worldwork.selectServer')} /> : query.isPending ? <p className="muted">{t('worldwork.worldLoading')}</p> : query.isError ? <ErrorState description={errorMessage(query.error)} retry={() => void query.refetch()} /> : query.data?.data.items.length ? query.data.data.items.map((world) => <section className="resource-card" key={world.worldId}>
+      <div className="resource-card__heading"><h2>{world.name.status === 'unavailable' ? world.worldId : world.name.value}</h2><span className="phase-badge">{t(world.active ? 'worldwork.activeWorld' : 'common.readOnly')}</span></div>
+      <dl className="resource-grid">
+        <div><dt>{t('worldwork.version')}</dt><dd>{metricText(world.minecraftVersion)}</dd></div>
+        <div><dt>{t('worldwork.seed')}</dt><dd>{metricText(world.seed)}</dd></div>
+        <div><dt>{t('worldwork.size')}</dt><dd>{metricText(world.sizeBytes, formatBytes)}</dd></div>
+        <div><dt>{t('worldwork.difficultyMode')}</dt><dd>{metricText(world.difficulty, propertyOption)} / {metricText(world.gameMode, propertyOption)}</dd></div>
+        <div><dt>{t('worldwork.dimensions')}</dt><dd>{world.dimensions.map(item => item.kind === 'custom' ? item.id : t(`worldwork.dimension.${item.kind}`)).join(' · ')}</dd></div>
+        <div><dt>{t('worldwork.viewDistances')}</dt><dd>{metricText(world.viewDistance, number)} / {metricText(world.simulationDistance, number)}</dd></div>
+      </dl>
+    </section>) : <EmptyState title={t('worldwork.noWorld')} description={t('worldwork.noWorldHelp')} />}
+    {server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldArchiveAction key={`archive-${server.server.id}`} serverId={server.server.id} world={query.data.data.items.find((world) => world.active)} running={server.status.state === 'running'} allowed={archiveAvailable} /> : null}
     {localWorlds ? <p className="inline-warning"><strong>{t('worldv2.beta.label')}</strong> {t('worldv2.beta.limits')}</p> : null}
-    {server?.capabilities.worlds ? <WorldCreatePlan key={server.server.id} serverId={server.server.id} /> : null}
+    {!embedded && server && localWorlds ? <WorldOperationQueue key={`world-queue-${server.server.id}`} serverId={server.server.id} /> : null}
+    {server?.capabilities.worlds ? <WorldCreatePlan key={`create-${server.server.id}`} serverId={server.server.id} /> : null}
     {server && localWorlds ? <WorldGeneration serverId={server.server.id}
       available={auth.phase === 'authenticated' && server.server.type === 'vanilla' && server.server.minecraftVersion === '26.3'} /> : null}
     {server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldLibraryList key={`library-${server.server.id}`} serverId={server.server.id} /> : null}
-    {server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldImportUpload key={`import-${server.server.id}`} serverId={server.server.id} /> : null}
+    {!embedded && server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldImportUpload key={`import-${server.server.id}`} serverId={server.server.id} recoveryRequired={server.status.recoveryRequired} /> : null}
     {server?.capabilities.worlds && query.data?.meta.mode === 'local' ? <WorldArchiveList serverId={server.server.id} /> : null}
-    <p className="muted">当前支持 Vanilla 世界集盘点、新建、ZIP 导入与归档。创建和导入完成后保持停服，由你另行启动。归档后无活动世界，启动和重启被拒绝；重新激活归档世界需人工恢复流程，当前没有自动恢复入口。</p>
+    <p className="muted">{t('worldwork.worldHelp')}</p>
   </div>;
 }
 
-export function BackupsPage({ server }: { server: Server | undefined }) {
+export function BackupsPage({ server, embedded = false, onLegacyStage, onInspectStaging }: {
+  server: Server | undefined; embedded?: boolean; onLegacyStage?: (uploadId: string) => void; onInspectStaging?: () => void;
+}) {
+  const { t, i18n } = useTranslation();
   const [allowStop, setAllowStop] = useState(false);
   const [label, setLabel] = useState('');
   const [pendingSubmission, setPendingSubmission] = useState<PendingBackup | null>(null);
@@ -128,12 +218,18 @@ export function BackupsPage({ server }: { server: Server | undefined }) {
     } catch { sessionStorage.removeItem(storageKey); setPendingSubmission(null); setExpiredPending(false); }
   }, [server?.server.id]);
   const list = useQuery({ queryKey: ['backups', server?.server.id], queryFn: ({ signal }) => api.backups(server!.server.id, signal), enabled: Boolean(server), retry: shouldRetry });
+  const stageLegacy = useMutation({
+    retry: false,
+    mutationFn: ({ serverId, backupId }: { serverId: string; backupId: string }) => api.stageLegacyBackup(serverId, backupId),
+    onSuccess: ({ data }, { serverId }) => { if (server?.server.id === serverId) onLegacyStage?.(data.id); },
+  });
   const mutation = useMutation({
     mutationFn: (submission: NonNullable<typeof pendingSubmission>) => api.createBackup(submission.serverId, submission.body, submission.key),
     onSuccess: async (_data, submission) => {
       sessionStorage.removeItem(`mcsm.pendingBackup.${submission.serverId}`);
       setPendingSubmission(null); setLabel(''); setExpiredPending(false);
-      await client.invalidateQueries({ queryKey: ['backups', submission.serverId] });
+      await Promise.all([client.invalidateQueries({ queryKey: ['backups', submission.serverId] }),
+        client.invalidateQueries({ queryKey: ['world-operation-queue', submission.serverId] })]);
     },
     onError: (error, submission) => {
       const definitiveRejection = error instanceof ApiClientError && error.kind === 'http' &&
@@ -144,26 +240,33 @@ export function BackupsPage({ server }: { server: Server | undefined }) {
       }
     },
   });
-  const operationId = mutation.data?.data.operation.id;
+  const submittedOperation = mutation.variables?.serverId === server?.server.id ? mutation.data?.data.operation : undefined;
+  const operationId = submittedOperation?.id;
   const operationQuery = useQuery({
     queryKey: ['operation', operationId], queryFn: ({ signal }) => api.operation(operationId!, signal),
     enabled: Boolean(operationId), retry: shouldRetry,
-    refetchInterval: (query) => ['succeeded', 'failed', 'interrupted'].includes(query.state.data?.data.state ?? '') ? false : 1_000,
+    refetchInterval: (query) => ['succeeded', 'failed', 'interrupted'].includes(query.state.data?.data.state ?? '') ? false : 500,
   });
   useEffect(() => {
     if (operationQuery.data?.data.state === 'succeeded') void client.invalidateQueries({ queryKey: ['backups', server?.server.id] });
   }, [client, operationQuery.data?.data.state, server?.server.id]);
   const isRunning = server?.status.state === 'running';
+  const canQueueBackup = server?.readiness.backup.reason === 'operation-active' && server.server.type === 'vanilla' &&
+    !server.status.recoveryRequired && ((server.status.state === 'stopped' && server.status.ownership === 'none') ||
+      (isRunning && server.status.ownership === 'managed'));
   const backupDisabledReason = !server?.capabilities.backup
-    ? '此服务端未声明备份能力'
-    : !server.readiness.backup.allowed ? server.readiness.backup.reason ?? '当前状态不能安全备份' : null;
+    ? t('worldwork.backup.unsupported')
+    : !server.readiness.backup.allowed && !canQueueBackup ? readableReadinessReason(server.readiness.backup.reason) : null;
+  const operation = operationQuery.data?.data ?? submittedOperation;
+  const operationError = operation?.error ? localizeClientError(operation.error.message, operation.error.code) :
+    operationQuery.isError ? errorMessage(operationQuery.error) : null;
   const hasPendingForSelected = Boolean(server && pendingSubmission?.serverId === server.server.id);
   const startBackup = () => {
     if (pendingSubmission && Date.now() - pendingSubmission.savedAt >= PENDING_BACKUP_TTL_MS) {
       sessionStorage.removeItem(`mcsm.pendingBackup.${pendingSubmission.serverId}`);
       setPendingSubmission(null); setExpiredPending(true); return;
     }
-    if (isRunning && !hasPendingForSelected && (!allowStop || !window.confirm('创建一致性备份会停止当前由管理器启动的服务器，完成后再尝试启动。是否继续？'))) return;
+    if (isRunning && !hasPendingForSelected && (!allowStop || !window.confirm(t('worldwork.backup.confirmStop')))) return;
     if (!server) return;
     const existing = pendingSubmission?.serverId === server.server.id ? pendingSubmission : null;
     const submission = existing ?? {
@@ -176,32 +279,84 @@ export function BackupsPage({ server }: { server: Server | undefined }) {
     }
     mutation.mutate(submission);
   };
+  const localWorkspace = embedded || list.data?.meta.mode === 'local';
+  const showRestic = server?.server.type === 'vanilla' && server.server.minecraftVersion === '26.3' && localWorkspace;
+  const combinedHistory = embedded && showRestic;
+  const stageAvailable = combinedHistory && !!onLegacyStage && list.data?.data.stageWorldAvailable === true;
+  const directRestoreBlocked = list.data?.data.directRestoreBlocked === true;
+  const stopped = server?.status.state === 'stopped' && server.status.ownership === 'none' && !server.status.recoveryRequired;
+  const legacyRows = server ? (list.data?.data.items ?? []).map(backup => ({
+    id: `legacy:${backup.id}`, createdAt: backup.createdAt, content: <section className="resource-card backup-row">
+      <div>
+        <span className="eyebrow">{combinedHistory ? <>{t('worldwork.backup.legacyEngine')}{' · '}</> : null}
+          {t(backup.scope === 'server-snapshot' ? 'worldwork.backup.private' : backup.pinned ? 'worldwork.backup.protected' :
+          backup.kind === 'auto' ? 'worldwork.backup.scheduled' : 'worldwork.backup.manual')}</span>
+        <h3>{backup.label ?? new Date(backup.createdAt).toLocaleString(i18n.language)}</h3>
+        <p>{combinedHistory && backup.label ? <><time dateTime={backup.createdAt}>{new Date(backup.createdAt).toLocaleString(i18n.language)}</time>{' · '}</> : null}
+          {backup.minecraftVersion ?? t('worldwork.backup.unknownVersion')} · {t('worldwork.backup.files', { count: backup.fileCount, formatted: number(backup.fileCount) })} · {formatBytes(backup.sizeBytes)}
+          {stageAvailable && backup.scope === 'world-set' ? <> · <code title={backup.id}>{backup.id.slice(0, 8)}</code></> : null}</p>
+      </div><span className="phase-badge">{t('worldwork.backup.checksum')}</span>
+      <BackupDownload key={`${server.server.id}.${backup.id}`} serverId={server.server.id} backup={backup} />
+      {backup.scope === 'world-set' ? <div className="page-stack">
+        {stageAvailable ? <button type="button" className="button button--secondary" disabled={!stopped || stageLegacy.isPending}
+          onClick={() => stageLegacy.mutate({ serverId: server.server.id, backupId: backup.id })}>{t('worldwork.backup.stageLegacy')}</button> : null}
+        {directRestoreBlocked ? <p>{t(stageAvailable ? 'worldwork.backup.stagedRestoreRequired' : 'worldwork.backup.restoreUnavailable')}</p> :
+          stageAvailable ? <details>
+          <summary>{t('worldwork.backup.directLegacy')}</summary>
+          <RestoreAction serverId={server.server.id} resourceId={backup.id} />
+        </details> : <RestoreAction serverId={server.server.id} resourceId={backup.id} />}
+      </div> : null}
+    </section>,
+  })) : [];
+  const legacyNotice = !server ? <EmptyState title={t('worldwork.noServer')} description={t('worldwork.selectServer')} /> :
+    list.isPending ? <p className="muted">{t('worldwork.backup.loading')}</p> :
+    list.isError ? <ErrorState description={errorMessage(list.error)} retry={() => void list.refetch()} /> :
+    legacyRows.length ? null : combinedHistory ? <p>{t('worldwork.backup.legacyNone')}</p> :
+    <EmptyState title={t('worldwork.backup.empty')} description={t('worldwork.backup.emptyHelp')} />;
+  const refreshLegacy = () => void list.refetch();
+  const stageErrorKey = restoreStagingErrorKey(stageLegacy.error);
   return <div className="page-stack">
-    <PageHeading eyebrow="LOCAL SNAPSHOTS" title="Backups" description="创建并校验 Vanilla 世界集快照。运行中的受管实例只有在你明确允许停服后才会操作。" />
-    {server && list.data?.meta.mode === 'local' ? <BackupSchedule key={`schedule-${server.server.id}`} serverId={server.server.id} /> : null}
-    {server && list.data?.meta.mode === 'local' ? <BackupRetention key={`retention-${server.server.id}`} serverId={server.server.id} /> : null}
+    {!embedded ? <PageHeading title={t('nav.backups')} description={t('worldwork.backup.description')} /> : null}
+    {showRestic && server
+      ? <ResticBackups key={`restic-${server.server.id}`} serverId={server.server.id}
+        section={embedded ? 'snapshots' : 'all'}
+        {...(combinedHistory ? { legacyHistory: { rows: legacyRows, notice: legacyNotice, fetching: list.isFetching, refresh: refreshLegacy } } : {})}
+        {...(onInspectStaging ? { onInspectStaging } : {})}
+        stopped={stopped} /> : null}
+    {stageLegacy.isPending ? <p role="status">{t('worldv2.checking')}</p> : null}
+    {stageLegacy.isError && stageLegacy.variables?.serverId === server?.server.id ?
+      <div className="page-stack"><p role="alert">{stageErrorKey ? t(stageErrorKey) : errorMessage(stageLegacy.error)}</p>
+        {onInspectStaging ? <button type="button" className="button button--secondary" onClick={onInspectStaging}>{t('worldwork.backup.inspectStaging')}</button> : null}
+      </div> : null}
+    {server && localWorkspace ? <WorldOperationQueue key={`backup-queue-${server.server.id}`} serverId={server.server.id} /> : null}
+    {embedded && server?.server.type === 'vanilla' ?
+      <BackupSchedule key={`schedule-history-${server.server.id}`} serverId={server.server.id} historyOnly /> : null}
+    {!embedded && server && list.data?.meta.mode === 'local' ? <BackupSchedule key={`schedule-${server.server.id}`} serverId={server.server.id}
+      resticSupported={server.server.type === 'vanilla' && server.server.minecraftVersion === '26.3'} /> : null}
+    {!embedded && server && list.data?.meta.mode === 'local' ? <BackupRetention key={`retention-${server.server.id}`} serverId={server.server.id} /> : null}
     <section className="resource-card backup-create">
-      <div className="resource-card__heading"><div><span className="eyebrow">MANUAL BACKUP</span><h2><DatabaseBackup size={19} /> 创建世界备份</h2></div><span className="phase-badge">world-set</span></div>
-      <label className="field-label">备份备注<input value={label} maxLength={128} disabled={Boolean(pendingSubmission)} placeholder="例如：大型改动前" onChange={(event) => setLabel(event.target.value)} /></label>
-      {expiredPending ? <p className="inline-warning"><AlertTriangle size={16} />未确认的备份请求已超过 24 小时有效期，不能安全复用。请检查备份列表；如需继续，请重新发起并确认一条新请求。</p> : null}
-      {isRunning ? <label className="checkbox-line"><input type="checkbox" checked={allowStop} onChange={(event) => setAllowStop(event.target.checked)} />我允许管理器停止并在备份后尝试重新启动此实例</label> : null}
-      {backupDisabledReason || server?.status.recoveryRequired ? <p className="inline-warning"><AlertTriangle size={16} />{backupDisabledReason ?? '实例处于恢复检查状态，不能创建备份。'}</p> : null}
-      <button className="button button--primary" disabled={!server || mutation.isPending || (Boolean(backupDisabledReason) && !hasPendingForSelected) || (Boolean(server.status.recoveryRequired) && !hasPendingForSelected) || (isRunning && !allowStop && !hasPendingForSelected)} onClick={startBackup}><Archive size={16} />{mutation.isPending ? '正在提交…' : hasPendingForSelected ? '用相同请求确认备份状态' : '创建备份'}</button>
+      <div className="resource-card__heading"><h2><DatabaseBackup size={19} /> {t('worldwork.backup.title')}</h2></div>
+      <label className="field-label">{t('worldwork.backup.label')}<input value={label} maxLength={128} disabled={Boolean(pendingSubmission)} placeholder={t('worldwork.backup.placeholder')} onChange={(event) => setLabel(event.target.value)} /></label>
+      {expiredPending ? <p className="inline-warning"><AlertTriangle size={16} />{t('worldwork.backup.expired')}</p> : null}
+      {isRunning ? <label className="checkbox-line"><input type="checkbox" checked={allowStop} onChange={(event) => setAllowStop(event.target.checked)} />{t('worldwork.backup.allowStop')}</label> : null}
+      {backupDisabledReason || server?.status.recoveryRequired ? <p className="inline-warning"><AlertTriangle size={16} />{backupDisabledReason ?? t('readiness.recovery-required')}</p> : null}
+      <button className="button button--primary" disabled={!server || mutation.isPending || (Boolean(backupDisabledReason) && !hasPendingForSelected) || (Boolean(server.status.recoveryRequired) && !hasPendingForSelected) || (isRunning && !allowStop && !hasPendingForSelected)} onClick={startBackup}><Archive size={16} />{t(mutation.isPending ? 'worldwork.backup.submitting' : hasPendingForSelected ? 'worldwork.backup.retry' : 'worldwork.backup.create')}</button>
       {mutation.isError ? <p className="inline-warning">{errorMessage(mutation.error)}</p> : null}
       {mutation.isError && hasPendingForSelected ? <button className="button button--secondary" onClick={() => {
         if (!pendingSubmission) return;
-        if (!window.confirm('放弃重试此请求？如果后端此前已接受，它仍可能继续执行。')) return;
+        if (!window.confirm(t('worldwork.backup.discardConfirm'))) return;
         sessionStorage.removeItem(`mcsm.pendingBackup.${pendingSubmission.serverId}`); setPendingSubmission(null);
-      }}>放弃未确认请求</button> : null}
-      {mutation.data ? <p className="muted">备份操作状态：{operationQuery.data?.data.state ?? mutation.data.data.operation.state}{operationQuery.data?.data.error ? `；${operationQuery.data.data.error.message}` : operationQuery.isError ? `；${errorMessage(operationQuery.error)}` : ''}。页面只查询进度，不会自动重复提交。</p> : null}
-      <p className="muted">恢复仅支持同实例、相同版本的 Vanilla 世界备份。服务端快照不能恢复或下载。</p>
+      }}>{t('worldwork.backup.discard')}</button> : null}
+      {operation ? <p className="muted" role="status">{operation.step === 'waiting' ? t('restic.waiting') :
+        t('worldwork.backup.status', { state: t(`worldv2.state.${operation.state}`) })}</p> : null}
+      {operationError ? <p className="inline-warning" role="alert">{operationError}</p> : null}
+      <p className="muted">{t('worldwork.backup.restoreHelp')}</p>
     </section>
-      <div className="resource-card__heading"><div><span className="eyebrow">BACKUP ARCHIVES</span><h2>备份记录</h2></div><button className="button button--secondary" onClick={() => void list.refetch()} disabled={list.isFetching}><RefreshCw size={15} />刷新</button></div>
-    {!server ? <EmptyState title="尚无服务器实例" description="接入本地服务器后显示备份记录。" /> : list.isPending ? <p className="muted">正在读取备份…</p> : list.isError ? <ErrorState description={errorMessage(list.error)} retry={() => void list.refetch()} /> : list.data?.data.items.length ? list.data.data.items.map((backup) => <section className="resource-card backup-row" key={backup.id}>
-      <div><span className="eyebrow">{backup.scope === 'server-snapshot' ? 'PRIVATE SNAPSHOT' : backup.pinned ? 'PROTECTED WORLD SET' : backup.kind === 'auto' ? 'SCHEDULED WORLD SET' : 'MANUAL WORLD SET'}</span><h3>{backup.label ?? new Date(backup.createdAt).toLocaleString()}</h3><p>{backup.minecraftVersion ?? '版本未知'} · {backup.fileCount.toLocaleString()} 个文件 · {sizeText(backup.sizeBytes)}</p></div><span className="phase-badge">SHA-256 已记录</span>
-      <BackupDownload key={`${server.server.id}.${backup.id}`} serverId={server.server.id} backup={backup} />
-      {backup.scope === 'world-set' ? <RestoreAction key={`restore.${server.server.id}.${backup.id}`} serverId={server.server.id} resourceId={backup.id} /> : null}
-    </section>) : <EmptyState title="还没有备份" description="成功结束且具有有效清单的备份会显示在这里。" />}
-    {server ? <RestoreHistory key={server.server.id} serverId={server.server.id} /> : null}
+    {!combinedHistory ? <>
+      <div className="resource-card__heading"><h2>{t('worldwork.backup.history')}</h2><button className="button button--secondary" onClick={refreshLegacy} disabled={!server || list.isFetching}><RefreshCw size={15} />{t('common.refresh')}</button></div>
+      {legacyNotice}
+      {legacyRows.map(row => <Fragment key={row.id}>{row.content}</Fragment>)}
+    </> : null}
+    {server ? <RestoreHistory key={`restore-history-${server.server.id}`} serverId={server.server.id} /> : null}
   </div>;
 }

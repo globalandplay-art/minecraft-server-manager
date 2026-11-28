@@ -1,6 +1,8 @@
 import { apiErrorResponseSchema, lifecycleActionResponseSchema, operationResponseSchema, serverParamsSchema,
   worldReplacementApprovalSchema, worldReplacementPlanRequestSchema, worldReplacementPlanResponseSchema,
-  worldReplacementVerificationRequestSchema, type Mode, type ServerParams, type WorldReplacementApproval,
+  worldReplacementInspectionRequestSchema, worldReplacementInspectionResponseSchema,
+  worldReplacementRollbackRequestSchema, type WorldReplacementRollbackRequest,
+  pendingRollbackPredecessorResponseSchema, worldReplacementVerificationRequestSchema, type Mode, type ServerParams, type WorldReplacementApproval,
   type WorldReplacementPlanRequest, type WorldReplacementVerificationRequest } from "@mcsm/contracts";
 import type { FastifyInstance } from "fastify";
 import type { HttpAuthentication } from "../auth/http-auth.js";
@@ -15,7 +17,7 @@ import type { WorldReplacementService } from "../services/world-replacement-serv
  * fields nor environment variables select an executor or a proof provider. */
 export function registerWorldReplacementRoutes(app: FastifyInstance, plans: Pick<WorldLibraryImportService, "planReplacement">,
   clock: Clock, mode: Mode, authentication?: Pick<HttpAuthentication, "assertMutation">,
-  executor?: Pick<WorldReplacementService, "plan" | "replace">, recovery?: Pick<WorldReplacementRecovery, "verify">): void {
+  executor?: Pick<WorldReplacementService, "plan" | "replace">, recovery?: Pick<WorldReplacementRecovery, "verify" | "inspect" | "rollbackDisplacedWorld" | "pendingRollbackPredecessor">): void {
   const errors = Object.fromEntries([400, 401, 403, 404, 409, 415, 428, 500, 501, 503, 507].map(code => [code, apiErrorResponseSchema]));
   const strict = (value: unknown, keys: readonly string[]) => {
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== keys.length ||
@@ -36,6 +38,12 @@ export function registerWorldReplacementRoutes(app: FastifyInstance, plans: Pick
   });
   // Preserve the existing default: no executable route until trusted enablement.
   if (!executor || !recovery) return;
+  app.get<{ Params: ServerParams }>("/api/v1/servers/:serverId/world-library/pending-rollback-predecessor", {
+    schema: { params: serverParamsSchema, response: { 200: pendingRollbackPredecessorResponseSchema, ...errors } },
+  }, async (request, reply) => {
+    const data = await recovery.pendingRollbackPredecessor(request.params.serverId);
+    return reply.header("Cache-Control", "no-store").send({ data, meta: responseMeta(request.id, clock, mode) });
+  });
   app.post<{ Params: ServerParams; Body: WorldReplacementApproval }>("/api/v1/servers/:serverId/world-library/replace", {
     preValidation: async request => strict(request.body, Object.keys(worldReplacementApprovalSchema.properties)), preHandler: guard,
     schema: { params: serverParamsSchema, body: worldReplacementApprovalSchema, response: { 202: lifecycleActionResponseSchema, ...errors } }
@@ -59,7 +67,28 @@ export function registerWorldReplacementRoutes(app: FastifyInstance, plans: Pick
     if (!executor || !recovery) throw unavailable();
     const operation = await recovery.verify(request.params.serverId, request.body.operationId, () => {
       authentication?.assertMutation(request); return undefined;
-    }, true);
+    }, true, request.body.intent === "confirm-rollback-predecessor");
+    return { data: operation, meta: responseMeta(request.id, clock, mode) };
+  });
+  app.post<{ Params: ServerParams; Body: { operationId: string } }>("/api/v1/servers/:serverId/world-library/replacement-inspection", {
+    preValidation: async request => strict(request.body, ["operationId"]), preHandler: guard,
+    schema: { params: serverParamsSchema, body: worldReplacementInspectionRequestSchema, response: { 200: worldReplacementInspectionResponseSchema, ...errors } },
+  }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const data = await recovery.inspect(request.params.serverId, request.body.operationId, () => {
+      authentication?.assertMutation(request); return undefined;
+    });
+    return { data, meta: responseMeta(request.id, clock, mode) };
+  });
+  app.post<{ Params: ServerParams; Body: WorldReplacementRollbackRequest }>("/api/v1/servers/:serverId/world-library/replacement-rollback", {
+    preValidation: async request => strict(request.body, Object.keys(worldReplacementRollbackRequestSchema.properties)), preHandler: guard,
+    schema: { params: serverParamsSchema, body: worldReplacementRollbackRequestSchema, response: { 200: operationResponseSchema, ...errors } },
+  }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const { operationId, ...approval } = request.body;
+    const operation = await recovery.rollbackDisplacedWorld(request.params.serverId, operationId, approval, () => {
+      authentication?.assertMutation(request); return undefined;
+    }, () => clock.now().toISOString());
     return { data: operation, meta: responseMeta(request.id, clock, mode) };
   });
 }

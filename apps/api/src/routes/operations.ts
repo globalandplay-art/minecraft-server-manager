@@ -9,6 +9,7 @@ import {
   operationParamsSchema,
   operationResponseSchema,
   serverParamsSchema,
+  worldOperationQueueResponseSchema,
   type CommandRequest,
   type CommandResponse,
   type EmptyRequest,
@@ -27,6 +28,7 @@ import { installWriteRequestGuard, responseMeta } from "../infra/http.js";
 import { DomainError } from "../services/domain-errors.js";
 import type { ServerService } from "../services/server-service.js";
 import type { HttpAuthentication } from "../auth/http-auth.js";
+import type { OperationService } from "../services/operation-service.js";
 
 const errorResponses = {
   400: apiErrorResponseSchema,
@@ -63,9 +65,31 @@ export function registerOperationRoutes(
   service: ServerService,
   clock: Clock,
   mode: Mode,
-  authentication: Pick<HttpAuthentication, "assertMutation"> | undefined
+  authentication: Pick<HttpAuthentication, "assertMutation"> | undefined,
+  worldQueue?: Pick<OperationService, "worldTasks" | "cancelWaitingOperation">
 ): void {
   const writeGuard = installWriteRequestGuard(clock, mode);
+  if (mode === "local" && worldQueue) {
+    const queuePath = "/api/v1/servers/:serverId/world-operations/queue";
+    app.get<{ Params: ServerParams }>(queuePath, {
+      schema: { params: serverParamsSchema, response: { 200: worldOperationQueueResponseSchema, ...errorResponses } },
+    }, async (request, reply) => {
+      service.getLocalAdapter(request.params.serverId);
+      return reply.header("Cache-Control", "no-store").send({
+        data: worldQueue.worldTasks(request.params.serverId), meta: responseMeta(request.id, clock, mode),
+      });
+    });
+    app.post<{ Params: ServerParams & OperationParams }>(`${queuePath}/:operationId/cancel`, {
+      preHandler: writeGuard, schema: { params: { type: "object", required: ["serverId", "operationId"], additionalProperties: false,
+        properties: { ...serverParamsSchema.properties, ...operationParamsSchema.properties } },
+      body: emptyRequestSchema, response: { 200: operationResponseSchema } },
+    }, async (request, reply) => {
+      const operation = await worldQueue.cancelWaitingOperation(request.params.serverId, request.params.operationId, () => {
+        authentication?.assertMutation(request); return undefined;
+      });
+      return reply.header("Cache-Control", "no-store").send({ data: operation, meta: responseMeta(request.id, clock, mode) });
+    });
+  }
 
   for (const kind of ["start", "stop", "restart"] as const) {
     app.post<{

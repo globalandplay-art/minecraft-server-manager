@@ -21,6 +21,21 @@ function bytes(value: unknown): number {
   return value;
 }
 
+/** For JSON commands, restic reports fatal errors as a terminal stderr
+ * record. Ignore item names and earlier diagnostics when classifying it. */
+export function isResticStorageFull(code: number, stderr: string, json: boolean): boolean {
+  if (code !== 1) return false;
+  let message = stderr.trimEnd();
+  if (json) {
+    try {
+      const exit = JSON.parse(message.slice(message.lastIndexOf("\n") + 1));
+      if (exit?.message_type !== "exit_error" || exit.code !== code || typeof exit.message !== "string") return false;
+      message = exit.message;
+    } catch { return false; }
+  }
+  return /(?:^|:\s+)(?:no space left on device|(?:there is )?not enough space on the disk|(?:the )?disk is full|winapi error #(?:39|112))\.?\s*$/imu.test(message);
+}
+
 /** Exits 3 (partial source) and 130 (cancelled) never produce a completed backup.
  * Diagnostics may contain paths or credentials and must not be returned. */
 export function assertResticBackupExit(code: number | null): void {

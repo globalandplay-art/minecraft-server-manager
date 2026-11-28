@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import type { Operation } from "@mcsm/contracts";
+import type { Operation, WorldTask } from "@mcsm/contracts";
 
 import type { Clock } from "../clock.js";
 import type { RuntimeOperationContext } from "../infra/runtime-contract.js";
 import { DomainError } from "./domain-errors.js";
 import { readWorldLifecycleStopEvidence, worldStopConfirmation, type OperationStore, type StoredOperation } from "./operation-store.js";
 import type { JournalScanResult, TransactionJournalRecord } from "./transaction-journal.js";
+import { verifyDisplacedRollbackPrefix } from "./world-transition-records.js";
 import { matchesWorldGenerationSettlement, type WorldGenerationSettlement } from "./world-generation-settlement.js";
 import type { WorldGenerationAdmissionInput } from "./world-generation-admission.js";
 import { worldIdentity, type ProtectedGenerationRecovery } from "./active-world-state-store.js";
@@ -27,6 +28,14 @@ type OwnedWorldStartDispatch = (context: Pick<RuntimeOperationContext, "operatio
 const unverifiedOwnedStart = () => new DomainError(409, "RECOVERY_REQUIRED", "World start intent requires inspection", "world-start-intent-unverified", true);
 type StoppedRevision = Omit<WorldLifecycleStopSeal, "schemaVersion" | "stopOperationId" | "stopIntentDigest">;
 const recordDigest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function matchesReplacementRollbackReceipt(operation: Operation, journal: TransactionJournalRecord) {
+  if (operation.kind !== "world-replace" || operation.id !== journal.intent.operationId ||
+      operation.serverId !== journal.intent.serverId || operation.state !== "failed" || !["rolled-back", "rollback-verified"].includes(operation.step) ||
+      operation.error !== null || !operation.result || Object.keys(operation.result).length !== 2 ||
+      operation.result.rollbackAvailable !== false || operation.result.resourceId !== journal.intent.worldReplacement?.previousWorldId) return false;
+  try { verifyDisplacedRollbackPrefix(journal, "terminal"); return true; }
+  catch { return false; }
+}
 function generationSuccessorResource(record: TransactionJournalRecord) {
   if (record.state !== "committed") return undefined;
   const { intent, schemaVersion } = record;
@@ -49,13 +58,20 @@ function generationSuccessorCauses(record: TransactionJournalRecord): string[] {
 export type OperationAdmission = () => undefined;
 
 /** Trusted backend observation only; never an HTTP DTO or caller-supplied token. */
+type VerifiedWorldRecord = { operationId: string; transactionId: string; worldId: string; recordDigest: string };
 export type ReplacementOutcomeProof = {
   serverId: string; operationId: string; transactionId: string; worldId: string;
   journalDigest: string; recordDigest: string; catalogRevision: string;
   phase: "current-state"; recheck: () => Promise<void>;
-  verifiedImports?: readonly { operationId: string; transactionId: string; worldId: string; recordDigest: string }[];
+  verifiedImports?: readonly VerifiedWorldRecord[];
+  verifiedPredecessors?: readonly VerifiedWorldRecord[];
 };
 type OperationListener = (operation: Operation) => void;
+const queuedWorldKinds = ["world-activate", "world-library-import", "world-replace", "world-archive", "restore", "world-create", "world-import"] as const;
+type QueuedWorldKind = (typeof queuedWorldKinds)[number];
+const worldTaskKinds = new Set<Operation["kind"]>([...queuedWorldKinds, "backup", "backup-export", "rollback", "world-import-recovery"]);
+type WaitingOperation = { id: string; run: (context: RuntimeOperationContext) => Promise<void>; check: () => Promise<void>;
+  lifetime?: () => () => undefined };
 export type GenerationTerminalProof = { settlement: WorldGenerationSettlement; guardBackupId: string;
   recheck: () => Promise<void>; close: () => void;
   admission?: WorldGenerationAdmissionInput; validateAdmission?: (value: unknown) => boolean; hasAdmission?: () => boolean;
@@ -77,6 +93,9 @@ export class OperationService {
   readonly #invalidGenerationTerminal = new Set<string>();
   readonly #idempotency = new Map<string, StoredOperation>();
   readonly #activeByServer = new Map<string, string>();
+  readonly #waitingOperations = new Map<string, WaitingOperation[]>();
+  readonly #queuedOperationTasks = new Set<Promise<void>>();
+  #operationQueueClosed = false;
   readonly #recoveryServers = new Set<string>();
   readonly #recoveryCauses = new Map<string, Set<string>>();
   readonly #listeners = new Set<OperationListener>();
@@ -270,7 +289,7 @@ export class OperationService {
     } finally {
       await this.#mutate(async () => {
         try { if (succeeded) { assertCurrent(); finalize?.(); } }
-        finally { open = false; this.#exclusiveLocks.delete(serverId); }
+        finally { open = false; this.#releaseExclusive(serverId); }
       });
     }
   }
@@ -365,6 +384,15 @@ export class OperationService {
     for (const record of stored) {
       check();
       let current = record;
+      const operation = record.operation;
+      const neverDispatched = (operation.kind === "backup" || queuedWorldKinds.some(kind => kind === operation.kind)) &&
+        !record.worldGenerationExecution && !record.worldLifecycle && operation.result === null &&
+        !journalOwners.has(operation.id) && !transactionScan?.issues.some(issue => !issue.serverId || issue.serverId === operation.serverId) &&
+        ((operation.state === "queued" && operation.step === "waiting" && operation.error === null) ||
+          (operation.state === "interrupted" && (operation.step === "cancelled" ||
+            ["BACKUP_QUEUE_RESTARTED", "WORLD_QUEUE_RESTARTED"].includes(operation.error?.code ?? ""))) ||
+          (operation.state === "failed" && (operation.step === "waiting-rejected" ||
+            (operation.kind === "world-replace" && operation.error?.code === "WORLD_REPLACEMENT_NOT_STARTED"))));
       if (record.worldGenerationExecution) {
         // A persisted execution receipt consumes the attempt even if the
         // catalog marker was never published. Never infer permission to resend.
@@ -377,7 +405,7 @@ export class OperationService {
       if (record.operation.kind === "whitelist-change") this.#addRecovery(record.operation.serverId, `operation:${record.operation.id}`);
       // Schema12 is readable for inspection, not physically verifiable yet.
       // Generic rollback/activation confirmation cannot clear this reserved cause.
-      if (record.operation.kind === "world-replace") {
+      if (record.operation.kind === "world-replace" && !neverDispatched) {
         this.#verifiedTerminalOperations.delete(record.operation.id);
         this.#addRecovery(record.operation.serverId, `replacement-unverified:${record.operation.id}`);
       }
@@ -388,7 +416,7 @@ export class OperationService {
         (terminal?.intent.addonInstall && terminal.state === "rolled-back" && record.operation.state === "failed" && record.operation.error?.code === "ADDON_INSTALL_NOT_APPLIED") ||
         (terminal?.intent.addonLifecycle && terminal.state === "rolled-back" && record.operation.state === "failed" && record.operation.error?.code === "ADDON_LIFECYCLE_NOT_APPLIED");
       const transactionBearing = Boolean(terminal?.intent.restore || terminal?.intent.worldChange || terminal?.intent.worldImport || terminal?.intent.worldLibraryImport || terminal?.intent.worldActivation || terminal?.intent.worldReplacement || terminal?.intent.worldArchive || terminal?.intent.propertiesWrite || terminal?.intent.addonInstall || terminal?.intent.addonLifecycle);
-      const unverified = Boolean(this.#recoveryCauses.get(record.operation.serverId)?.has(`generation-unverified:${record.operation.id}`) || record.operation.kind === "world-replace" || terminal?.intent.worldReplacement || ((transactionBearing && (!established || terminal?.intent.worldLibraryImport || terminal?.intent.worldActivation)) ||
+      const unverified = !neverDispatched && Boolean(this.#recoveryCauses.get(record.operation.serverId)?.has(`generation-unverified:${record.operation.id}`) || record.operation.kind === "world-replace" || terminal?.intent.worldReplacement || ((transactionBearing && (!established || terminal?.intent.worldLibraryImport || terminal?.intent.worldActivation)) ||
         record.operation.kind === "world-library-import" || record.operation.kind === "world-activate") && !this.#verifiedTerminalOperations.has(record.operation.id));
       if (["world-library-import", "world-activate"].includes(record.operation.kind) && unverified) this.#addRecovery(record.operation.serverId, `operation:${record.operation.id}`);
       const addonNotApplied = Boolean(terminal?.intent.addonInstall && terminal.state === "rolled-back" && this.#verifiedTerminalOperations.has(record.operation.id));
@@ -405,7 +433,13 @@ export class OperationService {
       const immutableGeneration = Boolean(committedSuccessor) || Boolean(record.worldLifecycle) || validGenerationExecutionReceipt(record) || Boolean(terminal?.schemaVersion === 14 &&
         terminal.intent.worldChange?.generation && terminal.intent.kind === "world-create" && record.operation.kind === "world-create" &&
         terminal.intent.serverId === record.operation.serverId && terminal.intent.operationId === record.operation.id);
-      if (!immutableGeneration && (unsafeCompletion || record.operation.state === "queued" || record.operation.state === "running" || (record.operation.state === "interrupted" && terminal) ||
+      const immutableRollback = terminal !== undefined && matchesReplacementRollbackReceipt(operation, terminal);
+      if (neverDispatched && operation.state === "queued") {
+        current = { ...record, operation: { ...record.operation, state: "interrupted", step: "manager-restarted",
+          updatedAt: now.toISOString(), error: { code: record.operation.kind === "backup" ? "BACKUP_QUEUE_RESTARTED" : "WORLD_QUEUE_RESTARTED",
+            message: "管理器重启，等待中的操作未运行" } } };
+        check(); await this.#store.save(current); check();
+      } else if (!immutableGeneration && !immutableRollback && (unsafeCompletion || record.operation.state === "queued" || record.operation.state === "running" || (record.operation.state === "interrupted" && terminal) ||
           (verifiedWorldId && record.operation.result?.resourceId !== verifiedWorldId))) {
         const interrupted: Operation = {
           ...record.operation,
@@ -518,6 +552,25 @@ export class OperationService {
     };
   }
 
+  readScheduledBackupReceipt(serverId: string, claimId: string, requestBody: string): Operation | undefined {
+    const fingerprint = createHash("sha256").update(`${serverId}\nbackup\n${requestBody}`).digest("hex");
+    let matched: StoredOperation | undefined;
+    for (const record of this.#records.values()) {
+      if (record.operation.serverId !== serverId || record.operation.kind !== "backup" || record.idempotencyKey !== claimId) continue;
+      if (matched || record.requestFingerprint !== fingerprint) return undefined;
+      matched = record;
+    }
+    return matched ? this.get(matched.operation.id) : undefined;
+  }
+
+  matchesCompletedResticBackup(serverId: string, operationId: string, snapshotId: string, requestBody: string): boolean {
+    const record = this.#records.get(operationId);
+    const operation = record?.operation;
+    return record !== undefined && operation?.serverId === serverId && operation.kind === "backup" && operation.state === "succeeded" &&
+      operation.result?.resourceId === snapshotId && operation.result.resticMetrics !== undefined &&
+      record.requestFingerprint === createHash("sha256").update(`${serverId}\nbackup\n${requestBody}`).digest("hex");
+  }
+
   requireRecovery(serverIds: Iterable<string>): void {
     for (const serverId of serverIds) this.#addRecovery(serverId, "external");
   }
@@ -571,7 +624,7 @@ export class OperationService {
         if (!causes?.size) this.#recoveryServers.delete(serverId);
         return structuredClone(outcome);
       });
-    } finally { await this.#mutate(async () => { this.#exclusiveLocks.delete(serverId); }); }
+    } finally { await this.#mutate(async () => { this.#releaseExclusive(serverId); }); }
   }
 
   async storedOutcomes(): Promise<Operation[]> {
@@ -795,8 +848,11 @@ export class OperationService {
         if (proof.serverId !== serverId || proof.operationId !== operationId || proof.phase !== "current-state" ||
             !/^[0-9a-f]{64}$/u.test(proof.catalogRevision) || typeof proof.recheck !== "function") throw fail();
         const imports = structuredClone(proof.verifiedImports ?? []);
-        if (!Array.isArray(imports) || imports.length > 1000 ||
-            ["operationId", "transactionId", "worldId"].some(key => new Set(imports.map(item => item[key as keyof typeof item])).size !== imports.length)) throw fail();
+        const predecessors = structuredClone(proof.verifiedPredecessors ?? []);
+        if (!Array.isArray(imports) || !Array.isArray(predecessors)) throw fail();
+        const history = [...imports, ...predecessors];
+        if (history.length > 1000 || history.some(item => !item || typeof item !== "object" || item.operationId === operationId) ||
+            (["operationId", "transactionId", "worldId"] as const).some(key => new Set(history.map(item => item[key])).size !== history.length)) throw fail();
         const verifyJournal = async () => {
           assertActive();
           const scan = await this.transactionRecovery?.initialize();
@@ -814,6 +870,16 @@ export class OperationService {
                 record.intent.operationId === item.operationId && record.transactionId === item.transactionId &&
                 record.intent.worldLibraryImport!.worldId === item.worldId &&
                 createHash("sha256").update(JSON.stringify(record)).digest("hex") === item.recordDigest))) throw fail();
+          const prior = scoped.filter(record => record.intent.worldReplacement && record.intent.operationId !== operationId && record.state !== "rolled-back");
+          for (const aborted of scoped.filter(record => record.intent.worldReplacement && record.state === "rolled-back")) {
+            const id = aborted.intent.operationId, saved = this.#records.get(id)?.operation;
+            if (saved?.step !== "rollback-verified" || !this.#verifiedTerminalOperations.has(id) || !matchesReplacementRollbackReceipt(saved, aborted)) throw fail();
+          }
+          if (prior.length !== predecessors.length || prior.some(record => record.schemaVersion !== 13 || record.state !== "committed" ||
+              record.intent.kind !== "world-replace" || record.intent.worldReplacement!.sequence >= owner[0]!.intent.worldReplacement!.sequence ||
+              !predecessors.some(item => record.intent.operationId === item.operationId && record.transactionId === item.transactionId &&
+                record.intent.worldReplacement!.worldId === item.worldId &&
+                createHash("sha256").update(JSON.stringify(record)).digest("hex") === item.recordDigest))) throw fail();
         };
         await proof.recheck(); await verifyJournal();
         const expected = await this.#mutate(async () => {
@@ -824,9 +890,10 @@ export class OperationService {
           await verifyJournal();
           assertActive();
           const group = new Map<string, { record: StoredOperation; worldId: string }>([[operationId, { record: structuredClone(current), worldId: proof.worldId }]]);
-          for (const item of imports) {
+          for (const item of history) {
             const record = this.#records.get(item.operationId);
-            if (!record || record.operation.serverId !== serverId || record.operation.kind !== "world-library-import" || group.has(item.operationId)) throw fail();
+            const kind = predecessors.includes(item) ? "world-replace" : "world-library-import";
+            if (!record || record.operation.serverId !== serverId || record.operation.kind !== kind || group.has(item.operationId)) throw fail();
             group.set(item.operationId, { record: structuredClone(record), worldId: item.worldId });
           }
           // Validate EVERY receipt before the first write or confirmation mark.
@@ -839,6 +906,7 @@ export class OperationService {
           for (const id of group.keys()) {
             affected.add(id); ownCauses.add(`operation:${id}`); ownCauses.add(`journal:${id}`);
           }
+          for (const item of predecessors) ownCauses.add(`replacement-unverified:${item.operationId}`);
           assertCauses();
           for (const id of affected) { this.#addRecovery(serverId, `operation:${id}`); this.#verifiedTerminalOperations.delete(id); }
           const expected = new Map([...group].map(([id, value]) => [id, structuredClone(value.record)]));
@@ -846,7 +914,7 @@ export class OperationService {
             assertActive(); admission(); assertCauses(); assertReceipts(expected);
             if (!explicitRecovery || id !== operationId && record.operation.state === "succeeded") continue;
             const operation: Operation = { ...record.operation, state: "succeeded",
-              step: id === operationId ? "replacement-verified-recovery" : "replacement-import-verified-recovery",
+              step: record.operation.kind === "world-replace" ? "replacement-verified-recovery" : "replacement-import-verified-recovery",
               updatedAt: this.#clock.now().toISOString(), error: null, result: { resourceId: worldId, rollbackAvailable: false } };
             const saved = { ...record, operation }; await this.#store.save(saved);
             assertActive(); admission(); assertReceipts(expected);
@@ -896,7 +964,7 @@ export class OperationService {
     } finally {
       active = false;
       await inFlight?.catch(() => {});
-      await this.#mutate(async () => { this.#exclusiveLocks.delete(serverId); });
+      await this.#mutate(async () => { this.#releaseExclusive(serverId); });
     }
   }
 
@@ -965,14 +1033,97 @@ export class OperationService {
     });
     try { return await action(); }
     finally {
-      await this.#mutate(async () => { this.#exclusiveLocks.delete(serverId); });
+      await this.#mutate(async () => { this.#releaseExclusive(serverId); });
     }
   }
 
   async runReadAdmission<T>(serverId: string, action: () => Promise<T>): Promise<T> {
+    return this.runInstanceReadLease(serverId, () => {
+      if (this.#recoveryServers.has(serverId)) throw new DomainError(409, "RECOVERY_REQUIRED", "实例需要人工恢复检查", "recovery-required");
+    }, action);
+  }
+
+  async runInterruptedReplacement<T>(serverId: string, operationId: string, admission: OperationAdmission, action: () => Promise<T>): Promise<T> {
+    return this.runInstanceReadLease(serverId, () => {
+      admission();
+      const operation = this.#records.get(operationId)?.operation;
+      if (!operation || operation.serverId !== serverId || operation.kind !== "world-replace" ||
+          !(operation.state === "interrupted" || (operation.state === "failed" && ["rolled-back", "rollback-verified"].includes(operation.step))) ||
+          !this.#recoveryCauses.get(serverId)?.has(`operation:${operationId}`)) {
+        throw new DomainError(409, "RECOVERY_REQUIRED", "Replacement inspection requires a matching interrupted operation", "replacement-inspection-unavailable");
+      }
+    }, action);
+  }
+
+  /** Persist the original operation's rollback result under the owned
+   * replacement lease. Recovery causes continue to control public state. */
+  async persistReplacementRollback(serverId: string, operationId: string, terminal: TransactionJournalRecord,
+    recheck: () => Promise<void>, admission: OperationAdmission, mode: "stage" | "accept" | "reopen" = "stage"): Promise<Operation> {
+    const releaseRecovery = mode !== "stage";
+    const fail = () => new DomainError(409, "RECOVERY_REQUIRED", "Rollback result requires inspection", "replacement-rollback-receipt-unverified", true);
+    return this.#mutate(async () => {
+      const assertLease = () => {
+        admission();
+        this.assertRegistered(serverId);
+        if (!this.#exclusiveLocks.has(serverId) || this.#activeByServer.has(serverId) ||
+            !this.#recoveryCauses.get(serverId)?.has(`operation:${operationId}`)) throw fail();
+      };
+      try {
+        assertLease();
+        const current = this.#records.get(operationId);
+        if (!current || current.operation.kind !== "world-replace" || current.operation.serverId !== serverId ||
+            (current.operation.state !== "interrupted" && !matchesReplacementRollbackReceipt(current.operation, terminal))) throw fail();
+        if (mode === "reopen" && (current.operation.step !== "rollback-verified" || !matchesReplacementRollbackReceipt(current.operation, terminal))) throw fail();
+        const result: Operation = { ...current.operation, state: "failed", step: "rolled-back", progress: null, error: null,
+          updatedAt: this.#clock.now().toISOString(), result: { resourceId: terminal.intent.worldReplacement?.previousWorldId ?? null, rollbackAvailable: false } };
+        if (!matchesReplacementRollbackReceipt(result, terminal)) throw fail();
+        const read = async () => {
+          const value = this.#store.read ? await this.#store.read(operationId) :
+            (await this.#store.list()).find(item => item.operation.id === operationId);
+          if (!value || value.operation.createdAt !== current.operation.createdAt ||
+              recordDigest({ ...value, operation: current.operation }) !== recordDigest(current)) throw fail();
+          return value;
+        };
+        await recheck();
+        const disk = await read();
+        assertLease();
+        if (mode === "reopen" && recordDigest(disk) !== recordDigest(current)) throw fail();
+        let saved = disk;
+        if (!matchesReplacementRollbackReceipt(disk.operation, terminal)) {
+          if (recordDigest(disk) !== recordDigest(current)) throw fail();
+          saved = { ...current, operation: result };
+          await this.#store.save(saved);
+        }
+        if (recordDigest(await read()) !== recordDigest(saved)) throw fail();
+        await recheck();
+        assertLease();
+        if (releaseRecovery && saved.operation.step !== "rollback-verified") {
+          // Record that full rollback verification passed before granting
+          // lifecycle admission. A staged receipt alone cannot prove that.
+          saved = { ...saved, operation: { ...saved.operation, step: "rollback-verified" } };
+          await this.#store.save(saved);
+          if (recordDigest(await read()) !== recordDigest(saved)) throw fail();
+          await recheck();
+          assertLease();
+        }
+        this.#records.set(operationId, saved);
+        const scope = this.#idempotencyScope(saved);
+        if (this.#idempotency.get(scope)?.operation.id === operationId) this.#idempotency.set(scope, saved);
+        if (releaseRecovery) {
+          this.#verifiedTerminalOperations.add(operationId);
+          const causes = this.#recoveryCauses.get(serverId)!;
+          for (const cause of [`operation:${operationId}`, `journal:${operationId}`, `replacement-unverified:${operationId}`]) causes.delete(cause);
+          if (!causes.size) this.#recoveryServers.delete(serverId);
+        }
+        return structuredClone(this.visibleStoredOperation(saved));
+      } catch { throw fail(); }
+    });
+  }
+
+  private async runInstanceReadLease<T>(serverId: string, admit: () => void, action: () => Promise<T>): Promise<T> {
     await this.#mutate(async () => {
       this.assertRegistered(serverId);
-      if (this.#recoveryServers.has(serverId)) throw new DomainError(409, "RECOVERY_REQUIRED", "实例需要人工恢复检查", "recovery-required");
+      admit();
       if (this.#activeByServer.has(serverId) || this.#exclusiveLocks.has(serverId)) {
         throw new DomainError(409, "OPERATION_CONFLICT", "实例当前已有活动操作", "operation-active");
       }
@@ -980,7 +1131,7 @@ export class OperationService {
     });
     try { return await action(); }
     finally {
-      await this.#mutate(async () => { this.#exclusiveLocks.delete(serverId); });
+      await this.#mutate(async () => { this.#releaseExclusive(serverId); });
     }
   }
 
@@ -1127,7 +1278,7 @@ export class OperationService {
       assertCurrent(); return result;
     } finally {
       await this.#mutate(async () => {
-        try { assertCurrent(); } finally { leaseOpen = false; this.#exclusiveLocks.delete(serverId); }
+        try { assertCurrent(); } finally { leaseOpen = false; this.#releaseExclusive(serverId); }
       });
       authorize();
     }
@@ -1232,7 +1383,7 @@ export class OperationService {
       } finally {
         // A dispatch callback is not proof of launch or completion. Keep the
         // original receipt and the recovery cause for a later verified seal.
-        if (this.#activeByServer.get(operation.serverId) === operation.id) this.#activeByServer.delete(operation.serverId);
+        if (this.#activeByServer.get(operation.serverId) === operation.id) this.#releaseActive(operation.serverId);
       }
     })());
   }
@@ -1389,7 +1540,7 @@ export class OperationService {
         controller.abort();
         this.#addRecovery(serverId, `operation:${id}`);
       } finally {
-        if (this.#activeByServer.get(serverId) === id) this.#activeByServer.delete(serverId);
+        if (this.#activeByServer.get(serverId) === id) this.#releaseActive(serverId);
         this.#ownedStopTasks.delete(id);
         finished();
       }
@@ -1537,10 +1688,127 @@ export class OperationService {
     return this.#requestBackup(serverId, idempotencyKey, requestBody, execute, preflight, kind, recoveryOwner, admission, lifetime);
   }
 
+  async requestQueuedBackup(serverId: string, key: string, requestBody: string, execute: WaitingOperation["run"],
+    preflight: WaitingOperation["check"], admission?: OperationAdmission): Promise<Operation> {
+    return this.#requestBackup(serverId, key, requestBody, execute, preflight, "backup", undefined, admission, undefined, undefined, true);
+  }
+
+  requestQueuedWorldOperation(serverId: string, key: string, requestBody: string, execute: WaitingOperation["run"],
+    preflight: WaitingOperation["check"], kind: QueuedWorldKind, admission?: OperationAdmission, lifetime?: WaitingOperation["lifetime"],
+    bindWaitingTarget?: WaitingOperation["check"]) {
+    return this.#requestBackup(serverId, key, requestBody, execute, preflight, kind, undefined, admission, lifetime, undefined, true, bindWaitingTarget);
+  }
+
+  waitingOperations(serverId: string): Operation[] {
+    return (this.#waitingOperations.get(serverId) ?? []).map(item => this.get(item.id)!);
+  }
+
+  worldTasks(serverId: string) {
+    this.assertRegistered(serverId);
+    const activeId = this.#activeByServer.get(serverId);
+    const active = activeId ? this.get(activeId) : undefined;
+    const project = (op: Operation): WorldTask => ({
+      id: op.id, kind: op.kind, state: op.state, step: op.step, progress: op.progress, updatedAt: op.updatedAt, error: op.error,
+      ...(op.result?.resticMetrics ? { metrics: op.result.resticMetrics } : {}),
+      ...(op.state === "succeeded" && op.kind === "backup" && op.result?.legacyMetrics ? { legacyMetrics: op.result.legacyMetrics } : {}),
+    });
+    const completed = Array.from(this.#records.values())
+      .filter(({ operation: op }) => op.serverId === serverId && op.id !== activeId && worldTaskKinds.has(op.kind))
+      .map(record => this.visibleStoredOperation(record))
+      .filter(op => op.state !== "queued" && op.state !== "running")
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
+      .slice(0, 20);
+    return {
+      items: this.waitingOperations(serverId),
+      active: active && worldTaskKinds.has(active.kind) ? project(active) : null,
+      recent: completed.map(project),
+    };
+  }
+
+  waitingBackups(serverId: string): Operation[] {
+    return this.waitingOperations(serverId).filter(operation => operation.kind === "backup");
+  }
+
+  cancelWaitingBackup(serverId: string, operationId: string, admission?: OperationAdmission): Promise<Operation> {
+    return this.cancelWaitingOperation(serverId, operationId, admission, true);
+  }
+
+  async cancelWaitingOperation(serverId: string, operationId: string, admission?: OperationAdmission, backupOnly = false): Promise<Operation> {
+    return this.#mutate(async () => {
+      this.assertRegistered(serverId);
+      admission?.();
+      const queue = this.#waitingOperations.get(serverId);
+      const index = queue?.findIndex(item => item.id === operationId) ?? -1;
+      const record = this.#records.get(operationId);
+      if (!queue || index < 0 || !record || (backupOnly && record.operation.kind !== "backup")) {
+        throw new DomainError(409, "OPERATION_CONFLICT", "操作已不在等待队列");
+      }
+      const operation: Operation = { ...record.operation, state: "interrupted", step: "cancelled",
+        updatedAt: this.#clock.now().toISOString(), error: null };
+      const cancelled = { ...record, operation };
+      await this.#store.save(cancelled);
+      queue.splice(index, 1);
+      if (!queue.length) this.#waitingOperations.delete(serverId);
+      this.#records.set(operationId, cancelled);
+      this.#idempotency.set(this.#idempotencyScope(cancelled), cancelled);
+      this.#emit(operation);
+      return structuredClone(operation);
+    });
+  }
+
+  async closeBackupQueue(): Promise<void> {
+    this.#operationQueueClosed = true;
+    await this.#mutate(async () => { this.#waitingOperations.clear(); });
+    await Promise.allSettled([...this.#queuedOperationTasks]);
+  }
+
+  #runQueuedOperation(id: string, run: WaitingOperation["run"], check?: WaitingOperation["check"],
+    lifetime?: WaitingOperation["lifetime"], acquired?: () => undefined): void {
+    let release = acquired;
+    const task = Promise.resolve().then(() => this.#execute(id, run, () => release?.(), async () => {
+      await check?.();
+      if (lifetime) release = lifetime();
+    }));
+    this.#queuedOperationTasks.add(task);
+    void task.then(() => this.#queuedOperationTasks.delete(task), () => this.#queuedOperationTasks.delete(task));
+  }
+
+  #wakeOperationQueue(serverId: string): void {
+    if (this.#operationQueueClosed || !this.#waitingOperations.has(serverId)) return;
+    void this.#mutate(async () => {
+      if (this.#operationQueueClosed || this.#activeByServer.has(serverId) || this.#exclusiveLocks.has(serverId)) return;
+      const queue = this.#waitingOperations.get(serverId);
+      const next = queue?.shift();
+      if (!queue?.length) this.#waitingOperations.delete(serverId);
+      if (!next) return;
+      this.#activeByServer.set(serverId, next.id);
+      this.#runQueuedOperation(next.id, next.run, async () => {
+        this.assertRegistered(serverId);
+        if (this.#operationQueueClosed) throw new DomainError(503, "ACTION_UNAVAILABLE", "管理器正在关闭");
+        if (this.#recoveryServers.has(serverId)) throw new DomainError(409, "RECOVERY_REQUIRED", "实例需要人工恢复检查");
+        await next.check();
+        if (this.#operationQueueClosed) throw new DomainError(503, "ACTION_UNAVAILABLE", "管理器正在关闭");
+        if (this.#recoveryServers.has(serverId)) throw new DomainError(409, "RECOVERY_REQUIRED", "实例需要人工恢复检查");
+      }, next.lifetime);
+    });
+  }
+
+  #releaseExclusive(serverId: string): void {
+    this.#exclusiveLocks.delete(serverId);
+    this.#wakeOperationQueue(serverId);
+  }
+
+  #releaseActive(serverId: string): void {
+    this.#activeByServer.delete(serverId);
+    this.#wakeOperationQueue(serverId);
+  }
+
   async #requestBackup(
     serverId: string, idempotencyKey: string, requestBody: string, execute: (context: RuntimeOperationContext) => Promise<void>,
     preflight?: () => Promise<void>, kind: Parameters<OperationService["requestBackup"]>[5] = "backup", recoveryOwner?: string,
-    admission?: OperationAdmission, lifetime?: () => () => undefined, generation?: GenerationExecutionTarget
+    admission?: OperationAdmission, lifetime?: () => () => undefined, generation?: GenerationExecutionTarget,
+    allowWaiting = false,
+    bindWaitingTarget?: WaitingOperation["check"]
   ): Promise<Operation> {
     const fingerprint = createHash("sha256").update(`${serverId}\n${kind}\n${requestBody}`).digest("hex");
     let created = false;
@@ -1572,14 +1840,21 @@ export class OperationService {
         else if (kind === "world-create" && generation && recoveryOwner === generation.preparationOperationId) { /* Dedicated owner checked above. */ }
         else throw new DomainError(409, "RECOVERY_REQUIRED", "实例需要人工恢复检查", "recovery-required");
       }
-      if (this.#exclusiveLocks.has(serverId) || this.#activeByServer.has(serverId)) {
+      const waiting = allowWaiting && (this.#exclusiveLocks.has(serverId) || this.#activeByServer.has(serverId) ||
+        this.#waitingOperations.has(serverId));
+      if (allowWaiting && this.#operationQueueClosed) throw new DomainError(503, "ACTION_UNAVAILABLE", "管理器正在关闭");
+      if (!allowWaiting && (this.#exclusiveLocks.has(serverId) || this.#activeByServer.has(serverId))) {
         throw new DomainError(409, "OPERATION_CONFLICT", "实例当前已有活动操作", "operation-active");
       }
-      await preflight?.();
+      if (waiting && (this.#waitingOperations.get(serverId)?.length ?? 0) >= 5) {
+        throw new DomainError(409, "QUEUE_FULL", "队列任务过多，请等待当前任务完成后重试");
+      }
+      if (!waiting || kind === "backup") await preflight?.();
+      else await bindWaitingTarget?.();
       if (generation) await this.assertGenerationExecutionOwner(serverId, generation, idempotencyKey);
       const timestamp = this.#clock.now();
       const next: Operation = {
-        id: randomUUID(), serverId, kind, state: "queued", step: "queued", progress: null,
+        id: randomUUID(), serverId, kind, state: "queued", step: waiting ? "waiting" : "queued", progress: null,
         createdAt: timestamp.toISOString(), updatedAt: timestamp.toISOString(), result: null, error: null
       };
       const record: StoredOperation = {
@@ -1591,7 +1866,7 @@ export class OperationService {
           executionOperationId: next.id, requestDigest: fingerprint, keyDigest: generationKeyDigest(idempotencyKey) }) } : {})
       };
       admission?.();
-      releaseOwner = lifetime?.();
+      if (!waiting) releaseOwner = lifetime?.();
       if (generation && typeof releaseOwner !== "function") {
         void Promise.resolve(releaseOwner).catch(() => undefined);
         releaseOwner = undefined;
@@ -1601,23 +1876,36 @@ export class OperationService {
       this.#records.set(next.id, record);
       this.#idempotency.set(this.#idempotencyScope(record), record);
       if (generation) this.retainGenerationInspection(serverId, next.id);
-      this.#activeByServer.set(serverId, next.id);
-      created = true;
+      if (waiting) {
+        const queue = this.#waitingOperations.get(serverId) ?? [];
+        queue.push({ id: next.id, run: execute, check: async () => { await preflight?.(); admission?.(); },
+          ...(lifetime ? { lifetime } : {}) });
+        this.#waitingOperations.set(serverId, queue);
+        this.#wakeOperationQueue(serverId);
+      } else {
+        this.#activeByServer.set(serverId, next.id);
+        created = true;
+      }
       this.#emit(next);
       return structuredClone(next);
     }).catch((error: unknown) => { releaseOwner?.(); releaseOwner = undefined; throw error; });
-    if (created) queueMicrotask(() => void this.#execute(operation.id, execute, releaseOwner));
+    if (created) {
+      if (allowWaiting) this.#runQueuedOperation(operation.id, execute, undefined, undefined, releaseOwner);
+      else queueMicrotask(() => void this.#execute(operation.id, execute, releaseOwner));
+    }
     return operation;
   }
 
   async #execute(
     operationId: string,
     execute: (context: RuntimeOperationContext) => Promise<void>,
-    releaseOwner?: () => undefined
+    releaseOwner?: () => undefined,
+    beforeExecution?: () => Promise<void>
   ): Promise<void> {
     const controller = new AbortController();
     let sideEffectStarted = false;
     try {
+      await beforeExecution?.();
       await this.#update(operationId, { state: "running", step: "running" });
       sideEffectStarted = true;
       await execute({
@@ -1644,7 +1932,8 @@ export class OperationService {
       try {
         await this.#update(operationId, {
           state: requiresRecovery ? "interrupted" : "failed",
-          step: requiresRecovery ? "recovery-required" : "failed",
+          step: requiresRecovery ? "recovery-required" : !sideEffectStarted && operation?.step === "waiting" &&
+            operation.kind !== "backup" ? "waiting-rejected" : "failed",
           result: this.#records.get(operationId)?.operation.result ?? null,
           error: {
             code: requiresRecovery ? "RECOVERY_REQUIRED" : (domain?.code ?? "INTERNAL_ERROR"),
@@ -1660,7 +1949,7 @@ export class OperationService {
       const operation = this.#records.get(operationId)?.operation;
       try { if (releaseOwner && releaseOwner() !== undefined && operation) this.#addRecovery(operation.serverId, `operation:${operation.id}`); }
       catch { if (operation) this.#addRecovery(operation.serverId, `operation:${operation.id}`); }
-      if (operation !== undefined) this.#activeByServer.delete(operation.serverId);
+      if (operation !== undefined) this.#releaseActive(operation.serverId);
     }
   }
 

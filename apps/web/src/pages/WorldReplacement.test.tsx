@@ -6,7 +6,8 @@ import { i18n } from '../i18n';
 import { WorldReplacement } from './WorldReplacement';
 
 vi.mock('../api', async load => ({ ...await load<typeof import('../api')>(), api: {
-  worldReplacementPlan: vi.fn(), replaceWorld: vi.fn(), verifyWorldReplacement: vi.fn(), operation: vi.fn(), worldLibrary: vi.fn()
+  worldReplacementPlan: vi.fn(), replaceWorld: vi.fn(), verifyWorldReplacement: vi.fn(), inspectWorldReplacement: vi.fn(),
+  rollbackWorldReplacement: vi.fn(), pendingRollbackPredecessor: vi.fn(), operation: vi.fn(), worldLibrary: vi.fn()
 } }));
 const uploadId = '11111111-1111-4111-8111-111111111111', operationId = '22222222-2222-4222-8222-222222222222';
 const previousId = 'worldv2-33333333-3333-4333-8333-333333333333', nextId = 'worldv2-44444444-4444-4444-8444-444444444444';
@@ -23,9 +24,9 @@ const library = { serverId: 'server-a', state: 'ready' as const, reason: null, r
   items: [{ worldId: nextId, levelName: 'world', state: 'present' as const, origin: 'import' as const, createdAt: meta.generatedAt, legacySlotId: null, legacyBackupAssociation: 'unverified' as const },
     { worldId: previousId, levelName: 'world', state: 'retired' as const, origin: 'legacy-observation' as const, createdAt: meta.generatedAt, legacySlotId: null, legacyBackupAssociation: 'unverified' as const }] };
 const storageKey = 'lt.pendingWorldReplacement.server-a', clients: QueryClient[] = [];
-function view(serverId = 'server-a') {
+function view(serverId = 'server-a', recoveryRequired = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }); clients.push(client);
-  const wrap = (id: string) => <QueryClientProvider client={client}><WorldReplacement serverId={id} uploadId={uploadId} /></QueryClientProvider>;
+  const wrap = (id: string, gated = recoveryRequired) => <QueryClientProvider client={client}><WorldReplacement serverId={id} uploadId={uploadId} recoveryRequired={gated} /></QueryClientProvider>;
   return { ...render(wrap(serverId)), wrap };
 }
 async function prepare() {
@@ -51,6 +52,12 @@ it('keeps replacement disabled when the backend only offers preview', async () =
   fireEvent.click(screen.getByRole('button', { name: 'Check replacement plan' }));
   await screen.findByText(/Replacement execution is not enabled/);
   expect(screen.queryByRole('button', { name: 'Confirm world replacement' })).not.toBeInTheDocument(); expect(api.replaceWorld).not.toHaveBeenCalled();
+});
+it('shows protection backup progress without offering verification before completion', async () => {
+  vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, state: 'running', step: 'replacement-preparing-guard', progress: null, result: null }, meta });
+  view(); await submit();
+  expect(await screen.findByText('Preparing and checking a protection backup of the current world…')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Verify saved replacement result' })).not.toBeInTheDocument();
 });
 it('requires exact name, persists the immutable request before sending once and verifies explicitly', async () => {
   vi.mocked(api.replaceWorld).mockImplementation(async (serverId, approval, key) => {
@@ -89,6 +96,97 @@ it('does not verify a receipt for another instance', async () => {
   vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, serverId: 'server-b' }, meta });
   view(); await submit(); await screen.findByRole('alert');
   expect(screen.queryByRole('button', { name: 'Verify saved replacement result' })).not.toBeInTheDocument(); expect(api.verifyWorldReplacement).not.toHaveBeenCalled();
+});
+it('lets the user acknowledge a stopped-before-dispatch replacement without requesting recovery', async () => {
+  vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, state: 'interrupted', step: 'cancelled', result: null }, meta });
+  view(); await submit();
+  await screen.findByText('The operation did not start. Review the plan before submitting again.');
+  expect(screen.queryByRole('button', { name: 'Verify saved replacement result' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  expect(sessionStorage.getItem(storageKey)).toBeNull();
+  expect(api.verifyWorldReplacement).not.toHaveBeenCalled();
+});
+it('reports operation-bound retained files and leaves the interrupted receipt pending', async () => {
+  vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, state: 'interrupted', step: 'recovery-required', result: null }, meta });
+  vi.mocked(api.inspectWorldReplacement).mockResolvedValue({ data: { operationId, state: 'preserved-before-install',
+    originalWorldId: previousId, worldName: 'world', guardBackupId: uploadId }, meta });
+  view(); await submit();
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect files retained after interruption' }));
+  expect(await screen.findByText(/Recovery is still required/)).toBeInTheDocument();
+  expect(api.inspectWorldReplacement).toHaveBeenCalledWith('server-a', operationId);
+  expect(api.verifyWorldReplacement).not.toHaveBeenCalled();
+  expect(JSON.parse(sessionStorage.getItem(storageKey)!).operationId).toBe(operationId);
+  expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+});
+it('finds server-side predecessor recovery in a new browser session and waits for explicit verification', async () => {
+  vi.mocked(api.pendingRollbackPredecessor).mockRejectedValueOnce(new Error('temporary read failure'))
+    .mockResolvedValueOnce({ data: { operationId, worldId: previousId }, meta })
+    .mockResolvedValue({ data: null, meta });
+  vi.mocked(api.verifyWorldReplacement).mockResolvedValueOnce({ data: { ...operation, id: uploadId,
+    result: { resourceId: previousId, rollbackAvailable: false } }, meta });
+  expect(sessionStorage.getItem(storageKey)).toBeNull();
+  const rendered = view('server-a', true);
+  fireEvent.click(await screen.findByRole('button', { name: 'Check the recovery result again' }));
+  const button = await screen.findByRole('button', { name: 'Verify the preceding replacement' });
+  expect(api.verifyWorldReplacement).not.toHaveBeenCalled();
+  fireEvent.click(button); fireEvent.click(button);
+  await screen.findByText('Replacement history was checked.');
+  expect(api.verifyWorldReplacement).toHaveBeenCalledExactlyOnceWith('server-a', operationId, 'confirm-rollback-predecessor');
+  expect(sessionStorage.getItem(storageKey)).toBeNull();
+  rendered.rerender(rendered.wrap('server-a', false));
+  vi.mocked(api.pendingRollbackPredecessor).mockResolvedValue({ data: { operationId, worldId: previousId }, meta });
+  rendered.rerender(rendered.wrap('server-a', true));
+  await screen.findByRole('button', { name: 'Verify the preceding replacement' });
+  expect(screen.queryByText('Replacement history was checked.')).not.toBeInTheDocument();
+  expect(api.verifyWorldReplacement).toHaveBeenCalledTimes(1);
+});
+it('confirms a rollback once and reads back the original world even when the response is lost', async () => {
+  vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, state: 'interrupted', step: 'recovery-required', result: null }, meta });
+  vi.mocked(api.inspectWorldReplacement).mockResolvedValue({ data: { operationId, state: 'preserved-before-install',
+    originalWorldId: previousId, worldName: 'world', guardBackupId: uploadId }, meta });
+  vi.mocked(api.rollbackWorldReplacement).mockImplementation(async () => {
+    vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, state: 'failed', step: 'rollback-verified',
+      result: { resourceId: previousId, rollbackAvailable: false } }, meta });
+    throw new Error('Response lost');
+  });
+  view(); await submit();
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect files retained after interruption' }));
+  const button = await screen.findByRole('button', { name: 'Restore the previous world' });
+  vi.mocked(window.confirm).mockReturnValueOnce(false);
+  fireEvent.click(button);
+  expect(api.rollbackWorldReplacement).not.toHaveBeenCalled();
+  fireEvent.click(button); fireEvent.click(button);
+  await screen.findByText('The previous world was restored.');
+  expect(api.rollbackWorldReplacement).toHaveBeenCalledExactlyOnceWith('server-a', { operationId, originalWorldId: previousId, worldName: 'world', guardBackupId: uploadId });
+  const done = screen.getByRole('button', { name: 'Done' });
+  expect(done).toBeDisabled();
+  fireEvent.click(done);
+  expect(sessionStorage.getItem(storageKey)).not.toBeNull();
+  expect(api.verifyWorldReplacement).not.toHaveBeenCalled();
+  vi.mocked(api.verifyWorldReplacement).mockResolvedValueOnce({ data: { ...operation, id: uploadId,
+    state: 'succeeded', result: { resourceId: previousId, rollbackAvailable: false } }, meta });
+  fireEvent.click(screen.getByRole('button', { name: 'Verify the preceding replacement' }));
+  await screen.findByText('Replacement history was checked.');
+  expect(api.verifyWorldReplacement).toHaveBeenCalledExactlyOnceWith('server-a', operationId, 'confirm-rollback-predecessor');
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  expect(sessionStorage.getItem(storageKey)).toBeNull();
+});
+it('keeps partial rollback approval through reload and resumes only after explicit confirmation', async () => {
+  vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, state: 'interrupted', step: 'recovery-required', result: null }, meta });
+  vi.mocked(api.inspectWorldReplacement).mockResolvedValue({ data: { operationId, state: 'preserved-before-install',
+    originalWorldId: previousId, worldName: 'world', guardBackupId: uploadId }, meta });
+  vi.mocked(api.rollbackWorldReplacement).mockRejectedValueOnce(new Error('Response lost'));
+  const first = view(); await submit();
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect files retained after interruption' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Restore the previous world' }));
+  await screen.findByRole('button', { name: 'Check the recovery result again' });
+  const { rollbackApproval } = JSON.parse(sessionStorage.getItem(storageKey)!);
+  first.unmount(); view();
+  const resume = await screen.findByRole('button', { name: 'Resume the previous rollback' });
+  expect(api.rollbackWorldReplacement).toHaveBeenCalledTimes(1);
+  fireEvent.click(resume);
+  await waitFor(() => expect(api.rollbackWorldReplacement).toHaveBeenCalledTimes(2));
+  expect(api.rollbackWorldReplacement).toHaveBeenLastCalledWith('server-a', rollbackApproval);
 });
 it('preserves typed confirmation on language switch without sending a request', async () => {
   view(); await prepare(); await act(async () => { await i18n.changeLanguage('ja'); });

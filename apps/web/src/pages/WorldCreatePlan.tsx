@@ -4,6 +4,7 @@ import { Value } from '@sinclair/typebox/value';
 import { worldCreateRequestSchema, type WorldCreateRequest } from '@mcsm/contracts';
 import { api, ApiClientError, errorMessage, shouldRetry } from '../api';
 import { useTranslation } from 'react-i18next';
+import { worldOperationDidNotStart } from './world-operation-status';
 type Submission = { key: string; savedAt: number; body: WorldCreateRequest; operationId?: string };
 
 export function WorldCreatePlan({ serverId }: { serverId: string }) {
@@ -27,6 +28,7 @@ export function WorldCreatePlan({ serverId }: { serverId: string }) {
     onSuccess: (response, request) => {
       const next = { ...request, operationId: response.data.operation.id };
       setSubmission(next); sessionStorage.setItem(storageKey, JSON.stringify(next));
+      void client.invalidateQueries({ queryKey: ['world-operation-queue', serverId] });
     },
     onError: (error) => {
       // Authorization can expire after an intent was persisted. A generic4xx
@@ -44,7 +46,8 @@ export function WorldCreatePlan({ serverId }: { serverId: string }) {
     refetchInterval: (query) => ['succeeded', 'failed', 'interrupted'].includes(query.state.data?.data.state ?? '') ? false : 500 });
   const state = operation.data?.data.state;
   const terminal = state === 'succeeded' || state === 'failed' || state === 'interrupted';
-  const canReset = state === 'succeeded' || state === 'failed';
+  const notStarted = worldOperationDidNotStart(operation.data?.data);
+  const canReset = state === 'succeeded' || state === 'failed' || notStarted;
   useEffect(() => {
     if (terminal) {
       if (canReset) sessionStorage.removeItem(storageKey);
@@ -88,7 +91,9 @@ export function WorldCreatePlan({ serverId }: { serverId: string }) {
       <button className="button button--secondary" disabled={creation.isPending} onClick={() => creation.mutate(submission)}>{t('worldv2.create.retry')}</button></> : null}
     {creation.isError ? <p role="alert" className="inline-warning">{errorMessage(creation.error)}</p> : null}
     {operation.isError ? <p role="alert" className="inline-warning">{errorMessage(operation.error)}</p> : null}
-    {operation.data ? <p role="status">{operation.data.data.state === 'succeeded' ? t('worldv2.create.prepared') : t('worldv2.create.status', { state: t(`worldv2.state.${operation.data.data.state}`), step: operation.data.data.step })}</p> : null}
+    {operation.data ? <p role="status">{notStarted ? t('worldqueue.notStarted') :
+      operation.data.data.step === 'waiting' ? t('restic.waiting') :
+        operation.data.data.state === 'succeeded' ? t('worldv2.create.prepared') : t('worldv2.create.status', { state: t(`worldv2.state.${operation.data.data.state}`), step: operation.data.data.step })}</p> : null}
     {operation.data?.data.error ? <p role="alert" className="inline-warning">{operation.data.data.error.message}</p> : null}
     {canReset ? <button className="button button--secondary" onClick={() => { setSubmission(null); mutation.reset(); creation.reset(); setConfirm(''); setApproved(false); }}>{t('worldv2.create.next')}</button> : null}
   </section>;

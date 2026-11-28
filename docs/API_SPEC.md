@@ -30,11 +30,41 @@ same instance/upload lease and revision checks. POST world-library/replace takes
 exactly uploadId, uploadRevision, libraryRevision, currentWorldId,
 currentWorldRevision, currentContentRevision, propertiesRevision, confirmWorldName
 plus UUID Idempotency-Key. Returns202 existing lifecycle operation contract.
-POST world-library/replacement-verification accepts only operationId and fixed
-intent=confirm-current-state, returns200 existing operation response. This only
-confirms complete physical evidence; never replays or repairs a replacement.
+POST world-library/replacement-verification accepts only operationId and intent.
+`confirm-current-state` verifies the named committed replacement.
+`confirm-rollback-predecessor` takes the accepted rollback operation ID and
+confirms its journal-linked committed predecessor using the same physical proof.
+If the accepted rollback has no predecessor, the check returns its original
+receipt. Unrelated recovery causes retain their existing rules. Returns 200
+with the existing operation response.
 Session/Origin/CSRF and mutation admission after waits apply. No paths/proof/
 skip-backup/allow-stop override. Mixed histories remain unavailable.
+
+`GET /api/v1/servers/:serverId/world-library/pending-rollback-predecessor`
+discovers an accepted rollback on a gated instance. Its `data` is
+`{operationId, worldId}` when exactly one accepted rollback targets the
+latest committed replacement that still needs verification, or `null`.
+This authenticated read does not publish a receipt or release recovery.
+The existing explicit verification POST consumes the returned operation ID.
+
+For enabled local replacement, `POST /api/v1/servers/:serverId/world-library/replacement-inspection`
+accepts exactly `{operationId}` with the local Session/Origin/CSRF boundary.
+The read-only check supports a journal stopped after the old-world-preserved
+checkpoint and before install intent. A 200 response contains the operation ID,
+the `preserved-before-install` state, original world ID and name, and the
+verified protection backup ID. Other or changed evidence returns
+`RECOVERY_REQUIRED`. Inspection retains recovery locks and receipts.
+
+For enabled local replacement, `POST /api/v1/servers/:serverId/world-library/replacement-rollback`
+accepts exactly `{operationId, originalWorldId, worldName, guardBackupId}`
+with the same local write protection. It restores the approved original
+world after the supported pre-install interruption and retains the
+protection backup. A 200 response returns the original replacement
+operation, `failed / rollback-verified`, with the original world ID in
+`result.resourceId`. An explicit repeat with the same approval can resume
+an interrupted rollback from verified placement and journal evidence. After
+completion, read the operation receipt to confirm the result. The rollback
+does not start Minecraft and clears only its own recovery causes.
 
 ## Historical 2026-10-26 read-only replacement preparation
 
@@ -242,15 +272,46 @@ TPS/MSPT继续N/A。客户端不能指定PID、路径、命令或采样器。工
 
 | 方法 / 路径（前缀 `/api/v1/servers/:serverId`） | 请求 / 响应 data |
 | --- | --- |
-| GET `/backup-schedule` | `{ revision, settings, runs }`，最近 30 条运行记录 |
-| POST `/backup-schedule` | `{ revision, settings: { enabled, localTime, timezone, allowStop } }`；返回新的 revision/settings/runs |
+| GET `/backup-schedule` | `{ revision, settings, runs }`，最近 30 条运行记录。新版旧引擎成功记录可含 `legacyMetrics`（耗时、复制大小、备份开始时是否运行，以及仅对已核验停服世界可选的 `worldId`）。restic 使用独立的 `resticMetrics`。 |
+| POST `/backup-schedule` | `{ revision, settings }`；返回新的 revision/settings/runs。分钟计划使用 `settings.intervalMinutes` |
+| POST `/backup-schedule/retention-review` | `{ revision, confirm: true }`。核验上次清理涉及的同一 restic 仓库，通过后解除未来自动清理的暂停。保留历史结果，本操作不删除快照。 |
+| GET `/restic/queue` | 返回当前实例的手动 restic 等待操作，按 FIFO 排序，最多五项 |
+| GET `/restic/snapshots?worldId=…` | 返回该逻辑世界的快照。来源 `origin` 在快照标签与 LT 已完成操作记录一致时为 `manual` 或 `automatic`，其余为 `unknown` |
+| POST `/restic/snapshots` | `{ worldId, expectedRepository?: { repositoryId, directoryIdentity } }`，须提供 UUID `Idempotency-Key`，返回 202 和操作记录。网页始终提供当前仓库身份，身份不符返回 409 / `BACKUP_REPOSITORY_UNAVAILABLE`。响应中断时，网页按实例、世界及仓库保留原请求键，用户可在 24 小时窗口内明确确认原请求。 |
+| GET `/backups` | 实例已有世界目录身份记录，或记录状态无法安全确认时，返回 `directRestoreBlocked: true`。旧备份仍可查询。此时直接恢复的预检和请求返回 409 / `ACTION_UNAVAILABLE`，原因是 `legacy-restore-requires-staging`。已排队的直接恢复在执行前重新检查。 |
+| POST `/backups/:backupId/stage-world` | V2 替换启用时可用。接受空对象，从当前实例的旧版世界备份复制到现有导入暂存区，检查版本、清单、路径和暂存容量。返回暂存 ID。安装仍需独立导入或替换确认。旧版和 restic 备份暂存共用 2 GiB、10,000 项、单文件 128 MiB 的上限。超限返回 413 / `BACKUP_TOO_LARGE`。浏览器 ZIP 的 512 MiB 展开上限保持不变。 |
+| POST `/restic/stage-restore` | `{ worldId, snapshotId, mode? }`。默认 `replace`，接受活动世界和同一活动目录的已退役世界快照。来源快照按原世界 ID 校验，安装前另行确认当前目标和修订版本。选择 `independent` 时以现有独立导入确认安装并分配新世界 ID。两种模式均要求停服。创建暂存记录前检查快照归属、大小和磁盘空间。实际恢复前重新验证仓库及目标目录。 |
+| POST `/restic/exports` | `{ worldId, snapshotId }`。生成经过校验的世界 ZIP，并返回同一 Manager 会话有效的 `exportId`。单个 Manager 保留一个导出，限制为 2 GiB / 60,000 项。上次异常退出遗留的暂存目录需要检查时返回 409 / EXPORT_WORKSPACE_INSPECTION_REQUIRED |
+| GET `/restic/exports/:exportId/download` | 按实例验证导出 ID 和 ZIP 内容，以 `application/zip` 流式返回。新的导出或 Manager 停止后，此链接失效 |
+| POST `/api/v1/restic/exports/quarantine` | `{ confirm: true }`。将上次中断遗留的导出暂存移到 Manager 数据目录中的私有同卷目录。返回 `quarantined` 或 `already-clear`。正在准备、下载或已准备完成的会话导出受保护。 |
+| POST `/restic/queue/:operationId/cancel` | 请求体为 `{}`，仅取消该实例仍在等待的操作 |
+| GET `/world-operations/queue` | 已注册本地实例的任务概览。 `items` 按 FIFO 列出最多五项等待任务。 `active` 为当前世界或备份任务， `recent` 为最近 20 项终态任务，含恢复检查状态 |
+| POST `/world-operations/queue/:operationId/cancel` | 请求体为 `{}`，仅取消仍在等待的备份、独立导入、导入并切换、切换、替换、归档、普通恢复或新世界准备 |
 | GET `/backup-retention` | `{ revision, settings, lastRun }`；lastRun 初始 null |
 | POST `/backup-retention` | `{ revision, settings: { enabled, retainCount, retainDays } }`；返回新 revision/settings/lastRun |
 | POST `/backup-retention/run` | `{ revision, intent: "apply-backup-retention" }`；返回 revision/settings/lastRun |
 
+restic 计划可选填 `settings.resticRetainCount`（1–100）。仅在计划的同一
+世界和仓库有新的成功自动备份后尝试清理。结果记录在 `runs[].resticRetention`。
+`resticRetentionReviewRequired` 表示上一次删除结果需要核对，自动备份仍可运行。
+自动清理使用 restic forget。仓库级空间回收由单独确认的 prune 操作完成。
+
+已确认的独立导入、切换和替换与手动及计划备份共用队列。计划任务绑定入队时的世界和设置修订版本，同一计划仍有任务时跳过下一周期。队满返回
+`QUEUE_FULL`，等待中的任务返回 `state: "queued", step: "waiting"`。
+世界变更在取得实例锁后重新验证原批准内容和当前环境。启动前拒绝的任务
+返回 `step: "waiting-rejected"`。重启前未派发的世界任务返回
+`WORLD_QUEUE_RESTARTED`。已有事务证据的任务仍走原恢复流程。
+
+- GET `/api/v1/restic/maintenance` 返回当前仓库的维护状态及可选安全错误码。
+- POST `/api/v1/restic/maintenance` 要求 `{ action, repositoryId, directoryIdentity, confirm: true }`。操作为 `prune` 或 `verify`，接受后返回 HTTP 202，随后通过 GET 查询结果。
+
+维护和该仓库的备份、恢复、自动清理互斥。prune 后执行仓库检查；中断后需完整校验数据再执行 prune。prune 与完整数据校验各有 24 小时运行上限。
+
 schedule 首次 disabled、02:00、Asia/Shanghai、allowStop=false；localTime 必须 HH:mm，timezone 是 Intl 支持的 IANA 时区，保存规范化别名。run 包含 id、localDate、timezone、localTime、claimedAt、operationId（可 null）、state（claimed/submitted/succeeded/failed/skipped/interrupted）及 code（可 null）。日期 claim 先落盘后提交；同日不重复、错过不补跑，失败也消费该日期。运行中默认跳过，保存 allowStop=true 才授权沿用备份停服/恢复原运行态流程。
 
-retention 首次 disabled、retainCount=10（1–100）、retainDays=7（1–365）。按最近份数或最近天数的并集保留，pinned/legacy/失败/引用/不确定现场不清理。lastRun 包含 completedAt、state（completed/blocked/partial）、code、removed IDs 及 retained `{ id, reason }[]`；HTTP 200 不意味着所有备份被删除。实例运行中、恢复门控或部分删除保留现场并报告，不能解释为成功删除。启用后仅新成功普通备份触发检查；无启动或定时清理。完整条件见 [P3.4](./P34_SCHEDULER_RETENTION_2026-10-04.md)。
+分钟计划和每日计划错过多个周期时，在最近运行记录中合并为一条 `BACKUP_SCHEDULE_MISSED`。可选 `missedSlots` 表示本次记录覆盖的周期数，`localDate` 和 `localTime` 指最近一次错过的计划时间。如果恢复时正好到了新周期，仅提交当前周期。旧版每日计划从首次可确认的时间开始记录。
+
+旧版 LT 保留策略默认关闭，retainCount=10（1–100）、retainDays=7（1–365）。仅对有可信世界 UUID 的自动备份按世界计算最近份数和最近天数，符合任一条件即保留。手动备份、保护快照、事务引用、身份不明的旧备份及不确定现场均保留。停服创建自动备份成功后，只检查本次备份所属世界。用户可明确触发按保存策略检查各世界。Manager 启动时不发起清理。lastRun 包含 completedAt、state（completed/blocked/partial）、code、removed IDs 和 retained `{ id, reason }[]`。运行中、恢复锁或部分删除仍按现有保护处理。历史行为见 [P3.4](./P34_SCHEDULER_RETENTION_2026-10-04.md)。
 
 ## P3.3 staging lifecycle closure (2026-10-04)
 
@@ -549,6 +610,12 @@ worldId 指向后端识别出的 world set；包含 dimensions 和 active 状态
 | POST /servers/:id/operations/:operationId/rollback | `{ confirmWorldName: string, worldRevision: string, startAfterRollback: boolean }` + Idempotency-Key，202 Operation；仅绑定原 restore 与其 guard 的显式回滚 |
 | GET /servers/:id/backup-policy | `{ enabled, localTime, timezone, allowStop, retainCount, retainDays, revision }` |
 | PATCH /servers/:id/backup-policy | 同字段白名单 + If-Match；200 保存后的 policy |
+
+新世界准备可进入共享 FIFO。等待任务在入队时绑定注册根和当前世界目录身份，在派发前重新核验身份、修订版本、停服批准和会话。取消或重启中断不会派发准备操作。受保护的 Minecraft 生成启动继续使用既有专用入口。
+
+旧版 ZIP 导入并切换同样可进入共享 FIFO。等待阶段绑定注册根与当前世界目录，派发前复核原确认、会话及上传版本，在正式执行中才认领上传。取消或派发前拒绝保留暂存，不生成恢复事务。
+
+普通恢复预览的 `worldRevision` 是恢复专用确认值，绑定注册根、目标目录身份、世界版本数据和所选备份校验值。旧预览失效时须重新获取并确认。实例已有任务时，普通恢复进入共享 FIFO；派发前复核会话和原确认。可取消尚未派发的恢复。显式回滚仍由原事务的恢复权限门控。
 
 所有多步写任务用 Idempotency-Key。create / import / archive 同样必须锁实例、停服、pre-change 快照和 journal，再切换布局；失败保留 rollback。create / import 初版完成后保持停止，用户另行启动；archive 当前世界后 active world 标记未设置，start readiness=false，直到用户创建 / 导入世界。不能因删除当前目录而让 MC 下一次意外生成空世界。
 

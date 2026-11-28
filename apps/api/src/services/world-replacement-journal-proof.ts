@@ -57,11 +57,20 @@ export async function verifyReplacementJournalAndInstalledFiles(original: Transa
     const recheck = async () => {
       try {
         await verifyJournal(); await verifyRetained(); await installed.recheck();
-        await verifyJournal(); await verifyRetained(); await installed.recheck(); await verifyJournal();
+        // A retained predecessor requires a fresh latest proof after the
+        // second historical pass. With no predecessor there is no such I/O
+        // between the latest proof and the closing journal observation.
+        if (retained.length) {
+          await verifyJournal(); await verifyRetained(); await installed.recheck();
+        }
+        await verifyJournal();
       }
       catch { throw fail(); }
     };
-    await recheck();
+    // The installed proof factory already verified the physical state after
+    // the opening journal read. Close that bracket for a first replacement.
+    if (retained.length) await recheck();
+    else await verifyJournal();
     return { recheck, recordDigest: installed.recordDigest, phase: installed.phase };
   } catch { throw fail(); }
 }

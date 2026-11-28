@@ -1,4 +1,4 @@
-import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, open, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -16,12 +16,16 @@ import { MemoryOperationStore } from "../src/services/operation-store.js";
 import { WorldImportUploadService } from "../src/services/world-import-upload-service.js";
 import { TransactionJournalStore } from "../src/services/transaction-journal.js";
 import { randomUUID } from "node:crypto";
+import { WORLD_IMPORT_ARCHIVE_LIMITS } from "../src/services/world-import-archive.js";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 function text(value: string) { const bytes = Buffer.from(value), length = Buffer.alloc(2); length.writeUInt16BE(bytes.length); return Buffer.concat([length, bytes]); }
+function level() {
+  return gzipSync(Buffer.concat([Buffer.from([10]), text(""), Buffer.from([10]), text("Data"), Buffer.from([10]), text("Version"), Buffer.from([8]), text("Name"), text("26.3"), Buffer.from([0,0,0])]));
+}
 function zip() {
-  const data = gzipSync(Buffer.concat([Buffer.from([10]), text(""), Buffer.from([10]), text("Data"), Buffer.from([10]), text("Version"), Buffer.from([8]), text("Name"), text("26.3"), Buffer.from([0,0,0])]));
+  const data = level();
   let crc = 0xffffffff;
   for (const byte of data) { crc ^= byte; for (let bit = 0; bit < 8; bit++) crc = (crc & 1) ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1; }
   crc = (crc ^ 0xffffffff) >>> 0;
@@ -53,6 +57,43 @@ async function lifecycleFixture(inject?: (point: string) => Promise<void>, autom
   const service = new WorldImportUploadService(registry,f.operations,f.manager,inject,journal,clock,automatic);
   return { ...f,service,journal,clock,registry,advance:(days: number) => { time += days * 86400000; } };
 }
+it("validates a backup above the ZIP staging limit after Manager reconstruction", async () => {
+  const f = await fixture();
+  const backupSource = { engine: "legacy", backupId: randomUUID() } as const;
+  const uploaded = await f.service.stageRestoredWorld("test", async () => async target => {
+    await mkdir(path.join(target, "region"), { recursive: true });
+    await writeFile(path.join(target, "level.dat"), level());
+    for (let index = 0; index < 5; index++) {
+      const file = await open(path.join(target, "region", `r.${index}.0.mca`), "wx");
+      try { await file.truncate(103 * 1024 ** 2); } finally { await file.close(); }
+    }
+  }, backupSource);
+  expect(uploaded.sizeBytes).toBeGreaterThan(WORLD_IMPORT_ARCHIVE_LIMITS.expandedBytes);
+  const reopened = new WorldImportUploadService(new AdapterRegistry([f.adapter]), f.operations, f.manager);
+  expect((await reopened.list("test")).items).toMatchObject([{ id: uploaded.id, backupSource }]);
+  const source = await reopened.withLease(() => reopened.validatedSource("test", uploaded.id));
+  expect(source).toMatchObject({ sizeBytes: uploaded.sizeBytes, checksumSha256: uploaded.checksumSha256 });
+});
+
+it("shows the exact restic source only in the owning instance with verified directory identity", async () => {
+  const f = await fixture();
+  const backupSource = { engine: "restic", worldId: `worldv2-${randomUUID()}`, snapshotId: "a".repeat(64) } as const;
+  const uploaded = await f.service.stageRestoredWorld("test", async () => async target => {
+    await mkdir(target);
+    await writeFile(path.join(target, "level.dat"), level());
+  }, backupSource);
+  const otherRoot = path.join(f.root, "other");
+  await mkdir(otherRoot);
+  const other = { ...f.adapter, serverId: "other", plan: { ...f.adapter.plan, rootPath: otherRoot } };
+  const reopened = new WorldImportUploadService(new AdapterRegistry([f.adapter, other]), f.operations, f.manager);
+  expect((await reopened.list("test")).items).toMatchObject([{ id: uploaded.id, backupSource }]);
+  expect((await reopened.list("other")).items).toEqual([]);
+  const rebound = new WorldImportUploadService(new AdapterRegistry([{ ...other, serverId: "test" }]), f.operations, f.manager);
+  const [unverified] = (await rebound.list("test")).items;
+  expect(unverified?.state).toBe("identity-unverified");
+  expect(unverified?.backupSource).toBeUndefined();
+});
+
 async function replacementReference(f: Awaited<ReturnType<typeof lifecycleFixture>>, uploadId: string, serverId = "test") {
   const operationId = randomUUID(), guardBackupId = randomUUID(), worldId = `worldv2-${randomUUID()}`, workspaceName = `.manager-world-replace-${operationId}`;
   return f.journal.createIntent({ operationId, serverId, kind: "world-replace", scope: "world-set", resourceId: worldId,

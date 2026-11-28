@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
 import { gzipSync } from 'node:zlib';
 test.skip(process.env.MCSM_UPLOAD_E2E !== '1', 'Requires the isolated synthetic upload API');
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('lt.interface-language.v1', 'zh-CN'));
+});
 function text(value: string) { const bytes=Buffer.from(value),length=Buffer.alloc(2);length.writeUInt16BE(bytes.length);return Buffer.concat([length,bytes]); }
 function worldZip() {
   const data=gzipSync(Buffer.concat([Buffer.from([10]),text(''),Buffer.from([10]),text('Data'),Buffer.from([10]),text('Version'),Buffer.from([8]),text('Name'),text('26.3'),Buffer.from([0,0,0])]));
@@ -14,9 +17,9 @@ function worldZip() {
 
 for (const width of [360,768,1440]) {
   test(`actual streamed upload validates without switching a world at ${width}px`,async ({page})=>{
-    await page.setViewportSize({width,height:900});await page.goto('/worlds?server=vanilla-upload');
+    await page.setViewportSize({width,height:900});await page.goto('/worlds?server=vanilla-upload&tab=import');
     await expect(page.getByRole('heading',{name:'上传并校验世界 ZIP'})).toBeVisible();
-    await expect(page.getByText('所有实例共享最多三次暂存上传。',{exact:false})).toBeVisible();
+    await expect(page.getByText('所有实例共享最多三次暂存上传',{exact:false})).toBeVisible();
     await expect(page.getByText('自动清理默认关闭',{exact:false})).toBeVisible();
     await page.getByLabel('世界 ZIP（也可拖入一个文件）').setInputFiles({name:'测试.zip',mimeType:'application/zip',buffer:worldZip()});
     const response=page.waitForResponse((res)=>res.url().endsWith('/worlds/import-uploads')&&res.request().method()==='POST');
@@ -39,11 +42,12 @@ for (const width of [360,768,1440]) {
 
 for (const width of [360, 768, 1440]) {
   test(`explicit synthetic import preserves stop state and consumed upload at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 }); await page.goto('/worlds?server=vanilla-upload');
+    await page.setViewportSize({ width, height: 900 }); await page.goto('/worlds?server=vanilla-upload&tab=import');
     await page.getByLabel('世界 ZIP（也可拖入一个文件）').setInputFiles({ name: 'import.zip', mimeType: 'application/zip', buffer: worldZip() });
     await page.getByRole('button', { name: '上传并校验', exact: true }).click();
     await expect(page.getByText('ZIP 已校验并暂存，尚未导入。')).toBeVisible();
     await page.getByRole('button', { name: '选择此暂存规划导入' }).click();
+    await page.getByText('旧版导入切换与恢复检查', { exact: true }).click();
     await page.getByLabel('导入后的世界名称').fill(`import-${width}`);
     const response = page.waitForResponse((res) => res.url().endsWith('/worlds/import-plan'));
     await page.getByRole('button', { name: '校验导入计划', exact: true }).click();
@@ -53,6 +57,12 @@ for (const width of [360, 768, 1440]) {
     await page.getByLabel('输入当前世界名确认导入').fill(plan.currentWorldName);
     await expect(execute).toBeDisabled();
     await page.getByLabel('我确认保留旧世界和保护备份，并允许必要停服').check();
+    if (width === 360) {
+      await page.getByRole('combobox', { name: '界面语言' }).selectOption('ja');
+      await expect(page.getByLabel('使用中のワールド名を入力してインポートを確認')).toHaveValue(plan.currentWorldName);
+      await expect(page.getByRole('button', { name: 'インポートを確定して停止状態を維持' })).toBeEnabled();
+      await page.getByRole('combobox', { name: '表示言語' }).selectOption('zh-CN');
+    }
     const accepted = page.waitForResponse((res) => res.url().endsWith('/worlds/import') && res.request().method() === 'POST');
     await execute.click(); expect((await accepted).status()).toBe(202);
     await expect(page.getByText('世界已导入，旧世界及保护备份保留；服务器保持停止，请另行明确启动。')).toBeVisible();

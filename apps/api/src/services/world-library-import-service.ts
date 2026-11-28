@@ -131,12 +131,12 @@ export class WorldLibraryImportService {
   async prepareReplacementUnderLease(serverId: string, request: { uploadId: string }, operationId?: string) {
       const checked = await this.check(serverId, request, operationId, "replacement-preflight");
       const { adapter, binding, current, source } = checked;
-      await verifyRestoreTree(path.join(adapter.plan.rootPath, current.levelName), checked.currentFiles);
-      const finalSource = await this.uploads.validatedSource(serverId, request.uploadId, source.revision, operationId);
+      // The initial inspection hashes both trees under the instance and upload
+      // leases. Execution revalidates the source before claim and copy. Keep
+      // the closing current-world check after re-reading the control files.
       const props = await this.properties(adapter);
       await this.stopped(adapter);
       if (props.revision !== checked.propertiesRevision || props.levelName !== current.levelName ||
-          finalSource.checksumSha256 !== source.checksumSha256 ||
           await backupDirectoryIdentity(binding.rootPath) !== checked.rootIdentity ||
           JSON.stringify(this.states.snapshot(serverId)) !== JSON.stringify(checked.active) ||
           JSON.stringify(await this.library.resolve(binding, current.worldId, checked.libraryRevision)) !== JSON.stringify(current)) throw conflict();
@@ -157,8 +157,8 @@ export class WorldLibraryImportService {
 
   async importIndependent(serverId: string, body: InactiveWorldImportRequest, key: string, admission?: OperationAdmission): Promise<Operation> {
     if (body.mode !== "independent") throw new DomainError(400, "VALIDATION_ERROR", "Only independent import is supported by this endpoint", "invalid-world-import-mode");
-    return this.operations.requestBackup(serverId, key, JSON.stringify(body), context => this.uploads.withLease(() => this.execute(serverId, body, context)),
-      () => this.uploads.withLease(async () => this.approved(body, await this.check(serverId, body))), "world-library-import", undefined, admission);
+    return this.operations.requestQueuedWorldOperation(serverId, key, JSON.stringify(body), context => this.uploads.withLease(() => this.execute(serverId, body, context)),
+      () => this.uploads.withLease(async () => this.approved(body, await this.check(serverId, body))), "world-library-import", admission);
   }
 
   private async checkpoint(record: TransactionJournalRecord, name: string, checksumSha256?: string, filesystemIdentity?: string): Promise<void> {

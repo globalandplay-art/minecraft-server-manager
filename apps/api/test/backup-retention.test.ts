@@ -9,12 +9,13 @@ import { AdapterRegistry } from "../src/adapters/registry.js";
 import { BackupService } from "../src/services/backup-service.js";
 import { BackupRetentionService } from "../src/services/backup-retention-service.js";
 import { OperationService } from "../src/services/operation-service.js";
-import { MemoryOperationStore } from "../src/services/operation-store.js";
+import { JsonOperationStore, MemoryOperationStore } from "../src/services/operation-store.js";
 import { TransactionJournalStore } from "../src/services/transaction-journal.js";
 
 const roots: string[] = [];
+const newWorldId = () => `worldv2-${randomUUID()}`;
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
-async function fixture(inject?: (point: string) => Promise<void>) {
+async function fixture(durable = false) {
   const root = await mkdtemp(path.join(tmpdir(), "mcsm-retention-")); roots.push(root);
   const manager = path.join(root, "manager"), server = path.join(root, "server"); await mkdir(manager);
   await mkdir(path.join(server, "world", "DIM-1"), { recursive: true }); await mkdir(path.join(server, "world", "DIM1"));
@@ -25,11 +26,12 @@ async function fixture(inject?: (point: string) => Promise<void>) {
   const adapter = { serverId: "test", mode: "local", plan: { rootPath: server, serverInfo: { type: "vanilla" } },
     getStatus: async () => state, getCapabilities: async () => ({ backup: true }) } as unknown as LocalMinecraftServerAdapter;
   const registry = new AdapterRegistry([adapter]), journal = new TransactionJournalStore(manager); await journal.initialize();
-  const operations = new OperationService(new MemoryOperationStore(), clock, journal); await operations.initialize();
-  const backups = new BackupService(registry, operations, journal, manager, clock);
-  const make = (hook = inject) => new BackupRetentionService(registry, operations, backups, journal, manager, clock, hook);
+  const operations = new OperationService(durable ? new JsonOperationStore(manager) : new MemoryOperationStore(), clock, journal); await operations.initialize();
+  let worldId: string | undefined = newWorldId();
+  const backups = new BackupService(registry, operations, journal, manager, clock, undefined, async () => worldId);
+  const make = (hook?: (point: string) => Promise<void>) => new BackupRetentionService(registry, operations, backups, journal, manager, clock, hook);
   const service = make();
-  const backup = async (origin: "manual" | "auto" = "manual") => {
+  const backup = async (origin: "manual" | "auto" = "auto") => {
     const operation = await backups.create("test", { scope: "world-set", allowStop: false }, randomUUID(), origin);
     await vi.waitFor(() => expect(operations.get(operation.id)?.state).toBe("succeeded"));
     return (await backups.list("test")).find((entry) => entry.id === operations.get(operation.id)!.result!.resourceId)!;
@@ -38,8 +40,13 @@ async function fixture(inject?: (point: string) => Promise<void>) {
     settings: { enabled: true, retainCount: 1, retainDays: 1, ...settings } });
   const run = async (target = service) => target.run("test", { revision: (await target.get("test")).revision, intent: "apply-backup-retention" });
   const directory = (backup: BackupInfo) => path.join(manager, "backups", "test", backup.id);
-  return { root, manager, server, service, make, operations, journal, backups, state, backup, enable, run, directory,
-    advance: (days: number) => { time += days * 86_400_000; } };
+  const reopen = async () => {
+    const restoredOperations = new OperationService(new JsonOperationStore(manager), clock, journal);
+    await restoredOperations.initialize();
+    return new BackupRetentionService(registry, restoredOperations, backups, journal, manager, clock);
+  };
+  return { root, manager, server, service, make, operations, journal, backups, state, backup, enable, run, directory, reopen,
+    advance: (days: number) => { time += days * 86_400_000; }, bindWorld: (id: string | undefined) => { worldId = id; } };
 }
 describe("union retention only removes verified unreferenced backup trees", () => {
   it("defaults off; passing time alone never deletes anything", async () => {
@@ -53,6 +60,26 @@ describe("union retention only removes verified unreferenced backup trees", () =
     expect(result.lastRun).toMatchObject({ state: "completed", removed: [a.id] });
     expect((await f.backups.list("test")).map((backup) => backup.id).sort()).toEqual([b.id, c.id].sort());
     const receipt = JSON.parse(await readFile(path.join(f.manager, "backup-retention", "test", `${a.id}.json`), "utf8")); expect(receipt.state).toBe("deleted");
+  });
+  it("reopens durable UUID evidence, counts automatic backups per world and preserves manual and unbound backups", async () => {
+    const f = await fixture(true);
+    const old = await f.backup(); f.advance(1);
+    const latest = await f.backup(); f.advance(1);
+    f.bindWorld(newWorldId());
+    const sameNameNewWorld = await f.backup(); f.advance(1);
+    const manual = await f.backup("manual"); f.advance(1);
+    f.bindWorld(undefined);
+    const historical = await f.backup(); f.advance(30);
+    await f.enable();
+    await f.service.close();
+    const { lastRun } = await f.run(await f.reopen());
+    expect(lastRun?.removed).toEqual([old.id]);
+    expect(lastRun?.retained).toEqual(expect.arrayContaining([
+      { id: latest.id, reason: "count-or-age-protected" },
+      { id: sameNameNewWorld.id, reason: "count-or-age-protected" },
+      { id: manual.id, reason: "manual-backup-protected" },
+      { id: historical.id, reason: "world-identity-unverified" }
+    ]));
   });
   it.each(["pinned", "legacy", "referenced", "future", "owner-changed", "extra-file", "hardlink", "junction"])("retains %s data and never touches external/world sentinels", async (mode) => {
     const f = await fixture(), a = await f.backup(); f.advance(1); await f.backup(); f.advance(30); await f.enable();
@@ -116,10 +143,21 @@ describe("union retention only removes verified unreferenced backup trees", () =
     expect(result.lastRun).toMatchObject({ state: "partial", retained: expect.arrayContaining([{ id: a.id, reason: "cleanup-receipt-inspection-required" }]) });
     expect(await f.backups.list("test")).toHaveLength(1);
   });
-  it("runs only after a newly successful backup, with no startup cleanup", async () => {
-    const f = await fixture(), a = await f.backup(); f.advance(20); await f.enable(); f.service.start();
-    expect(await f.backups.list("test")).toHaveLength(1); await f.backup();
-    await vi.waitFor(async () => expect((await f.service.get("test")).lastRun?.removed).toContain(a.id)); await f.service.close();
+  it("only a new verified automatic backup triggers cleanup, limited to its own world", async () => {
+    const f = await fixture(), a = await f.backup(); f.advance(1); await f.backup();
+    f.bindWorld(newWorldId());
+    const oldOtherWorld = await f.backup(); f.advance(20);
+    await f.enable(); f.service.start();
+    try {
+      expect(await f.backups.list("test")).toHaveLength(3);
+      await f.backup("manual");
+      // Drain the same deferred callback boundary used by the retention subscriber.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect((await f.service.get("test")).lastRun).toBeNull();
+      await f.backup();
+      await vi.waitFor(async () => expect((await f.service.get("test")).lastRun?.removed).toEqual([oldOtherWorld.id]));
+      expect((await f.backups.list("test")).some(entry => entry.id === a.id)).toBe(true);
+    } finally { await f.service.close(); }
   });
   it("rejects stale revisions and refuses overlapping maintenance under the instance lease", async () => {
     const f = await fixture(), old = await f.service.get("test"); await f.enable();

@@ -20,7 +20,7 @@ export async function verifyReplacementApprovalFiles(original: TransactionJourna
   try {
     const record = structuredClone(original), value = record.intent.worldReplacement, approval = value?.approval;
     if (record.schemaVersion !== 13 || record.intent.kind !== "world-replace" || !value || !approval || approval.schemaVersion !== 1 ||
-        !["active", "committed"].includes(record.state) ||
+        !["active", "committed", "recovery-required", "rolled-back"].includes(record.state) ||
         [approval.propertiesIdentity, approval.activeStateIdentity, approval.activeStateChecksum, approval.catalogFileIdentity].some(value => !hash.test(value)) ||
         createHash("sha256").update(`${approval.propertiesIdentity}\0${value.propertiesChecksum}`).digest("hex") !== value.propertiesRevision) throw fail();
     const workspace = path.join(root, value.workspaceName);

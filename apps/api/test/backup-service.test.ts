@@ -73,6 +73,34 @@ async function waitForCompletion(operations: OperationService, id: string) {
 }
 
 describe("BackupService manual snapshots", () => {
+  it.each(["unchanged", "changed", "missing-level-data"])("queues a manual backup bound to its initial world revision (%s)", async scenario => {
+    const f = await fixture();
+    const changed = scenario === "changed";
+    if (scenario === "missing-level-data") await rm(path.join(f.serverRoot, "world", "level.dat"));
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let enter = () => {};
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const lease = f.operations.runExclusive("vanilla-test", async () => { enter(); await held; });
+    await entered;
+    let id: string;
+    try {
+      const op = await f.backups.queueManualWorldBackup("vanilla-test", { scope: "world-set", allowStop: false }, crypto.randomUUID());
+      expect(op).toMatchObject({ state: "queued", step: "waiting" });
+      id = op.id;
+      if (changed) await writeFile(path.join(f.serverRoot, "world", "level.dat"), "updated world fixture");
+    } finally { release(); await lease; }
+    const outcome = await waitForCompletion(f.operations, id);
+    if (changed) {
+      expect(outcome).toMatchObject({ state: "failed", error: { code: "WORLD_REVISION_CONFLICT" } });
+      expect((await f.journal.scan()).records).toHaveLength(0);
+    } else {
+      expect(outcome.state).toBe("succeeded");
+    }
+    expect(await f.backups.list("vanilla-test")).toHaveLength(changed ? 0 : 1);
+    expect(f.start).not.toHaveBeenCalled();
+    expect(f.stop).not.toHaveBeenCalled();
+  });
   it("rechecks request admission after status preflight without creating a backup or stopping", async () => {
     const f = await fixture(true); let valid = true;
     const status = f.adapter.getStatus.bind(f.adapter);

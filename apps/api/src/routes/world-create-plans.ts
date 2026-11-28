@@ -119,7 +119,7 @@ export function registerWorldCreatePlanRoutes(app: FastifyInstance, service: Wor
       }
     },
     preHandler: installWriteRequestGuard(clock, mode), schema: { params: serverParamsSchema, body: worldCreateRequestSchema,
-      response: { 202: lifecycleActionResponseSchema, ...Object.fromEntries([400,403,404,409,415,428,500,501,507].map((code) => [code,apiErrorResponseSchema])) } }
+      response: { 202: lifecycleActionResponseSchema, ...Object.fromEntries([400,401,403,404,409,415,428,500,501,503,507].map((code) => [code,apiErrorResponseSchema])) } }
   }, async (req, reply) => {
     const key = req.headers["idempotency-key"];
     if (typeof key !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(key)) {

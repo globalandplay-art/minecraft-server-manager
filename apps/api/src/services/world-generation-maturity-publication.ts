@@ -55,15 +55,20 @@ export async function publishInitialGenerationMaturity(managerRoot: string, bind
     guard(); const staging = path.join(path.resolve(managerRoot), "active-worlds"), library = path.join(path.resolve(managerRoot), "world-library");
     const catalog = path.join(library, retained.serverId), target = path.join(catalog, "state.json");
     const prefix = path.join(staging, `${retained.serverId}.${executionId}.generation-maturity`), stage = prefix + ".tmp", intentFile = prefix + ".json";
-    const directories = async () => ({ catalog: await backupDirectoryIdentity(catalog), staging: await backupDirectoryIdentity(staging),
-      library: await backupDirectoryIdentity(library), root: await backupDirectoryIdentity(retained.rootPath) });
+    const directories = async () => {
+      const [catalogIdentity, stagingIdentity, libraryIdentity, rootIdentity] = await Promise.all([
+        backupDirectoryIdentity(catalog), backupDirectoryIdentity(staging),
+        backupDirectoryIdentity(library), backupDirectoryIdentity(retained.rootPath)
+      ]);
+      return { catalog: catalogIdentity, staging: stagingIdentity, library: libraryIdentity, root: rootIdentity };
+    };
     const baselineDirectories = await directories(); guard();
     const directoryControls = () => [{ directory: catalog, identity: baselineDirectories.catalog },
       { directory: staging, identity: baselineDirectories.staging }, { directory: library, identity: baselineDirectories.library },
       { directory: retained.rootPath, identity: baselineDirectories.root }];
     const originalStage = path.join(staging, `${retained.serverId}.${executionId}.generation-slot.tmp`);
     const initial = await read(target, 1024 * 1024), version: unknown = JSON.parse(initial.text).schemaVersion;
-    const hasIntent = await exists(intentFile), hasStage = await exists(stage); guard();
+    const [hasIntent, hasStage] = await Promise.all([exists(intentFile), exists(stage)]); guard();
     if (![6, 7].includes(version as number) || (version === 7 && (!hasIntent || hasStage)) || (version === 6 && hasStage !== hasIntent)) throw fail();
     let intent: typeof schema.static, intentProof: { checksum: string; objectIdentity: string };
     const loadIntent = async () => {
@@ -106,11 +111,15 @@ export async function publishInitialGenerationMaturity(managerRoot: string, bind
       if (intent.worldId !== source.worldId || intent.catalogId !== candidate.catalogId || intent.rootIdentity !== candidate.rootIdentity ||
           intent.birthProofDigest !== generationSlotProofDigest(source) || intent.before.checksum !== initial.checksum ||
           intent.before.objectIdentity !== initial.objectIdentity || intent.after.checksum !== checksum) throw fail();
-      const staged = await read(stage, 1024 * 1024), current = await read(target, 1024 * 1024), linked = await loadIntent();
+      // These reads are independent. The synchronous fence below still
+      // matches all three controls immediately before the catalog rename.
+      const [staged, current, linked] = await Promise.all([
+        read(stage, 1024 * 1024), read(target, 1024 * 1024), loadIntent()
+      ]);
       if (staged.text !== text || staged.checksum !== intent.after.checksum || staged.objectIdentity !== intent.after.objectIdentity ||
           current.checksum !== intent.before.checksum || current.objectIdentity !== intent.before.objectIdentity ||
           !equal(linked.proof, intentProof) || !equal(linked.value, intent) || !equal(await directories(), baselineDirectories)) throw fail();
-      const stageStat = await lstat(stage, { bigint: true }), sourceStat = await lstat(target, { bigint: true });
+      const [stageStat, sourceStat] = await Promise.all([lstat(stage, { bigint: true }), lstat(target, { bigint: true })]);
       assertMaturitySameDevice(sourceStat.dev, stageStat.dev);
       if (object(stageStat) !== intent.after.objectIdentity || object(sourceStat) !== intent.before.objectIdentity) throw fail();
       await source.recheck();
@@ -127,7 +136,7 @@ export async function publishInitialGenerationMaturity(managerRoot: string, bind
         proof.rootIdentity !== intent.rootIdentity || !equal(proof.issuer, issuer) || proof.birthProofDigest !== intent.birthProofDigest ||
         proof.genesisCatalogRevision !== intent.before.checksum || proof.catalogRevision !== intent.after.checksum ||
         proof.catalogObjectIdentity !== intent.after.objectIdentity) throw fail();
-    const finalIntent = await loadIntent(), installed = await read(target, 1024 * 1024);
+    const [finalIntent, installed] = await Promise.all([loadIntent(), read(target, 1024 * 1024)]);
     if (!equal(finalIntent.proof, intentProof) || !equal(finalIntent.value, intent) || installed.checksum !== intent.after.checksum ||
         installed.objectIdentity !== intent.after.objectIdentity || !equal(await directories(), baselineDirectories) || await exists(stage)) throw fail();
     await proof.recheck();

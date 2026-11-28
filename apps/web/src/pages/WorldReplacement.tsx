@@ -1,12 +1,19 @@
+import { worldOperationDidNotStart } from './world-operation-status';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Value } from '@sinclair/typebox/value';
-import { worldReplacementApprovalSchema, type WorldReplacementApproval } from '@mcsm/contracts';
-import { api, errorMessage, shouldRetry } from '../api';
+import { worldReplacementApprovalSchema, worldReplacementRollbackRequestSchema, type WorldReplacementApproval, type WorldReplacementRollbackRequest } from '@mcsm/contracts';
+import { api, ApiClientError, errorMessage, shouldRetry } from '../api';
 
-type Pending = { version: 1; serverId: string; key: string; body: WorldReplacementApproval; operationId?: string };
+type Pending = { version: 1; serverId: string; key: string; body: WorldReplacementApproval; operationId?: string; rollbackApproval?: WorldReplacementRollbackRequest };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+const runningSteps = new Map([
+  ['replacement-preparing-guard', 'worldv2.replacement.preparingGuard'],
+  ['replacement-staging-world', 'worldv2.replacement.stagingWorld'],
+  ['replacement-installing-world', 'worldv2.replacement.installingWorld'],
+  ['replacement-verifying-files', 'worldv2.replacement.verifyingFiles'],
+]);
 function read(key: string, serverId: string): { pending: Pending | null; blocked: boolean } {
   try {
     const raw = sessionStorage.getItem(key); if (raw === null) return { pending: null, blocked: false };
@@ -14,17 +21,22 @@ function read(key: string, serverId: string): { pending: Pending | null; blocked
     if (!value || value.version !== 1 || value.serverId !== serverId || typeof value.key !== 'string' || !uuid.test(value.key) ||
         !Value.Check(worldReplacementApprovalSchema, value.body) ||
         (value.operationId !== undefined && (typeof value.operationId !== 'string' || !uuid.test(value.operationId)))) return { pending: null, blocked: true };
+    const approval = value.rollbackApproval;
+    if (approval !== undefined && (!Value.Check(worldReplacementRollbackRequestSchema, approval) ||
+        approval.operationId !== value.operationId || approval.originalWorldId !== value.body.currentWorldId ||
+        approval.worldName !== value.body.confirmWorldName)) return { pending: null, blocked: true };
     return { pending: value, blocked: false };
   } catch { return { pending: null, blocked: true }; }
 }
-type Props = { serverId: string; uploadId: string | null; onLifecycle?: () => void };
+type Props = { serverId: string; uploadId: string | null; recoveryRequired?: boolean; onLifecycle?: () => void; onAcknowledged?: () => void };
 export function WorldReplacement(props: Props) { return <ReplacementInstance key={props.serverId} {...props} />; }
-function ReplacementInstance({ serverId, uploadId, onLifecycle }: Props) {
+function ReplacementInstance({ serverId, uploadId, recoveryRequired = false, onLifecycle, onAcknowledged }: Props) {
   const { t } = useTranslation(), client = useQueryClient(), storageKey = `lt.pendingWorldReplacement.${serverId}`;
   const [initial] = useState(() => read(storageKey, serverId));
   const [pending, setPending] = useState(initial.pending), [blocked, setBlocked] = useState(initial.blocked);
   const [confirmation, setConfirmation] = useState('');
-  const mounted = useRef(true), sending = useRef(false), verifying = useRef(false), notified = useRef<string | null>(null), epoch = useRef(0), request = useRef<AbortController | null>(null);
+  const mounted = useRef(true), sending = useRef(false), verifying = useRef(false), rollingBack = useRef(false);
+  const notified = useRef<string | null>(null), epoch = useRef(0), request = useRef<AbortController | null>(null);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; epoch.current++; request.current?.abort(); }; }, []);
   const plan = useMutation({ retry: false, mutationFn: async (id: string) => {
     request.current?.abort(); const abort = new AbortController(); request.current = abort; const current = ++epoch.current;
@@ -51,16 +63,77 @@ function ReplacementInstance({ serverId, uploadId, onLifecycle }: Props) {
   const operation = useQuery({ queryKey: ['replacement-operation', serverId, pending?.operationId],
     queryFn: ({ signal }) => api.operation(pending!.operationId!, signal), enabled: Boolean(pending?.operationId), retry: shouldRetry,
     staleTime: 0, refetchOnMount: 'always',
-    refetchInterval: query => ['succeeded', 'failed', 'interrupted'].includes(query.state.data?.data.state ?? '') ? false : 1000 });
+    refetchInterval: query => {
+      const status = query.state.data?.data;
+      if (!status) return 1000;
+      if (['succeeded', 'failed', 'interrupted'].includes(status.state)) return false;
+      // Read active transitions promptly so that the confirmation control
+      // becomes available as soon as the operation reaches a terminal state.
+      return status.step !== 'waiting' && Date.now() - submit.submittedAt < 10_000 && submit.submittedAt > 0 ? 250 : 1000;
+    } });
   const observed = operation.data?.data;
   const bound = observed?.id === pending?.operationId && observed?.serverId === serverId && observed?.kind === 'world-replace';
   const fresh = operation.isSuccess && operation.isFetchedAfterMount && !operation.isFetching;
+  const notStarted = fresh && bound && worldOperationDidNotStart(observed);
+  const runningStep = bound && observed?.state === 'running'
+    ? runningSteps.get(observed.step) ?? 'worldv2.checking'
+    : undefined;
   useEffect(() => {
     if (!fresh || !bound || !observed || !['succeeded', 'failed', 'interrupted'].includes(observed.state) || notified.current === observed.id) return;
     notified.current = observed.id; onLifecycle?.();
   }, [fresh, bound, observed, onLifecycle]);
   const verify = useMutation({ retry: false, mutationFn: (id: string) => api.verifyWorldReplacement(serverId, id),
     onSettled: () => { verifying.current = false; } });
+  const inspection = useMutation({ retry: false, mutationFn: (id: string) => api.inspectWorldReplacement(serverId, id) });
+  const retained = inspection.isSuccess && pending && inspection.data.data.operationId === pending.operationId &&
+    inspection.data.data.originalWorldId === pending.body.currentWorldId && inspection.data.data.worldName === pending.body.confirmWorldName
+    ? inspection.data.data : undefined;
+  const rollbackTarget = pending?.rollbackApproval ?? retained;
+  const rollback = useMutation({ retry: false, mutationFn: (body: WorldReplacementRollbackRequest) => api.rollbackWorldReplacement(serverId, body),
+    onSettled: async () => {
+      try {
+        if (mounted.current) { await operation.refetch(); if (mounted.current) onLifecycle?.(); }
+      } finally { rollingBack.current = false; }
+    } });
+  const rolledBack = fresh && bound && observed?.state === 'failed' && observed.step === 'rollback-verified' &&
+    observed.result?.resourceId === pending?.body.currentWorldId && observed.result?.rollbackAvailable === false;
+  const recoveryKey = ['pending-rollback-predecessor', serverId];
+  const recovery = useQuery({ queryKey: recoveryKey, enabled: recoveryRequired && !pending, retry: false, refetchOnMount: 'always',
+    queryFn: ({ signal }) => api.pendingRollbackPredecessor(serverId, signal) });
+  const discovered = recoveryRequired && !pending && recovery.isSuccess && recovery.isFetchedAfterMount && !recovery.isFetching ? recovery.data.data : null;
+  const discoveryFailed = recoveryRequired && !pending && recovery.error &&
+    !(recovery.error instanceof ApiClientError && recovery.error.status === 404);
+  const verifyPredecessor = useMutation({
+    retry: false,
+    mutationFn: async (target: { operationId: string; worldId: string }) => {
+      const { data } = await api.verifyWorldReplacement(serverId, target.operationId, 'confirm-rollback-predecessor');
+      if (data.serverId !== serverId || data.kind !== 'world-replace' || data.result?.resourceId !== target.worldId ||
+          !(data.state === 'succeeded' || (data.id === target.operationId && data.state === 'failed' && data.step === 'rollback-verified'))) {
+        throw new Error(t('worldv2.inspect'));
+      }
+    },
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: recoveryKey });
+      void client.invalidateQueries({ queryKey: ['servers'] });
+      if (mounted.current) onLifecycle?.();
+    },
+    onSettled: () => { verifying.current = false; },
+  });
+  const beginRollback = () => {
+    if (!pending || !rollbackTarget || rollingBack.current || verifying.current ||
+        !window.confirm(t('worldv2.replacement.rollbackConfirm', { name: rollbackTarget.worldName }))) return;
+    const { operationId, originalWorldId, worldName, guardBackupId } = rollbackTarget;
+    const approval = { operationId, originalWorldId, worldName, guardBackupId };
+    const next = { ...pending, rollbackApproval: approval };
+    try {
+      const saved = read(storageKey, serverId);
+      if (saved.blocked || JSON.stringify(saved.pending) !== JSON.stringify(pending)) throw new Error('pending-request-changed');
+      sessionStorage.setItem(storageKey, JSON.stringify(next));
+    } catch { setBlocked(true); return; }
+    rollingBack.current = true;
+    setPending(next);
+    rollback.mutate(approval);
+  };
   const receipt = verify.data?.data;
   const proofBound = verify.isSuccess && receipt?.id === pending?.operationId && receipt?.serverId === serverId && receipt?.kind === 'world-replace' &&
     receipt.state === 'succeeded' && receipt.result?.resourceId?.startsWith('worldv2-') && receipt.result.resourceId !== pending?.body.currentWorldId;
@@ -72,7 +145,7 @@ function ReplacementInstance({ serverId, uploadId, onLifecycle }: Props) {
     final.data.data.items.some(item => item.worldId === pending?.body.currentWorldId && item.state === 'retired');
   const current = plan.data?.data.uploadId === uploadId ? plan.data.data : undefined;
   const begin = () => {
-    if (!current?.executionAvailable || current.unavailableReason !== null || pending || blocked || confirmation !== current.currentWorldName ||
+    if (!current?.executionAvailable || current.unavailableReason !== null || pending || blocked || verifying.current || confirmation !== current.currentWorldName ||
         !window.confirm(t('worldv2.replacement.confirm', { name: current.currentWorldName }))) return;
     const value: Pending = { version: 1, serverId, key: crypto.randomUUID(), body: {
       uploadId: current.uploadId, uploadRevision: current.uploadRevision, libraryRevision: current.libraryRevision,
@@ -82,13 +155,26 @@ function ReplacementInstance({ serverId, uploadId, onLifecycle }: Props) {
       if (sessionStorage.getItem(storageKey) !== null) throw new Error('pending-request-exists');
       sessionStorage.setItem(storageKey, JSON.stringify(value));
     } catch { setBlocked(true); return; }
-    setPending(value); send(value);
+    verifyPredecessor.reset(); setPending(value); send(value);
   };
-  const error = plan.error ?? submit.error ?? operation.error ?? verify.error ?? final.error;
-  return <details open={pending ? true : undefined} className="page-stack">
+  const error = plan.error ?? submit.error ?? operation.error ?? (rolledBack ? null : rollback.error) ?? verifyPredecessor.error ?? verify.error ?? final.error;
+  return <details open={pending || discovered || discoveryFailed || verifyPredecessor.isSuccess ? true : undefined} className="page-stack">
     <summary>{t('worldv2.replacement.title')}</summary><p>{t('worldv2.replacement.help')}</p>
     {!pending ? <>
-      <button className="button button--secondary" disabled={!uploadId || blocked || plan.isPending} onClick={() => plan.mutate(uploadId!)}>{t('worldv2.replacement.check')}</button>
+      {discovered ? <div className="inline-warning">
+        <p>{t('worldv2.replacement.recoveryFound')}</p>
+        <button className="button button--secondary" disabled={verifyPredecessor.isPending} onClick={() => {
+          if (!verifying.current) { verifying.current = true; verifyPredecessor.mutate(discovered); }
+        }}>{t(verifyPredecessor.isPending ? 'worldv2.checking' : 'worldv2.replacement.verifyPredecessor')}</button>
+      </div> : null}
+      {discoveryFailed ? <div role="alert" className="inline-warning">
+        <p>{errorMessage(recovery.error)}</p>
+        <button className="button button--secondary" disabled={recovery.isFetching} onClick={() => void recovery.refetch()}>
+          {t('worldv2.replacement.checkRollback')}
+        </button>
+      </div> : null}
+      {verifyPredecessor.isSuccess && !discovered && !discoveryFailed ? <p role="status">{t('worldv2.replacement.predecessorVerified')}</p> : null}
+      <button className="button button--secondary" disabled={!uploadId || blocked || plan.isPending || verifyPredecessor.isPending} onClick={() => plan.mutate(uploadId!)}>{t('worldv2.replacement.check')}</button>
       {current ? <div role="status"><p>{t('worldv2.activationFrom', { name: current.currentWorldName })}</p>
         {!current.executionAvailable ? <p>{t('worldv2.replacement.unavailable')}</p> : <>
           <label>{t('worldv2.replacement.name')}<input value={confirmation} maxLength={128} onChange={event => setConfirmation(event.target.value)} /></label>
@@ -99,20 +185,40 @@ function ReplacementInstance({ serverId, uploadId, onLifecycle }: Props) {
       {!pending.operationId ? <><p role="status">{t(submit.isPending ? 'worldv2.submitting' : 'worldv2.unknown')}</p>
         <button className="button button--secondary" disabled={blocked || submit.isPending} onClick={() => send(pending)}>{t('worldv2.confirmOriginal')}</button></> : <>
         <p style={{ overflowWrap: 'anywhere' }}>{t('worldv2.operationId')}: <code>{pending.operationId}</code></p>
-        {!verified ? <p role="status">{t('worldv2.replacement.awaitVerification')}</p> : null}
-        {fresh && bound && ['succeeded', 'interrupted'].includes(observed!.state) && !verified ?
-          <button className="button button--secondary" disabled={blocked || verify.isPending} onClick={() => {
-            if (!verifying.current) { verifying.current = true; verify.mutate(pending.operationId!); }
+        {!verified && !rolledBack ? <p role="status">{t(notStarted ? 'worldqueue.notStarted' :
+          bound && observed?.step === 'waiting' ? 'restic.waiting' : runningStep ?? 'worldv2.replacement.awaitVerification')}</p> : null}
+        {fresh && bound && ['succeeded', 'interrupted'].includes(observed!.state) && !verified && !notStarted ?
+          <button className="button button--secondary" disabled={blocked || verify.isPending || rollback.isPending} onClick={() => {
+            if (!verifying.current && !rollingBack.current) { verifying.current = true; verify.mutate(pending.operationId!); }
           }}>{t(verify.isPending ? 'worldv2.checking' : 'worldv2.replacement.verify')}</button> : null}
-        {fresh && (!bound || observed?.state === 'failed') ? <p role="alert">{t('worldv2.inspect')}</p> : null}
-        {verified ? <><p role="status">{t('worldv2.replacement.success')}</p><button className="button button--secondary" onClick={() => {
+        {fresh && bound && observed?.state === 'interrupted' && !notStarted && !verified ? <>
+          <button className="button button--secondary" disabled={blocked || inspection.isPending || verify.isPending || rollback.isPending}
+            onClick={() => inspection.mutate(observed.id)}>{t('worldv2.replacement.inspectFiles')}</button>
+          {retained ? <p role="status">{t('worldv2.replacement.filesPreserved', { name: retained.worldName })}{' '}<code>{retained.guardBackupId}</code></p> : null}
+          {rollbackTarget ? <button className="button button--danger" disabled={blocked || rollback.isPending || verify.isPending || inspection.isPending}
+            onClick={beginRollback}>{t(rollback.isPending ? 'worldv2.replacement.rollingBack' :
+              pending.rollbackApproval ? 'worldv2.replacement.resumeRollback' : 'worldv2.replacement.rollback')}</button> : null}
+          {inspection.isError ? <p role="alert">{t('worldv2.replacement.inspectUnavailable')}</p> : null}
+        </> : null}
+        {fresh && !notStarted && !rolledBack && (!bound || observed?.state === 'failed') ? <p role="alert">{t('worldv2.inspect')}</p> : null}
+        {rollback.isError && !rolledBack ? <button className="button button--secondary" disabled={operation.isFetching}
+          onClick={() => void operation.refetch()}>{t('worldv2.replacement.checkRollback')}</button> : null}
+        {rolledBack ? verifyPredecessor.isSuccess
+          ? <p role="status">{t('worldv2.replacement.predecessorVerified')}</p>
+          : <button className="button button--secondary" disabled={blocked || verifyPredecessor.isPending} onClick={() => {
+            if (!verifying.current) {
+              verifying.current = true;
+              verifyPredecessor.mutate({ operationId: pending.operationId!, worldId: pending.body.currentWorldId });
+            }
+          }}>{t(verifyPredecessor.isPending ? 'worldv2.checking' : 'worldv2.replacement.verifyPredecessor')}</button> : null}
+        {verified || notStarted || rolledBack ? <>{verified || rolledBack ? <p role="status">{t(rolledBack ? 'worldv2.replacement.rolledBack' : 'worldv2.replacement.success')}</p> : null}<button className="button button--secondary" disabled={rolledBack && !verifyPredecessor.isSuccess} onClick={() => {
           try {
             const saved = read(storageKey, serverId);
-            if (saved.blocked || saved.pending?.key !== pending.key || JSON.stringify(saved.pending.body) !== JSON.stringify(pending.body) ||
-                saved.pending.operationId !== pending.operationId) throw new Error('pending-request-changed');
+            if (saved.blocked || JSON.stringify(saved.pending) !== JSON.stringify(pending)) throw new Error('pending-request-changed');
             sessionStorage.removeItem(storageKey);
           } catch { setBlocked(true); return; }
-          setPending(null); setConfirmation(''); plan.reset(); submit.reset(); verify.reset(); onLifecycle?.();
+          setPending(null); setConfirmation(''); plan.reset(); submit.reset(); verify.reset(); inspection.reset(); rollback.reset(); verifyPredecessor.reset(); onLifecycle?.();
+          if (verified) onAcknowledged?.();
           for (const key of [['world-library', serverId], ['worlds', serverId], ['servers']]) void client.invalidateQueries({ queryKey: key });
         }}>{t('worldv2.done')}</button></> : null}
       </>}
