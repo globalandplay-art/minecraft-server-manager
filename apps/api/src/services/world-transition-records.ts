@@ -23,8 +23,17 @@ export const replacementRollbackSteps = ["replacement-rollback-intent", "replace
   "replacement-rollback-catalog-intent", "replacement-rollback-catalog-restored"] as const;
 const beforeInstall = replacementExecutionCheckpoints.slice(0, replacementExecutionCheckpoints.indexOf("replacement-install-intent"));
 
-export function verifyDisplacedRollbackPrefix(record: TransactionJournalRecord, mode: "displaced" | "displaced-intent" | "returned" | "terminal") {
+export function verifyDisplacedRollbackPrefix(record: TransactionJournalRecord, mode: "before-displacement" | "displaced" | "displaced-intent" | "returned" | "terminal") {
   verifyReplacementAdmissionPrefix(record);
+  if (mode === "before-displacement") {
+    const value = record.intent.worldReplacement!, prefix = beforeInstall.slice(0, -1);
+    if (!["active", "recovery-required"].includes(record.state) || record.checkpoints.length !== prefix.length ||
+        record.checkpoints.some((point, index) => point.name !== prefix[index] || point.sequence !== index + 1 ||
+          point.details?.resourceId !== value.worldId) ||
+        record.checkpoints[6]?.details?.checksumSha256 !== value.importedChecksum ||
+        record.checkpoints[9]?.details?.checksumSha256 !== value.importedChecksum) throw invalid();
+    return;
+  }
   const value = record.intent.worldReplacement!, detail = record.checkpoints[beforeInstall.length - 1]?.details;
   const rollback = record.checkpoints.slice(beforeInstall.length);
   const allowedState = mode === "terminal" ? record.state === "rolled-back" : ["active", "recovery-required"].includes(record.state);

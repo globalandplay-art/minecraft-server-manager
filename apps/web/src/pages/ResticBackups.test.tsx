@@ -6,12 +6,54 @@ import { i18n } from '../i18n';
 import { ResticBackups } from './ResticBackups';
 
 vi.mock('../api', async original => ({ ...await original<typeof import('../api')>(), api: {
-  resticStatus: vi.fn(), connectRestic: vi.fn(), worldLibrary: vi.fn(), resticSnapshots: vi.fn(), stageResticRestore: vi.fn(), resticQueue: vi.fn(),
+  resticStatus: vi.fn(), connectRestic: vi.fn(), disconnectRestic: vi.fn(), worldLibrary: vi.fn(), resticSnapshots: vi.fn(), stageResticRestore: vi.fn(), resticQueue: vi.fn(),
   createResticBackup: vi.fn(), resticMaintenance: vi.fn(), operation: vi.fn(),
 } }));
 vi.mock('./WorldReplacement', () => ({ WorldReplacement: ({ uploadId, onLifecycle }: { uploadId: string; onLifecycle: () => void }) =>
   <button onClick={onLifecycle}>{uploadId}</button> }));
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.resetAllMocks(); });
+
+it('disconnects the observed repository only after confirmation', async () => {
+  await i18n.changeLanguage('en');
+  const meta = { requestId: 'fixture', generatedAt: '2026-11-24T00:00:00Z', mode: 'local' as const };
+  const bound = { repositoryId: 'a'.repeat(64), directoryIdentity: 'b'.repeat(64) };
+  const disconnected = { data: { configured: true, connected: false }, meta };
+  vi.mocked(api.resticStatus).mockResolvedValue({ data: { configured: true, connected: true, ...bound }, meta });
+  vi.mocked(api.resticMaintenance).mockResolvedValue({ data: { state: 'idle' }, meta });
+  vi.mocked(api.disconnectRestic).mockImplementationOnce(async () => {
+    vi.mocked(api.resticStatus).mockResolvedValue(disconnected);
+    return disconnected;
+  });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    render(<QueryClientProvider client={new QueryClient()}><ResticBackups serverId="one" stopped section="repository" /></QueryClientProvider>);
+    const button = await screen.findByRole('button', { name: 'Disconnect repository' });
+    fireEvent.click(button);
+    expect(api.disconnectRestic).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(await screen.findByLabelText('Repository password')).toHaveValue('');
+    expect(api.disconnectRestic).toHaveBeenCalledExactlyOnceWith({ ...bound, confirm: true });
+  } finally { confirm.mockRestore(); }
+});
+
+it('checks a session connection after a lost response without resending credentials', async () => {
+  await i18n.changeLanguage('en');
+  const meta = { requestId: 'fixture', generatedAt: '2026-11-24T00:00:00Z', mode: 'local' as const };
+  vi.mocked(api.resticStatus).mockResolvedValue({ data: { configured: true, connected: false }, meta });
+  vi.mocked(api.connectRestic).mockRejectedValueOnce(new ApiClientError('connection lost', 'network'));
+  render(<QueryClientProvider client={new QueryClient()}><ResticBackups serverId="one" stopped section="repository" /></QueryClientProvider>);
+  fireEvent.change(await screen.findByLabelText('Absolute local repository path'), { target: { value: 'D:/backups' } });
+  const password = screen.getByLabelText('Repository password');
+  fireEvent.change(password, { target: { value: 'isolated-test-password' } });
+  fireEvent.submit(password.closest('form')!);
+  await screen.findByRole('alert');
+  expect(password).toHaveValue('');
+  vi.mocked(api.resticStatus).mockResolvedValue({ data: { configured: true, connected: true }, meta });
+  fireEvent.click(screen.getByRole('button', { name: 'Check repository connection' }));
+  expect(await screen.findByText('Repository connected')).toBeVisible();
+  expect(api.connectRestic).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
 
 it('preserves a newer pending backup when a response from a previous mount arrives late', async () => {
   await i18n.changeLanguage('en');

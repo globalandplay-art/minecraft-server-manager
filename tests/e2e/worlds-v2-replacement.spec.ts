@@ -26,6 +26,14 @@ for (const width of [360, 768, 1440]) {
     await page.getByRole('button', { name: 'Confirm world replacement', exact: true }).click();
     const verify = page.getByRole('button', { name: 'Verify saved replacement result', exact: true });
     await expect(verify).toBeVisible({ timeout: 30_000 });
+    if (width === 360) {
+      await page.getByRole('tab', { name: 'Tasks and history', exact: true }).click();
+      await page.evaluate(() => sessionStorage.clear());
+      await page.reload();
+      await page.getByText('Recent tasks', { exact: true }).click();
+      await page.getByRole('button', { name: 'Open world recovery', exact: true }).click();
+      await expect(page.getByText('A committed world replacement is ready to verify.')).toBeVisible();
+    }
     await expect(page.getByText(/Replacement and the new world identity were verified/)).toHaveCount(0);
     await verify.click();
     await expect(page.getByText(/Replacement and the new world identity were verified/)).toBeVisible({ timeout: 30_000 });
@@ -57,17 +65,36 @@ for (const width of [360, 768, 1440]) test(`rolls back an interrupted replacemen
   await page.getByLabel('Type the current world name to confirm replacement', { exact: true }).fill('world');
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Confirm world replacement', exact: true }).click();
-  await page.getByRole('button', { name: 'Inspect files retained after interruption', exact: true }).click({ timeout: 30_000 });
+  const inspect = page.getByRole('button', { name: 'Inspect files retained after interruption', exact: true });
+  if (width === 360) {
+    await expect(inspect).toBeVisible();
+    await page.getByRole('tab', { name: 'Tasks and history', exact: true }).click();
+    await page.evaluate(() => sessionStorage.clear());
+    await page.reload();
+    await page.getByText('Recent tasks', { exact: true }).click();
+    await page.getByRole('button', { name: 'Open world recovery', exact: true }).click();
+    await expect(page.getByText('An interrupted world replacement is available to inspect.')).toBeVisible();
+  }
+  await inspect.click({ timeout: 30_000 });
   const restore = page.getByRole('button', { name: 'Restore the previous world', exact: true });
   page.once('dialog', dialog => dialog.dismiss());
   await restore.click();
   await expect(restore).toBeVisible();
+  if (width === 360) {
+    await page.route('**/replacement-rollback', async route => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      await route.abort();
+    }, { times: 1 });
+  }
   page.once('dialog', dialog => dialog.accept());
   await restore.click();
   await expect(page.getByText('The previous world was restored.', { exact: true })).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole('button', { name: 'Done', exact: true })).toBeDisabled();
-  await page.getByRole('button', { name: 'Verify the preceding replacement', exact: true }).click();
-  await expect(page.getByText('Replacement history was checked.', { exact: true })).toBeVisible();
+  if (width !== 360) {
+    await expect(page.getByRole('button', { name: 'Done', exact: true })).toBeDisabled();
+    await page.getByRole('button', { name: 'Verify the preceding replacement', exact: true }).click();
+    await expect(page.getByText('Replacement history was checked.', { exact: true })).toBeVisible();
+  }
   const after = await request.get(base);
   expect(after.ok()).toBe(true);
   expect((await after.json()).data.activeWorldId).toBe(previousId);
@@ -76,6 +103,36 @@ for (const width of [360, 768, 1440]) test(`rolls back an interrupted replacemen
   await page.getByRole('button', { name: 'Done', exact: true }).click();
   await page.reload();
   expect(await page.evaluate(id => sessionStorage.getItem(`lt.pendingWorldReplacement.${id}`), serverId)).toBeNull();
+});
+
+test('inspects the original world in place after an interruption before the first move', async ({ page, request }) => {
+  test.skip(process.env.LT_TEST_REPLACEMENT_ROLLBACK !== 'before-displace', 'Requires interruption before the first move');
+  await page.setViewportSize({ width: 360, height: 900 });
+  await page.addInitScript(() => localStorage.setItem('lt.interface-language.v1', 'en'));
+  const serverId = 'replace-before-displace';
+  const before = await request.get(`/api/v1/servers/${serverId}/world-library`);
+  expect(before.ok()).toBe(true);
+  const previousId = (await before.json()).data.activeWorldId;
+  await page.goto(`/worlds?server=${serverId}&tab=import`);
+  await page.getByRole('button', { name: 'Plan import for this upload', exact: true }).click();
+  await page.getByText('Replace current world (confirmation required)', { exact: true }).click();
+  await page.getByRole('button', { name: 'Check replacement plan', exact: true }).click();
+  await page.getByLabel('Type the current world name to confirm replacement').fill('world');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Confirm world replacement', exact: true }).click();
+  const inspect = page.getByRole('button', { name: 'Inspect files retained after interruption' });
+  await expect(inspect).toBeVisible();
+  await page.evaluate(() => sessionStorage.clear());
+  await page.reload();
+  await expect(page.getByText('An interrupted world replacement is available to inspect.')).toBeVisible();
+  const response = page.waitForResponse(result => result.url().endsWith('/replacement-inspection') && result.request().method() === 'POST');
+  await inspect.click();
+  const inspected = await response;
+  expect(inspected.status()).toBe(200);
+  expect((await inspected.json()).data).toMatchObject({ state: 'original-in-place', originalWorldId: previousId });
+  await expect(page.getByText(/The original world world remains in place.*Recovery is still required/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Restore the previous world' })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(361);
 });
 
 test('finds a pending predecessor without browser session data', async ({ page, request }) => {

@@ -130,6 +130,18 @@ export function ResticBackups({ serverId, stopped, section = 'all', legacyHistor
       await status.refetch();
     });
   };
+  const refreshConnection = () => {
+    void status.refetch().then(result => {
+      if (result.isSuccess && result.data.data.connected !== connected) setFailure(undefined);
+    });
+  };
+  const disconnect = () => {
+    if (!expectedRepository || !window.confirm(t('restic.confirmDisconnect'))) return;
+    void perform(async () => {
+      await api.disconnectRestic({ ...expectedRepository, confirm: true });
+      await status.refetch();
+    });
+  };
   const missing = status.data?.data.configured === false || status.error instanceof ApiClientError && status.error.status === 404;
   const failureCode = failure?.error instanceof ApiClientError ? failure.error.code : undefined;
   const stagingErrorKey = failure?.staging ? restoreStagingErrorKey(failure.error) : undefined;
@@ -185,9 +197,16 @@ export function ResticBackups({ serverId, stopped, section = 'all', legacyHistor
       <label>{t('restic.directory')} <input value={directory} required onChange={event => setDirectory(event.target.value)} /></label>
       <label>{t('restic.password')} <input type="password" autoComplete="off" required value={password} onChange={event => setPassword(event.target.value)} /></label>
       <div className="button-row"><button className="button button--primary" disabled={busy}>{t('restic.open')}</button>
-        <button className="button button--secondary" value="init" disabled={busy}>{t('restic.init')}</button></div>
+        <button className="button button--secondary" value="init" disabled={busy}>{t('restic.init')}</button>
+        <button className="button button--secondary" type="button" disabled={busy || status.isFetching} onClick={refreshConnection}>{t('restic.refreshConnection')}</button></div>
     </form> : null}
     {connected ? <p>{t('restic.connected')}</p> : null}
+    {showRepository && connected && expectedRepository ? <div className="button-row">
+      <button type="button" className="button button--secondary" disabled={busy || maintaining} onClick={disconnect}>
+        {t('restic.disconnect')}</button>
+      {failure ? <button type="button" className="button button--secondary" disabled={busy || status.isFetching} onClick={refreshConnection}>
+        {t('restic.refreshConnection')}</button> : null}
+    </div> : null}
     {legacyHistory && connection?.configured && !connected ? <p>{t('restic.historyConnect')}</p> : null}
     {showRepository && connected && connection?.repositoryId && connection.directoryIdentity ? <details className="page-stack">
       <summary>{t('restic.maintenance.title')}</summary>

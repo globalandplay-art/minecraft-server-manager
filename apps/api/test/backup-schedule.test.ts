@@ -44,6 +44,26 @@ async function fixture(real = false, submitRestic?: ConstructorParameters<typeof
     setTime: (value: string) => { time = Date.parse(value); }, setActive: (value: boolean) => { active = value; } };
 }
 describe("daily backup durable claims", () => {
+  it("shows the next interval from the saved anchor without claiming a slot", async () => {
+    const f = await fixture();
+    expect((await f.service.get("test")).nextSlot).toBeUndefined();
+    const saved = await f.enable({ intervalMinutes: 15 });
+    expect(saved.nextSlot).toEqual({ localDate: "2026-10-05", localTime: "02:15" });
+    f.setTime("2026-10-04T18:46:00Z");
+    const state = path.join(f.manager, "backup-schedules", "test.json");
+    const before = await readFile(state);
+    expect((await f.make().get("test")).nextSlot).toEqual({ localDate: "2026-10-05", localTime: "03:00" });
+    expect(await readFile(state)).toEqual(before);
+    expect(f.create).not.toHaveBeenCalled();
+  });
+  it("advances the daily preview after a slot was consumed", async () => {
+    const f = await fixture();
+    expect((await f.enable()).nextSlot).toEqual({ localDate: "2026-10-05", localTime: "02:00" });
+    await f.service.tick();
+    const current = await f.service.get("test");
+    expect(current.nextSlot).toEqual({ localDate: "2026-10-06", localTime: "02:00" });
+    expect(f.create).toHaveBeenCalledTimes(1);
+  });
   it("resumes future cleanup only after an explicit check of the affected repository and preserves history", async () => {
     const operationId = randomUUID();
     const submit = vi.fn(async () => ({ id: operationId, state: "queued" } as Operation));

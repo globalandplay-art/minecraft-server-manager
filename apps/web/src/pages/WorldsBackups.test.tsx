@@ -19,6 +19,8 @@ vi.mock('../api', async (load) => ({ ...(await load<typeof import('../api')>()),
     revision: 'a'.repeat(64), activeWorldId: null, items: [], mutationsAvailable: false }, meta })),
   restoreHistory: vi.fn(async () => ({ data: { items: [] }, meta })),
   worldImportUploads: vi.fn(async () => ({ data: { items: [], occupiedSlots: 0, limit: 3 }, meta })),
+  pendingReplacementInspection: vi.fn(async () => ({ data: null, meta })),
+  pendingRollbackPredecessor: vi.fn(async () => ({ data: null, meta })),
   worldArchives: vi.fn(async () => ({ data:{ items:[] },meta })),
   backupDownloadUrl: (serverId: string, backupId: string) => `/api/v1/servers/${serverId}/backups/${backupId}/download`,
 } }));
@@ -66,6 +68,27 @@ describe('Worlds 与备份初版页面', () => {
     expect(screen.getByText('BACKUP_QUEUE_RESTARTED')).toBeInTheDocument();
     expect(screen.getByText(/操作未运行/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '取消等待的操作' })).not.toBeInTheDocument();
+  });
+  it('opens world recovery for an interrupted replacement from this instance’s history', async () => {
+    const original = currentLanguage();
+    await i18n.changeLanguage('en');
+    try {
+      vi.mocked(api.backups).mockResolvedValue({ data: { items: [], nextCursor: null }, meta } as never);
+      vi.mocked(api.worldOperationQueue).mockResolvedValueOnce({ data: { items: [], active: null, recent: [
+        { id: 'interrupted-replacement', kind: 'world-replace', state: 'interrupted', step: 'recovery-required', progress: null,
+          updatedAt: meta.generatedAt, error: { code: 'RECOVERY_REQUIRED', message: 'Interrupted' } },
+        { id: 'restarted-backup', kind: 'backup', state: 'interrupted', step: 'waiting', progress: null,
+          updatedAt: meta.generatedAt, error: { code: 'BACKUP_QUEUE_RESTARTED', message: 'Did not run' } },
+      ] }, meta });
+      const recovering = { ...server, status: { ...server.status, recoveryRequired: true } };
+      renderWithQuery(<MemoryRouter initialEntries={['/backups?server=vanilla-local']}>
+        <WorldsBackupsWorkspace server={recovering} initialTab="history" />
+      </MemoryRouter>);
+      fireEvent.click(await screen.findByText('Recent tasks', { exact: true }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open world recovery' }));
+      expect(screen.getByRole('tab', { name: 'Import world' })).toHaveAttribute('aria-selected', 'true');
+      expect(api.cancelWorldOperation).not.toHaveBeenCalled();
+    } finally { await i18n.changeLanguage(original); }
   });
   it('keeps the manual backup draft when switching tabs and preserves the selected server in the URL', async () => {
     vi.mocked(api.backups).mockResolvedValue({ data: { items: [], nextCursor: null }, meta } as never);

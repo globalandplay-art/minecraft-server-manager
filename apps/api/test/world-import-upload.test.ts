@@ -17,6 +17,7 @@ import { WorldImportUploadService } from "../src/services/world-import-upload-se
 import { TransactionJournalStore } from "../src/services/transaction-journal.js";
 import { randomUUID } from "node:crypto";
 import { WORLD_IMPORT_ARCHIVE_LIMITS } from "../src/services/world-import-archive.js";
+import { copyRestoreTreeToStaging, inventoryRestoreTree } from "../src/services/restore-files.js";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -92,6 +93,25 @@ it("shows the exact restic source only in the owning instance with verified dire
   const [unverified] = (await rebound.list("test")).items;
   expect(unverified?.state).toBe("identity-unverified");
   expect(unverified?.backupSource).toBeUndefined();
+});
+
+it("rejects a staged legacy copy changed before the receiving service verifies it", async () => {
+  const f = await fixture(), source = path.join(f.root, "backup");
+  await mkdir(path.join(source, "region"), { recursive: true });
+  await writeFile(path.join(source, "level.dat"), level());
+  const region = path.join("region", "r.0.0.mca");
+  await writeFile(path.join(source, region), "original");
+  const files = await inventoryRestoreTree(source);
+  let staging: string | undefined;
+  await expect(f.service.stageRestoredWorld("test", async () => async target => {
+    staging = path.dirname(target);
+    await copyRestoreTreeToStaging(source, target, files);
+    await writeFile(path.join(target, region), "modified");
+    return files;
+  }, { engine: "legacy", backupId: randomUUID() })).rejects.toMatchObject({ code: "RESTORE_LAYOUT_UNSAFE" });
+  expect(JSON.parse(await readFile(path.join(staging!, "lifecycle.json"), "utf8")).state).toBe("failed");
+  await expect(readFile(path.join(staging!, "validated.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(path.join(source, region), "utf8")).toBe("original");
 });
 
 async function replacementReference(f: Awaited<ReturnType<typeof lifecycleFixture>>, uploadId: string, serverId = "test") {

@@ -36,6 +36,11 @@ export function verifyReturnedReplacementProtection(original: TransactionJournal
   return verifyProtection(original, adapter, managerRoot, backups, check, "returned");
 }
 
+export function verifyUndisplacedReplacementProtection(original: TransactionJournalRecord, adapter: LocalMinecraftServerAdapter,
+  managerRoot: string, backups: Pick<BackupService, "exportSource">, check: () => void) {
+  return verifyProtection(original, adapter, managerRoot, backups, check, "before-displacement");
+}
+
 export function verifyAcceptedRollbackProtection(original: TransactionJournalRecord, adapter: LocalMinecraftServerAdapter,
   managerRoot: string, backups: Pick<BackupService, "exportSource">, check: () => void) {
   return verifyProtection(original, adapter, managerRoot, backups, check, "accepted-rollback");
@@ -43,7 +48,7 @@ export function verifyAcceptedRollbackProtection(original: TransactionJournalRec
 
 async function verifyProtection(original: TransactionJournalRecord, adapter: LocalMinecraftServerAdapter,
   managerRoot: string, backups: Pick<BackupService, "exportSource">, check: () => void,
-  mode: "committed" | "displaced" | "displaced-intent" | "returned" | "accepted-rollback") {
+  mode: "committed" | "before-displacement" | "displaced" | "displaced-intent" | "returned" | "accepted-rollback") {
   try {
     check(); const record = structuredClone(original), value = record.intent.worldReplacement!;
     if (mode === "committed") replacementTransitionEvent(record);
@@ -51,7 +56,7 @@ async function verifyProtection(original: TransactionJournalRecord, adapter: Loc
     if (adapter.serverId !== record.intent.serverId || adapter.plan.serverInfo.type !== "vanilla" ||
         adapter.plan.serverInfo.minecraftVersion !== "26.3") throw fail();
     const root = adapter.plan.rootPath, workspace = path.join(root, value.workspaceName);
-    const returned = mode === "returned" || mode === "accepted-rollback";
+    const returned = mode === "before-displacement" || mode === "returned" || mode === "accepted-rollback";
     const world = returned ? path.join(root, value.levelName) : path.join(workspace, "previous-world");
     const details = (name: string) => record.checkpoints.find(point => point.name === name)!.details!;
     const guardProof = details("replacement-guard-verified"), manifestProof = details("replacement-guard-manifest-verified"),

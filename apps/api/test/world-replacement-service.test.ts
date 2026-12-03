@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -77,13 +77,14 @@ async function complete(f: Awaited<ReturnType<typeof fixture>>, id: string) {
   return f.operations.get(id)!;
 }
 
-async function httpFixture(enabled = true, existing?: Awaited<ReturnType<typeof fixture>>) {
+async function httpFixture(enabled = true, existing?: Awaited<ReturnType<typeof fixture>>, mark?: (phase: string) => void) {
   const f = existing ?? await fixture(); let sessionTime = 0; const sessions = new SessionCore(() => sessionTime);
   const authentication = new HttpAuthentication(new PasswordVerifier({ version: 1, username: "admin", revision: randomUUID(),
     salt: "ab".repeat(16), hash: "cd".repeat(64), parameters: SCRYPT_PROFILE }),
   { ready: () => true, record: async () => {}, close: async () => {} }, sessions);
   const app = buildApp({ mode: "local", adapters: [f.adapter], clock, managerRoot: f.manager, transactionJournal: f.journal,
     operationStore: f.store, activeWorldState: f.states, authentication, backupSchedulerTimers: false, worldReplacementExecution: enabled });
+  mark?.("app-created");
   const token = sessions.create("local-http");
   const headers = { host: "127.0.0.1:8080", origin: "http://127.0.0.1:3000", "x-manager-intent": "local-ui",
     cookie: `mcsm_local_session=${token.sessionToken}`, "x-csrf-token": token.csrfToken };
@@ -93,6 +94,36 @@ async function httpFixture(enabled = true, existing?: Awaited<ReturnType<typeof 
 }
 
 describe("trusted first-replacement HTTP integration", () => {
+  it("rejects unlisted paths before staging and checks source bytes while copying", async () => {
+    const existing = await fixture();
+    const region = path.join(existing.root, "world", "region");
+    await mkdir(region);
+    await writeFile(path.join(region, "r.0.0.mca"), "original");
+    const create = await existing.backups.create(existing.serverId, { scope: "world-set", allowStop: false }, randomUUID());
+    const completed = await complete(existing, create.id);
+    expect(completed.state).toBe("succeeded");
+    const backup = completed.result!.resourceId!;
+    const { directory } = await existing.backups.exportSource(existing.serverId, backup);
+    const savedRegion = path.join(directory, "payload", "world", "region");
+    const f = await httpFixture(true, existing);
+    try {
+      await f.app.managerRecovery.wait();
+      const staging = path.join(f.manager, "world-imports");
+      const previous = await readdir(staging);
+      const request = () => f.app.inject({ method: "POST", url: `/api/v1/servers/${f.serverId}/backups/${backup}/stage-world`, headers: f.headers, payload: {} });
+      const extra = path.join(savedRegion, "r.1.0.mca");
+      await writeFile(extra, "unlisted");
+      expect((await request()).json().error.code).toBe("RESTORE_LAYOUT_UNSAFE");
+      expect(await readdir(staging)).toEqual(previous);
+      await unlink(extra);
+      await writeFile(path.join(savedRegion, "r.0.0.mca"), "modified");
+      expect((await request()).json().error.code).toBe("RESTORE_LAYOUT_UNSAFE");
+      const [failed] = (await readdir(staging)).filter(id => !previous.includes(id));
+      expect(JSON.parse(await readFile(path.join(staging, failed!, "lifecycle.json"), "utf8")).state).toBe("failed");
+      await expect(readFile(path.join(staging, failed!, "validated.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(path.join(region, "r.0.0.mca"), "utf8")).toBe("original");
+    } finally { await f.app.close(); }
+  });
   it("stages a verified legacy backup for V2 replacement without changing the current catalog", async () => {
     const existing = await fixture(), root = `/api/v1/servers/${existing.serverId}`;
     const create = await existing.backups.create(existing.serverId, { scope: "world-set", allowStop: false }, randomUUID());
@@ -218,8 +249,11 @@ describe("trusted first-replacement HTTP integration", () => {
       expect(f.start).not.toHaveBeenCalled();
     } finally { await f.app.close(); }
   });
-  it("reports preserved pre-install files without unlocking, and rejects a changed staged world", async () => {
-    const existing = await fixture(async name => { if (name === "replacement-old-world-preserved") throw new Error("interrupted"); });
+  it.each([
+    ["replacement-old-world-preserved", "preserved-before-install"],
+    ["replacement-before-displace-rename", "original-in-place"],
+  ] as const)("inspects after %s without unlocking and rejects a changed stage", async (point, state) => {
+    const existing = await fixture(async name => { if (name === point) throw new Error("interrupted"); });
     const operation = await existing.service.replace(existing.serverId, existing.body, randomUUID());
     expect((await complete(existing, operation.id)).state).toBe("interrupted");
     const f = await httpFixture(true, existing);
@@ -228,13 +262,23 @@ describe("trusted first-replacement HTTP integration", () => {
       const [record] = (await f.journal.scan()).records;
       const replacement = record!.intent.worldReplacement!;
       const body = { method: "POST" as const, url: `${f.base}/replacement-inspection`, payload: { operationId: operation.id } };
+      const pending = await f.app.inject({ method: "GET", url: `${f.base}/pending-replacement-inspection`, headers: f.headers });
+      expect(pending.statusCode).toBe(200);
+      expect(pending.json().data).toEqual({ operationId: operation.id });
       expect((await f.app.inject({ ...body, headers: { ...f.headers, "x-csrf-token": "denied" } })).statusCode).toBe(403);
       const inspected = await f.app.inject({ ...body, headers: f.headers });
       expect(inspected.statusCode).toBe(200);
-      expect(inspected.json().data).toEqual({ operationId: operation.id, state: "preserved-before-install",
+      expect(inspected.json().data).toEqual({ operationId: operation.id, state,
         originalWorldId: replacement.previousWorldId, worldName: "world", guardBackupId: replacement.guardBackupId });
       expect((await f.journal.scan()).records).toEqual([record]);
-      await expect(readFile(path.join(f.root, "world", "level.dat"))).rejects.toMatchObject({ code: "ENOENT" });
+      const level = path.join(f.root, "world", "level.dat");
+      if (state === "original-in-place") {
+        expect(await readFile(level)).toEqual(f.original);
+        const rollback = await f.app.inject({ method: "POST", url: `${f.base}/replacement-rollback`, headers: f.headers,
+          payload: { operationId: operation.id, originalWorldId: replacement.previousWorldId, worldName: "world", guardBackupId: replacement.guardBackupId } });
+        expect(rollback.statusCode).toBe(409);
+        expect((await f.journal.scan()).records).toEqual([record]);
+      } else await expect(readFile(level)).rejects.toMatchObject({ code: "ENOENT" });
       const start = await f.app.inject({ method: "POST", url: `/api/v1/servers/${f.serverId}/actions/start`,
         headers: { ...f.headers, "idempotency-key": randomUUID() }, payload: {} });
       expect(start.json().error.code).toBe("RECOVERY_REQUIRED");
@@ -278,9 +322,14 @@ describe("trusted first-replacement HTTP integration", () => {
         payload: { operationId: id, intent: "confirm-current-state" } });
       expect(wrongServer.statusCode).toBe(409);
       const record = (await f.journal.scan()).records[0]!, before = structuredClone(record);
+      const discover = () => f.app.inject({ url: `${f.base}/pending-replacement-inspection`, headers: f.headers });
+      expect((await discover()).json().data).toEqual({ operationId: id, completion: {
+        worldId: record.intent.worldReplacement!.worldId, previousWorldId: f.body.currentWorldId, worldName: "world",
+      } });
       const confirmed = await f.app.inject({ method: "POST", url: `${f.base}/replacement-verification`, headers: f.headers,
         payload: { operationId: id, intent: "confirm-current-state" } });
       expect(confirmed.statusCode).toBe(200); expect(confirmed.json().data).toMatchObject({ id, state: "succeeded", result: { resourceId: record.intent.worldReplacement!.worldId } });
+      expect((await discover()).json().data).toBeNull();
       expect((await submit()).json().data.operation.id).toBe(id); expect((await f.journal.scan()).records).toEqual([before]);
       expect(await readFile(path.join(f.root, "world", "level.dat"))).toEqual(f.imported);
       expect(await readFile(path.join(f.root, record.intent.worldReplacement!.workspaceName, "previous-world", "level.dat"))).toEqual(f.original);
@@ -356,21 +405,34 @@ describe("trusted first-replacement HTTP integration", () => {
 
 describe("replacement and ordinary-import recovery group", () => {
   it("settles both receipts through authenticated Fastify verification after Manager reconstruction", async () => {
+    const began = performance.now();
+    const mark = (phase: string) => {
+      if (process.env.LT_TEST_PROFILE_REPLACEMENT === "1") console.info(`mixed-recovery ${phase}: ${Math.round(performance.now() - began)} ms`);
+    };
     const original = await fixture(undefined, true);
+    mark("fixture-ready");
     const replacement = await original.service.replace(original.serverId, original.body, randomUUID());
     await complete(original, replacement.id);
+    mark("replacement-completed");
     const records = (await original.journal.scan()).records;
     const catalog = await readFile(original.catalogFile), active = await readFile(original.activeFile);
     const birth = records.find(record => record.intent.worldLibraryImport)!;
-    const f = await httpFixture(true, original);
+    mark("http-start");
+    const f = await httpFixture(true, original, mark);
+    mark("http-ready");
     try {
       await f.app.managerRecovery.wait();
+      mark("manager-recovered");
+      if (process.env.LT_TEST_PROFILE_REPLACEMENT === "1") console.info(
+        "mixed-recovery startup stages", f.app.managerRecovery.stages.map(stage => [stage.phase, Math.round(stage.durationMs), stage.result]));
       for (const id of [replacement.id, birth.intent.operationId]) {
         const before = await f.app.inject({ url: `/api/v1/operations/${id}`, headers: f.headers });
         expect(before.statusCode).toBe(200); expect(before.json().data.state).toBe("interrupted");
       }
+      mark("verification-request");
       const response = await f.app.inject({ method: "POST", url: `${f.base}/replacement-verification`, headers: f.headers,
         payload: { operationId: replacement.id, intent: "confirm-current-state" } });
+      mark(`verification-response-${response.statusCode}`);
       expect(response.statusCode).toBe(200);
       for (const id of [replacement.id, birth.intent.operationId]) {
         const after = await f.app.inject({ url: `/api/v1/operations/${id}`, headers: f.headers });
@@ -380,6 +442,7 @@ describe("replacement and ordinary-import recovery group", () => {
       expect(await readFile(f.catalogFile)).toEqual(catalog); expect(await readFile(f.activeFile)).toEqual(active);
       expect(f.start).not.toHaveBeenCalled(); expect(f.stop).not.toHaveBeenCalled();
     } finally { await f.app.close(); }
+    mark("closed");
     expect(f.adapter.closeObserver).toHaveBeenCalledOnce();
   });
   async function groupFixture() {
@@ -1124,6 +1187,27 @@ describe("unmounted first-world replacement executor", () => {
     }), () => undefined, true);
     expect(observedFinal).toBe(true); expect(f.operations.get(operation.id)?.state).toBe("succeeded");
   });
+  it.each([1, 2])("retains recovery when the journal changes after physical verification pass %s", async pass => {
+    const f = await fixture(), operation = await f.service.replace(f.serverId, f.body, randomUUID());
+    expect((await complete(f, operation.id)).state).toBe("succeeded");
+    const journal = (await f.journal.scan()).records[0]!;
+    const file = path.join(f.manager, "transactions", `${f.serverId}.${journal.transactionId}.json`);
+    const receipt = await f.store.list();
+    const changed = JSON.stringify({ ...journal, updatedAt: "2026-10-27T04:00:01.000Z" });
+    let calls = 0;
+    await expect(f.operations.verifyReplacementOutcome(f.serverId, operation.id, consume => f.uploads.withLease(async () => {
+      const proof = await verifyReplacementCurrentState(f.adapter, f.manager, f.journal, f.library, f.backups, f.uploads);
+      await consume({ ...proof, recheck: async () => {
+        await proof.recheck();
+        if (++calls === pass) await writeFile(file, changed);
+      } });
+    }), () => undefined, true)).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
+    expect(calls).toBe(pass);
+    expect(await readFile(file, "utf8")).toBe(changed);
+    if (pass === 1) expect(await f.store.list()).toEqual(receipt);
+    expect(f.operations.get(operation.id)?.state).toBe("interrupted");
+    expect(f.operations.getServerState(f.serverId).recoveryRequired).toBe(true);
+  });
   it("clears only the exact live inspection cause after trusted current-state proof under both leases", async () => {
     const f = await fixture(), operation = await f.service.replace(f.serverId, f.body, randomUUID()); await complete(f, operation.id);
     const receipt = await f.store.list();
@@ -1218,7 +1302,7 @@ describe("unmounted first-world replacement executor", () => {
     await expect(f.uploads.withLease(() => proof.recheck())).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
     expect(f.operations.getServerState(f.serverId).recoveryRequired).toBe(true);
   });
-  it.each(["root", "admission", "identity-checkpoint", "missing-record", "missing-source", "missing-claim", "malformed-claim"])("rejects inactive birth evidence drift: %s", async problem => {
+  it.each(["root", "admission", "identity-checkpoint", "missing-record", "missing-source", "missing-claim", "malformed-claim", "installed-content"])("rejects inactive birth evidence drift: %s", async problem => {
     const f = await fixture(undefined, true), operation = await f.service.replace(f.serverId, f.body, randomUUID()); await complete(f, operation.id);
     const records = (await f.journal.scan()).records, birth = records.find(record => record.intent.worldLibraryImport)!;
     const file = path.join(f.manager, "transactions", `${f.serverId}.${birth.transactionId}.json`);
@@ -1230,6 +1314,7 @@ describe("unmounted first-world replacement executor", () => {
     if (problem === "missing-source") await rename(path.join(f.manager, "world-imports", f.inactiveUploadId!), path.join(f.manager, "retained-inactive-source"));
     if (problem === "missing-claim") await rm(path.join(f.manager, "world-imports", f.inactiveUploadId!, "consumed.json"));
     if (problem === "malformed-claim") await writeFile(path.join(f.manager, "world-imports", f.inactiveUploadId!, "consumed.json"), "{}");
+    if (problem === "installed-content") await writeFile(path.join(f.root, "Inactive", "level.dat"), testWorldLevel("changed", true, 5023));
     await expect(f.uploads.withLease(() => verifyReplacementCurrentState(f.adapter, f.manager, f.journal, f.library, f.backups, f.uploads)))
       .rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
   });
@@ -1274,6 +1359,24 @@ describe("unmounted first-world replacement executor", () => {
     await writeFile(path.join(f.root, "world", "changed-after-observation.dat"), "late change");
     await expect(f.uploads.withLease(() => proof.recheck())).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
     expect(await readFile(path.join(f.root, "world", "changed-after-observation.dat"), "utf8")).toBe("late change");
+  });
+  it("rejects live-world changes during the initial proof's closing retained-source check", async () => {
+    const f = await fixture(), operation = await f.service.replace(f.serverId, f.body, randomUUID());
+    expect((await complete(f, operation.id)).state).toBe("succeeded");
+    const late = path.join(f.root, "world", "changed-during-source.dat");
+    const validate = f.uploads.validatedSource.bind(f.uploads);
+    let reads = 0;
+    const source = vi.spyOn(f.uploads, "validatedSource").mockImplementation(async (...args) => {
+      const saved = await validate(...args);
+      if (++reads === 2) await writeFile(late, "late change");
+      return saved;
+    });
+    try {
+      await expect(f.uploads.withLease(() => verifyReplacementCurrentState(f.adapter, f.manager, f.journal, f.library, f.backups, f.uploads)))
+        .rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
+      expect(await readFile(late, "utf8")).toBe("late change");
+      expect(f.operations.getServerState(f.serverId).recoveryRequired).toBe(true);
+    } finally { source.mockRestore(); }
   });
   it.each(["catalog-object", "target-object", "journal", "running", "cancel", "guard-during-live-observation"])("rejects current-state proof freshness change: %s", async problem => {
     const f = await fixture(), operation = await f.service.replace(f.serverId, f.body, randomUUID()); await complete(f, operation.id);
@@ -1345,6 +1448,163 @@ describe("unmounted first-world replacement executor", () => {
     const f = await fixture(); f.status.state = "running"; f.status.ownership = "managed";
     await expect(f.service.replace(f.serverId, f.body, randomUUID())).rejects.toMatchObject({ code: "SERVER_MUST_BE_STOPPED" });
     expect((await f.journal.scan()).records).toHaveLength(0); expect(f.stop).not.toHaveBeenCalled();
+  });
+  it("rejects an approval if world contents change during the final preflight control read", async () => {
+    const f = await fixture(), resolve = f.library.resolve.bind(f.library);
+    const region = path.join(f.root, "world", "region");
+    let reads = 0;
+    const spy = vi.spyOn(f.library, "resolve").mockImplementation(async (...args) => {
+      const current = await resolve(...args);
+      if (++reads === 2) {
+        await mkdir(region);
+        await writeFile(path.join(region, "r.0.0.mca"), "preflight change");
+      }
+      return current;
+    });
+    try {
+      await expect(f.service.replace(f.serverId, f.body, randomUUID())).rejects.toMatchObject({ code: "WORLD_REVISION_CONFLICT" });
+      expect(await f.store.list()).toHaveLength(0);
+      expect((await f.journal.scan()).records).toHaveLength(0);
+      expect(await readFile(path.join(f.root, "world", "level.dat"))).toEqual(f.original);
+      expect(await readFile(path.join(region, "r.0.0.mca"), "utf8")).toBe("preflight change");
+    } finally { spy.mockRestore(); }
+  });
+  it("rejects changed world contents before reserving the catalog or claiming the upload", async () => {
+    const f = await fixture(async point => {
+      if (point !== "replacement-intent-persisted") return;
+      const region = path.join(f.root, "world", "region");
+      await mkdir(region);
+      await writeFile(path.join(region, "r.0.0.mca"), "world content changed");
+    });
+    const catalog = await readFile(f.catalogFile);
+    const operation = await f.service.replace(f.serverId, f.body, randomUUID());
+    expect(await complete(f, operation.id)).toMatchObject({ state: "interrupted", error: { code: "RECOVERY_REQUIRED" } });
+    const [record] = (await f.journal.scan()).records;
+    expect(record?.state).toBe("recovery-required");
+    expect(record?.checkpoints.map(point => point.name)).not.toContain("replacement-head-reserved");
+    expect(await readFile(f.catalogFile)).toEqual(catalog);
+    await expect(readFile(path.join(f.manager, "world-imports", f.body.uploadId, "consumed.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(path.join(f.root, "world", "level.dat"))).toEqual(f.original);
+    expect(await readFile(path.join(f.root, "world", "region", "r.0.0.mca"), "utf8")).toBe("world content changed");
+    expect(f.operations.getServerState(f.serverId).recoveryRequired).toBe(true);
+  });
+  it("retains the original world and guard if live contents change before private staging", async () => {
+    const f = await fixture(async point => {
+      if (point === "replacement-guard-manifest-verified") {
+        await writeFile(path.join(f.root, "world", "level.dat"), "changed before staging");
+      }
+    });
+    const operation = await f.service.replace(f.serverId, f.body, randomUUID());
+    expect(await complete(f, operation.id)).toMatchObject({ state: "interrupted", error: { code: "RECOVERY_REQUIRED" } });
+    const [record] = (await f.journal.scan()).records;
+    expect(record?.state).toBe("recovery-required");
+    expect(record?.checkpoints.at(-1)?.name).toBe("replacement-displace-intent");
+    const replacement = record!.intent.worldReplacement!;
+    expect(await readFile(path.join(f.root, "world", "level.dat"), "utf8")).toBe("changed before staging");
+    await expect(readdir(path.join(f.root, replacement.workspaceName, "previous-world"))).rejects.toMatchObject({ code: "ENOENT" });
+    const guard = await f.backups.exportSource(f.serverId, replacement.guardBackupId);
+    expect(guard.manifest.pinned).toBe(true);
+    expect(await readFile(path.join(guard.directory, "payload", "world", "level.dat"))).toEqual(f.original);
+    expect(f.operations.getServerState(f.serverId).recoveryRequired).toBe(true);
+  });
+  it.each([
+    ["changed-file", "replacement-active-before-verified"],
+    ["added-file", "replacement-head-reserved"],
+  ])("rejects %s at %s before publishing the guard", async (drift, boundary) => {
+    const f = await fixture(async point => {
+      if (point !== boundary) return;
+      const world = path.join(f.root, "world");
+      if (drift === "added-file") await writeFile(path.join(world, "extra.dat"), "new live file");
+      else {
+        const level = path.join(world, "level.dat"), bytes = await readFile(level);
+        bytes[4] = bytes[4]! ^ 1;
+        await writeFile(level, bytes);
+      }
+    });
+    const operation = await f.service.replace(f.serverId, f.body, randomUUID());
+    expect(await complete(f, operation.id)).toMatchObject({ state: "interrupted", error: { code: "RECOVERY_REQUIRED" } });
+    const [record] = (await f.journal.scan()).records;
+    expect(record?.state).toBe("recovery-required");
+    expect(record?.checkpoints.at(-1)?.name).toBe("replacement-upload-claimed");
+    const { guardBackupId, workspaceName } = record!.intent.worldReplacement!;
+    await expect(readdir(path.join(f.manager, "backups", f.serverId, guardBackupId))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readdir(path.join(f.root, workspaceName, "previous-world"))).rejects.toMatchObject({ code: "ENOENT" });
+    const world = path.join(f.root, "world");
+    const expected = Buffer.from(f.original);
+    if (drift === "added-file") expect(await readFile(path.join(world, "extra.dat"), "utf8")).toBe("new live file");
+    else expected[4] = expected[4]! ^ 1;
+    expect(await readFile(path.join(world, "level.dat"))).toEqual(expected);
+    expect(f.operations.getServerState(f.serverId).recoveryRequired).toBe(true);
+  });
+  it("stops before displacement if the published guard changes during staging", async () => {
+    const f = await fixture(async point => {
+      if (point !== "replacement-guard-manifest-verified") return;
+      const [record] = (await f.journal.scan()).records;
+      const guardId = record!.intent.worldReplacement!.guardBackupId;
+      await writeFile(path.join(f.manager, "backups", f.serverId, guardId, "payload", "world", "level.dat"), "changed guard");
+    });
+    const operation = await f.service.replace(f.serverId, f.body, randomUUID());
+    expect(await complete(f, operation.id)).toMatchObject({ state: "interrupted", error: { code: "RECOVERY_REQUIRED" } });
+    const [record] = (await f.journal.scan()).records;
+    expect(record?.state).toBe("recovery-required");
+    expect(record?.checkpoints.at(-1)?.name).toBe("replacement-displace-intent");
+    expect(await readFile(path.join(f.root, "world", "level.dat"))).toEqual(f.original);
+    expect(f.operations.getServerState(f.serverId).recoveryRequired).toBe(true);
+  });
+  it.each(["replacement-head-reserved", "replacement-guard-manifest-verified"])(
+    "rejects same-size upload corruption introduced at %s while copying to staging", async boundary => {
+    const f = await fixture(async point => {
+      if (point !== boundary) return;
+      const [record] = (await f.journal.scan()).records;
+      const uploadId = record!.intent.worldReplacement!.uploadId;
+      const level = path.join(f.manager, "world-imports", uploadId, "world", "level.dat");
+      const bytes = await readFile(level);
+      // Change gzip's timestamp without changing the NBT version or length.
+      bytes[4] = bytes[4]! ^ 1;
+      await writeFile(level, bytes);
+    });
+    const operation = await f.service.replace(f.serverId, f.body, randomUUID());
+    expect(await complete(f, operation.id)).toMatchObject({ state: "interrupted", error: { code: "RECOVERY_REQUIRED" } });
+    const [record] = (await f.journal.scan()).records;
+    expect(record?.checkpoints.at(-1)?.name).toBe("replacement-guard-manifest-verified");
+    const { workspaceName } = record!.intent.worldReplacement!;
+    expect(await readFile(path.join(f.root, workspaceName, "world", "level.dat"))).toHaveLength(f.imported.length);
+    expect(await readFile(path.join(f.root, "world", "level.dat"))).toEqual(f.original);
+    expect(f.operations.getServerState(f.serverId).recoveryRequired).toBe(true);
+  });
+  it.each(["replacement-displace-intent", "replacement-install-intent"])("rejects a late world change after %s", async boundary => {
+    let armed = false, changedFile: string | undefined;
+    const f = await fixture(async point => { if (point === boundary) armed = true; });
+    const validate = f.uploads.validatedSource.bind(f.uploads);
+    const spy = vi.spyOn(f.uploads, "validatedSource").mockImplementation(async (...args) => {
+      const source = await validate(...args);
+      if (armed && !changedFile) {
+        const directory = boundary === "replacement-displace-intent"
+          ? path.join(f.root, "world")
+          : path.join(f.root, `.manager-world-replace-${args[3]}`, "world");
+        changedFile = path.join(directory, "level.dat");
+        await writeFile(changedFile, "late world change");
+      }
+      return source;
+    });
+    try {
+      const operation = await f.service.replace(f.serverId, f.body, randomUUID());
+      expect(await complete(f, operation.id)).toMatchObject({ state: "interrupted", error: { code: "RECOVERY_REQUIRED" } });
+      const [record] = (await f.journal.scan()).records;
+      expect(record?.state).toBe("recovery-required");
+      expect(record?.checkpoints.at(-1)?.name).toBe(boundary);
+      expect(changedFile).toBeDefined();
+      expect(await readFile(changedFile!, "utf8")).toBe("late world change");
+      const replacement = record!.intent.worldReplacement!;
+      const guard = await f.backups.exportSource(f.serverId, replacement.guardBackupId);
+      expect(guard.manifest.pinned).toBe(true);
+      expect(await readFile(path.join(guard.directory, "payload", "world", "level.dat"))).toEqual(f.original);
+      if (boundary === "replacement-install-intent") {
+        await expect(readFile(path.join(f.root, "world", "level.dat"))).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await readFile(path.join(f.root, replacement.workspaceName, "previous-world", "level.dat"))).toEqual(f.original);
+      }
+      expect(f.operations.getServerState(f.serverId).recoveryRequired).toBe(true);
+    } finally { spy.mockRestore(); }
   });
   it.each([...replacementExecutionCheckpoints, "replacement-old-world-renamed", "replacement-new-world-renamed",
     "replacement-commit-persisted", "replacement-head-completed", "replacement-after-commit"])("retains protection and blocks the same live instance after interruption at %s", async point => {

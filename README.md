@@ -1,5 +1,22 @@
 # Minecraft Java Server Manager
 
+## 云端开发接续
+
+从 GitHub 的 `codex/phase-4-players-properties` 分支开始，先阅读
+[开发进度](docs/PROGRESS.md)和[技术债](docs/TECHNICAL_DEBT.md)。在云端使用
+Node.js 22.12+ 和 npm 10，从仓库根目录执行：
+
+```sh
+npm ci --legacy-peer-deps
+npm run typecheck
+npm run dev
+```
+
+默认以 Mock 模式启动。按需运行受影响的测试。Windows 原生组件和真实
+Minecraft 验收继续使用 Windows 隔离实例。`.manager/`、`runtime/`、
+`servers/` 和 `test-results/` 是本机数据，不随仓库迁移。文档引用的本机原始
+验收报告保存在原工作区。P7 保持暂停。
+
 M2当前支持范围已完成真实生命周期业务验收：Vanilla26.3、Paper26.2、Fabric26.2可按实例受控启停/重启，多个实例的RCON、端口与进程互相隔离；Manager重开后历史操作重放不会再次开服。严格环境诊断及仓库最终Gate仍未通过，Forge/NeoForge启动仍未支持。范围、真实证据和限制见 [M2交付记录](docs/M2_DELIVERY_2026-10-21.md)。
 
 当前本地功能：LC1配置编辑与LC2白名单最小增删已通过真实业务验证；Windows Perflib是独立待修复环境问题，不代表Minecraft启动失败。Servers页已支持**添加已有本地实例→检查→确认保存→即时加载并切换**；不自动启动Minecraft。存在历史状态冲突或加载失败时保留登记并显示待检查，不影响旧实例。使用方法见[多实例指南](docs/USER_GUIDE.md)，验证见[M1即时加载](docs/M1_INSTANT_LOADING_2026-10-21.md)。仓库完整验收未宣称全绿，历史失败保留，P7远程开发继续停止。

@@ -37,6 +37,28 @@ afterEach(async () => {
 });
 
 describe("Phase 1 read API", () => {
+  it("preserves shared error filtering across routes and distinct response contracts", async () => {
+    const app = createApp();
+    const error = { code: "PROBE", message: "Failure", details: { reason: "test", privatePath: "synthetic" } };
+    const meta = { requestId: "request", generatedAt: NOW.toISOString(), mode: "mock" };
+    const payload = { error, meta, debug: "synthetic" };
+    for (const code of [400, 409]) {
+      app.get(`/api/v1/response-probe/${code}`, { schema: { response: { [code]: apiErrorResponseSchema } } },
+        async (_request, reply) => reply.code(code).send(payload));
+    }
+    app.get("/api/v1/response-probe/distinct", { schema: { response: { 400: {
+      type: "object", properties: { message: { type: "string" } }, required: ["message"], additionalProperties: false
+    } } } }, async (_request, reply) => reply.code(400).send({ message: "Distinct", debug: "synthetic" }));
+    for (const code of [400, 409]) {
+      const response = await app.inject({ url: `/api/v1/response-probe/${code}`, headers: localHeaders });
+      expect(response.statusCode).toBe(code);
+      expect(response.json()).toEqual({ error: { code: "PROBE", message: "Failure", details: { reason: "test" } }, meta });
+    }
+    const distinct = await app.inject({ url: "/api/v1/response-probe/distinct", headers: localHeaders });
+    expect(distinct.statusCode).toBe(400);
+    expect(distinct.json()).toEqual({ message: "Distinct" });
+  });
+
   it("serves local Vanilla worlds through the composed app with local guards and recovery startup", async () => {
     const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");

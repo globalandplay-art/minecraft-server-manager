@@ -2,7 +2,7 @@ import { apiErrorResponseSchema, lifecycleActionResponseSchema, operationRespons
   worldReplacementApprovalSchema, worldReplacementPlanRequestSchema, worldReplacementPlanResponseSchema,
   worldReplacementInspectionRequestSchema, worldReplacementInspectionResponseSchema,
   worldReplacementRollbackRequestSchema, type WorldReplacementRollbackRequest,
-  pendingRollbackPredecessorResponseSchema, worldReplacementVerificationRequestSchema, type Mode, type ServerParams, type WorldReplacementApproval,
+  pendingReplacementInspectionResponseSchema, pendingRollbackPredecessorResponseSchema, worldReplacementVerificationRequestSchema, type Mode, type ServerParams, type WorldReplacementApproval,
   type WorldReplacementPlanRequest, type WorldReplacementVerificationRequest } from "@mcsm/contracts";
 import type { FastifyInstance } from "fastify";
 import type { HttpAuthentication } from "../auth/http-auth.js";
@@ -17,7 +17,7 @@ import type { WorldReplacementService } from "../services/world-replacement-serv
  * fields nor environment variables select an executor or a proof provider. */
 export function registerWorldReplacementRoutes(app: FastifyInstance, plans: Pick<WorldLibraryImportService, "planReplacement">,
   clock: Clock, mode: Mode, authentication?: Pick<HttpAuthentication, "assertMutation">,
-  executor?: Pick<WorldReplacementService, "plan" | "replace">, recovery?: Pick<WorldReplacementRecovery, "verify" | "inspect" | "rollbackDisplacedWorld" | "pendingRollbackPredecessor">): void {
+  executor?: Pick<WorldReplacementService, "plan" | "replace">, recovery?: Pick<WorldReplacementRecovery, "verify" | "inspect" | "rollbackDisplacedWorld" | "pendingRollbackPredecessor" | "pendingReplacementInspection">): void {
   const errors = Object.fromEntries([400, 401, 403, 404, 409, 415, 428, 500, 501, 503, 507].map(code => [code, apiErrorResponseSchema]));
   const strict = (value: unknown, keys: readonly string[]) => {
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== keys.length ||
@@ -38,6 +38,12 @@ export function registerWorldReplacementRoutes(app: FastifyInstance, plans: Pick
   });
   // Preserve the existing default: no executable route until trusted enablement.
   if (!executor || !recovery) return;
+  app.get<{ Params: ServerParams }>("/api/v1/servers/:serverId/world-library/pending-replacement-inspection", {
+    schema: { params: serverParamsSchema, response: { 200: pendingReplacementInspectionResponseSchema, ...errors } },
+  }, async (request, reply) => {
+    const data = await recovery.pendingReplacementInspection(request.params.serverId);
+    return reply.header("Cache-Control", "no-store").send({ data, meta: responseMeta(request.id, clock, mode) });
+  });
   app.get<{ Params: ServerParams }>("/api/v1/servers/:serverId/world-library/pending-rollback-predecessor", {
     schema: { params: serverParamsSchema, response: { 200: pendingRollbackPredecessorResponseSchema, ...errors } },
   }, async (request, reply) => {

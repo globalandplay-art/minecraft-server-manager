@@ -4,13 +4,13 @@ import path from "node:path";
 import type { WorldReplacementApproval } from "@mcsm/contracts";
 import type { Clock } from "../clock.js";
 import type { RuntimeOperationContext } from "../infra/runtime-contract.js";
-import { backupDirectoryIdentity, directoryObjectIdentity } from "./backup-identity.js";
+import { backupDirectoryIdentity, directoryObjectIdentity, readBoundDirectoryIdentities } from "./backup-identity.js";
 import type { BackupManifest, BackupService } from "./backup-service.js";
 import { DomainError } from "./domain-errors.js";
 import type { OperationAdmission, OperationService } from "./operation-service.js";
 import { readPrivatePropertiesFile } from "./properties-private-file.js";
-import { copyRestoreTree, makeRestoreDirectory, plainRestoreDirectory, restoreCapacity, restoreFilesChecksum,
-  syncRestoreDirectory, verifyRestoreTree, writeRestoreJson } from "./restore-files.js";
+import { copyRestoreTree, copyRestoreTreeToStaging, makeRestoreDirectory, plainRestoreDirectory, restoreCapacity, restoreFilesChecksum,
+  syncRestoreDirectory, verifyRestoreTree, verifyRestoreTreeLayout, writeRestoreJson } from "./restore-files.js";
 import type { TransactionJournalRecord, TransactionJournalStore } from "./transaction-journal.js";
 import type { WorldImportUploadService } from "./world-import-upload-service.js";
 import type { WorldLibraryImportService } from "./world-library-import-service.js";
@@ -33,7 +33,7 @@ export class WorldReplacementService {
   readonly #owners = new Set<Promise<void>>();
   constructor(private readonly operations: OperationService, private readonly journal: TransactionJournalStore,
     private readonly library: WorldLibraryStore, private readonly imports: WorldLibraryImportService,
-    private readonly uploads: Pick<WorldImportUploadService, "withLease" | "validatedSource" | "claim">,
+    private readonly uploads: Pick<WorldImportUploadService, "withLease" | "validatedSource" | "sourceForStaging" | "claim">,
     private readonly backups: Pick<BackupService, "exportSource">, private readonly managerRoot: string,
     private readonly clock: Clock, private readonly inject?: (point: string) => Promise<void>) {}
 
@@ -143,7 +143,7 @@ export class WorldReplacementService {
         [path.join(this.managerRoot, "world-library", serverId, "state.json"), 1024 * 1024]] as const) originals.push(await readPrivatePropertiesFile(file, limit));
       const [properties, active, catalog] = originals as [typeof originals[number], typeof originals[number], typeof originals[number]];
       if (hash(`${properties.identity}\0${properties.checksum}`) !== body.propertiesRevision || catalog.checksum !== body.libraryRevision) throw conflict();
-      const currentObjectIdentity = await directoryObjectIdentity(target), currentDirectoryIdentity = await backupDirectoryIdentity(target);
+      const { objectIdentity: currentObjectIdentity, directoryIdentity: currentDirectoryIdentity } = await readBoundDirectoryIdentities(target);
       const savedCatalog = JSON.parse(catalog.bytes.toString("utf8")) as { catalogId: string };
       intentAttempted = true;
       record = await this.journal.createIntent({ operationId: context.operationId, serverId, kind: "world-replace", scope: "world-set", resourceId: worldId,
@@ -180,13 +180,17 @@ export class WorldReplacementService {
             JSON.stringify(actual.records.filter(item => item.intent.serverId === serverId && item.transactionId !== record!.transactionId)) !== JSON.stringify(checked.originalRecords)) throw recovery();
         check();
       };
-      const oldWorld = async () => {
+      const oldWorldDirectory = async () => {
         await controls();
-        if (await directoryObjectIdentity(target) !== currentObjectIdentity || await backupDirectoryIdentity(target) !== currentDirectoryIdentity) throw recovery();
+        const { objectIdentity, directoryIdentity } = await readBoundDirectoryIdentities(target);
+        if (objectIdentity !== currentObjectIdentity || directoryIdentity !== currentDirectoryIdentity) throw recovery();
+      };
+      const oldWorld = async () => {
+        await oldWorldDirectory();
         await verifyRestoreTree(target, checked.currentFiles, check);
         await this.library.resolve(binding, current.worldId, headRevision ?? body.libraryRevision, checked.generation !== undefined);
       };
-      await mark("replacement-intent-persisted"); await oldWorld();
+      await mark("replacement-intent-persisted"); await oldWorldDirectory();
       await mkdir(workspace, { mode: 0o700 }); await syncRestoreDirectory(root);
       const workspaceIdentity = await directoryObjectIdentity(workspace);
       await mark("replacement-workspace-created", undefined, workspaceIdentity);
@@ -195,11 +199,17 @@ export class WorldReplacementService {
         const copy = await readPrivatePropertiesFile(path.join(workspace, file!));
         try { await mark(step!, copy.checksum, copy.identity); } finally { copy.bytes.fill(0); }
       }
-      await oldWorld();
+      // Check for layout changes before reserving the head. The guard copy
+      // checks the approved bytes before publication or displacement.
+      await oldWorldDirectory();
+      await verifyRestoreTreeLayout(target, checked.currentFiles, check);
       const admission = await verifyReplacementAdmissionFiles(record!, root, this.managerRoot, checked.prefix, check, checked.generation);
       headRevision = await this.library.reserveReplacement(binding, body.libraryRevision, record!, checked.originalRecords, admission);
-      await mark("replacement-head-reserved"); await oldWorld();
-      await this.uploads.claim(serverId, body.uploadId, body.uploadRevision, context.operationId);
+      await mark("replacement-head-reserved"); await oldWorldDirectory();
+      await this.library.resolve(binding, current.worldId, headRevision, checked.generation !== undefined);
+      // Guard creation checks approved bytes while copying. Check the live
+      // tree again before displacement, when a mismatch could affect the move.
+      await this.uploads.claim(serverId, body.uploadId, body.uploadRevision, context.operationId, { files: source.files, check });
       await mark("replacement-upload-claimed", source.checksumSha256);
       await step("replacement-preparing-guard");
       await plainRestoreDirectory(this.managerRoot); await makeRestoreDirectory(path.join(this.managerRoot, "backups"));
@@ -207,33 +217,46 @@ export class WorldReplacementService {
       const guardStage = path.join(backupRoot, `${guardId}.staging`), guard = path.join(backupRoot, guardId);
       await restoreCapacity(backupRoot, checked.currentFiles.reduce((n, file) => n + file.sizeBytes, 0));
       await mkdir(guardStage, { mode: 0o700 }); await makeRestoreDirectory(path.join(guardStage, "payload"));
-      await copyRestoreTree(target, path.join(guardStage, "payload", current.levelName), checked.currentFiles);
+      const guardPayload = path.join(guardStage, "payload", current.levelName);
+      await copyRestoreTreeToStaging(target, guardPayload, checked.currentFiles, check);
       const files = checked.currentFiles.map(file => ({ ...file, path: `${current.levelName}/${file.path}` }));
       const manifest: BackupManifest = { schemaVersion: 1, id: guardId, serverId, scope: "world-set", kind: "snapshot", label: "Before World Replacement",
         state: "complete", pinned: true, createdAt: this.clock.now().toISOString(), minecraftVersion: "26.3", serverType: "vanilla", includedRoots: [current.levelName],
         fileCount: files.length, sizeBytes: files.reduce((n, file) => n + file.sizeBytes, 0), checksumSha256: restoreFilesChecksum(files), files,
         wasRunning: false, restarted: false, downtimeMs: null };
-      await writeRestoreJson(path.join(guardStage, "manifest.json"), manifest); await oldWorld();
+      await writeRestoreJson(path.join(guardStage, "manifest.json"), manifest);
+      await oldWorldDirectory(); await verifyRestoreTreeLayout(target, checked.currentFiles, check);
+      await this.library.resolve(binding, current.worldId, headRevision, checked.generation !== undefined);
       if ((await readdir(backupRoot)).some(name => name.toLowerCase() === guardId)) throw recovery();
-      check(); await rename(guardStage, guard); await syncRestoreDirectory(backupRoot);
-      const guardIdentity = await backupDirectoryIdentity(guard), guardManifest = await readPrivatePropertiesFile(path.join(guard, "manifest.json"), 64 * 1024 ** 2);
+      const guardObject = await directoryObjectIdentity(guardStage);
+      const guardManifest = await readPrivatePropertiesFile(path.join(guardStage, "manifest.json"), 64 * 1024 ** 2);
       guardManifest.bytes.fill(0);
-      const verifyGuard = async () => {
+      await verifyRestoreTree(guardPayload, checked.currentFiles, check);
+      check(); await rename(guardStage, guard); await syncRestoreDirectory(backupRoot);
+      const { objectIdentity: publishedGuard, directoryIdentity: guardIdentity } = await readBoundDirectoryIdentities(guard);
+      if (publishedGuard !== guardObject) throw recovery();
+      const verifyGuardBinding = async () => {
         const actual = await this.backups.exportSource(serverId, guardId);
         if (actual.directory !== guard || actual.manifest.checksumSha256 !== manifest.checksumSha256 || !actual.manifest.pinned || actual.manifest.state !== "complete" ||
             await backupDirectoryIdentity(guard) !== guardIdentity) throw recovery();
         const file = await readPrivatePropertiesFile(path.join(guard, "manifest.json"), 64 * 1024 ** 2);
         try { if (file.identity !== guardManifest.identity || file.checksum !== guardManifest.checksum) throw recovery(); } finally { file.bytes.fill(0); }
         if ((await readdir(path.join(guard, "payload"))).join() !== current.levelName) throw recovery();
+      };
+      const verifyGuard = async () => {
+        await verifyGuardBinding();
         await verifyRestoreTree(path.join(guard, "payload", current.levelName), checked.currentFiles, check); check();
       };
-      await verifyGuard(); await mark("replacement-guard-verified", manifest.checksumSha256, guardIdentity);
+      await verifyGuardBinding(); await mark("replacement-guard-verified", manifest.checksumSha256, guardIdentity);
       await mark("replacement-guard-manifest-verified", guardManifest.checksum, guardManifest.identity);
       await step("replacement-staging-world");
-      await restoreCapacity(root, source.sizeBytes); await oldWorld();
-      const sourceNow = await this.uploads.validatedSource(serverId, body.uploadId, body.uploadRevision, context.operationId, check);
+      await restoreCapacity(root, source.sizeBytes); await oldWorldDirectory();
+      await this.library.resolve(binding, current.worldId, headRevision, checked.generation !== undefined);
+      // Only the private staging tree changes here. Re-read the live world
+      // contents at the existing pre-displacement boundary below.
+      const sourceNow = await this.uploads.sourceForStaging(serverId, body.uploadId, body.uploadRevision, context.operationId, source.files, check);
       if (sourceNow.checksumSha256 !== source.checksumSha256 || await directoryObjectIdentity(workspace) !== workspaceIdentity) throw recovery();
-      await copyRestoreTree(path.join(sourceNow.directory, "world"), stage, sourceNow.files);
+      await copyRestoreTree(path.join(sourceNow.directory, "world"), stage, sourceNow.files, check);
       const stagedIdentity = await directoryObjectIdentity(stage);
       await mark("replacement-world-staged", source.checksumSha256, stagedIdentity);
       const stageOwned = async () => {
@@ -242,7 +265,7 @@ export class WorldReplacementService {
       };
       const snapshots = await verifyReplacementApprovalSnapshots(record!, root, checked.prefix, check, checked.generation);
       await step("replacement-installing-world");
-      await mark("replacement-displace-intent"); await oldWorld(); await stageOwned(); await verifyGuard(); await snapshots.recheck();
+      await mark("replacement-displace-intent"); await verifyGuard(); await snapshots.recheck();
       const sourceOwned = async () => {
         const actual = await this.uploads.validatedSource(serverId, body.uploadId, body.uploadRevision, context.operationId, check);
         if (actual.directory !== source.directory || actual.checksumSha256 !== source.checksumSha256) throw recovery(); check();
@@ -256,7 +279,7 @@ export class WorldReplacementService {
       await verifyRestoreTree(preserved, checked.currentFiles, check);
       if (await directoryObjectIdentity(preserved) !== currentObjectIdentity) throw recovery();
       await mark("replacement-old-world-preserved", body.currentContentRevision, currentObjectIdentity);
-      await mark("replacement-install-intent"); await controls(); await stageOwned(); await verifyGuard(); await snapshots.recheck();
+      await mark("replacement-install-intent"); await verifyGuard(); await snapshots.recheck();
       await sourceOwned(); await controls(); await stageOwned(); await verifyRestoreTree(preserved, checked.currentFiles, check);
       if ((await readdir(root)).some(name => name.toLowerCase() === current.levelName.toLowerCase()) ||
           await directoryObjectIdentity(preserved) !== currentObjectIdentity) throw recovery();
@@ -269,11 +292,12 @@ export class WorldReplacementService {
       await mark("replacement-identity-installed", source.checksumSha256, await backupDirectoryIdentity(target));
       await step("replacement-verifying-files");
       await controls(); await verifyGuard(); await snapshots.recheck();
-      committed = await this.journal.setState(serverId, record!.transactionId, "committed", this.clock.now().toISOString()); record = committed;
+      const committedRecord = await this.journal.setState(serverId, record!.transactionId, "committed", this.clock.now().toISOString());
+      record = committed = committedRecord;
       await this.inject?.("replacement-commit-persisted"); check();
-      const proof = await verifyReplacementJournalAndInstalledFiles(committed, checked.prefix, adapter, this.managerRoot, this.backups, this.uploads, this.journal, check, checked.generation);
       const inject = this.inject;
-      headRevision = await this.library.completeReplacement(binding, headRevision, [...checked.originalRecords, committed], proof,
+      headRevision = await this.library.completeReplacement(binding, headRevision, [...checked.originalRecords, committedRecord],
+        () => verifyReplacementJournalAndInstalledFiles(committedRecord, checked.prefix, adapter, this.managerRoot, this.backups, this.uploads, this.journal, check, checked.generation),
         inject && (() => inject("replacement-head-completed")));
       await this.library.projectTransitionHistory(binding, [...checked.originalRecords, committed], checked.generation !== undefined);
       await context.onResult?.({ resourceId: worldId, rollbackAvailable: false });

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ServerStatus } from '@mcsm/contracts';
 import { api, ApiClientError } from '../api';
 import { BackupSchedule } from './BackupSchedule';
 import { currentLanguage, i18n } from '../i18n';
@@ -8,9 +9,65 @@ vi.mock('../api', async (load) => ({ ...(await load<typeof import('../api')>()),
   backupSchedule: vi.fn(), saveBackupSchedule: vi.fn(), reviewBackupRetention: vi.fn(), worldLibrary: vi.fn(), resticStatus: vi.fn()
 } }));
 const response = { data: { revision: '1'.repeat(64), settings: { enabled: false, localTime: '02:00', timezone: 'Asia/Shanghai', allowStop: false }, runs: [] }, meta: { mode: 'local' as const, requestId: 'test', generatedAt: '2026-10-04T00:00:00.000Z' } };
-const show = (historyOnly = false, resticSupported = false) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}><BackupSchedule serverId="test" historyOnly={historyOnly} resticSupported={resticSupported} /></QueryClientProvider>);
+const show = (historyOnly = false, resticSupported = false, status?: ServerStatus) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}><BackupSchedule serverId="test" historyOnly={historyOnly} resticSupported={resticSupported} {...(status ? { status } : {})} /></QueryClientProvider>);
 beforeEach(() => { cleanup(); vi.clearAllMocks(); vi.mocked(api.backupSchedule).mockResolvedValue(structuredClone(response)); });
 describe('daily backup explicit settings', () => {
+  it.each([
+    ['disconnected', 'Connect the restic repository used by the saved schedule.'],
+    ['missing-world', 'The saved schedule’s target world is unavailable. Check the world list.'],
+    ['running', 'The server must be stopped before this backup can run.'],
+    ['recovery', 'Check this instance’s recovery status before attempting another backup.'],
+  ])('explains what is blocking the saved schedule: %s', async (scenario, message) => {
+    const original = currentLanguage();
+    await i18n.changeLanguage('en');
+    try {
+      const worldId = 'worldv2-f0e3ab61-b1e1-4bac-b7c4-112233445566';
+      const binding = { repositoryId: 'a'.repeat(64), directoryIdentity: 'b'.repeat(64) };
+      vi.mocked(api.backupSchedule).mockResolvedValue({ ...response, data: { ...response.data, settings: {
+        ...response.data.settings, enabled: true, intervalMinutes: 30, restic: { ...binding, worldId },
+      } } });
+      vi.mocked(api.resticStatus).mockResolvedValue({ data: { configured: true, connected: scenario !== 'disconnected', ...binding }, meta: response.meta });
+      vi.mocked(api.worldLibrary).mockResolvedValue({ data: { serverId: 'test', state: 'ready', reason: null,
+        revision: 'a'.repeat(64), activeWorldId: worldId, items: scenario === 'missing-world' ? [] :
+          [{ worldId, state: 'present', levelName: 'World' }], mutationsAvailable: true },
+        meta: response.meta } as Awaited<ReturnType<typeof api.worldLibrary>>);
+      show(false, true, { state: scenario === 'running' ? 'running' : 'stopped',
+        ownership: scenario === 'running' ? 'managed' : 'none', recoveryRequired: scenario === 'recovery',
+        source: 'process', observedAt: response.meta.generatedAt, activeOperationId: null });
+      expect(await screen.findByText(message)).toBeVisible();
+      expect(api.saveBackupSchedule).not.toHaveBeenCalled();
+    } finally { await i18n.changeLanguage(original); }
+  });
+  it('shows the saved schedule and retains a draft when reload fails', async () => {
+    const original = currentLanguage();
+    await i18n.changeLanguage('en');
+    try {
+      show();
+      const enabled = await screen.findByRole('checkbox', { name: 'Enable scheduled backups' });
+      fireEvent.click(enabled);
+      const mode = screen.getByRole('combobox', { name: 'Schedule mode' });
+      fireEvent.change(mode, { target: { value: 'custom' } });
+      const interval = screen.getByRole('spinbutton');
+      fireEvent.change(interval, { target: { value: '45' } });
+      expect(screen.getByText('Automatic backups are disabled in the saved schedule.')).toBeVisible();
+
+      vi.mocked(api.backupSchedule).mockRejectedValueOnce(new ApiClientError('Read unavailable', 'http', 403));
+      const reload = screen.getByRole('button', { name: 'Reload saved schedule' });
+      fireEvent.click(reload);
+      expect(await screen.findByRole('alert')).toBeVisible();
+      expect(enabled).toBeChecked();
+      expect(interval).toHaveValue(45);
+
+      vi.mocked(api.backupSchedule).mockResolvedValue({ ...response, data: { ...response.data,
+        nextSlot: { localDate: '2026-10-05', localTime: '02:30' },
+        settings: { ...response.data.settings, enabled: true, intervalMinutes: 30 } } });
+      fireEvent.click(reload);
+      expect(await screen.findByText('Saved schedule · Legacy LT backup · Every 30 minutes')).toBeVisible();
+      expect(screen.getByText('Next scheduled time 2026-10-05 02:30 (Asia/Shanghai)')).toBeVisible();
+      expect(mode).toHaveValue('30');
+      expect(api.saveBackupSchedule).not.toHaveBeenCalled();
+    } finally { await i18n.changeLanguage(original); }
+  });
   it('requires confirmation and a separate save to change the repository while preserving the schedule', async () => {
     const original = currentLanguage();
     await i18n.changeLanguage('en');

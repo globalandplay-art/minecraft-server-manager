@@ -47,13 +47,24 @@ latest committed replacement that still needs verification, or `null`.
 This authenticated read does not publish a receipt or release recovery.
 The existing explicit verification POST consumes the returned operation ID.
 
+`GET /api/v1/servers/:serverId/world-library/pending-replacement-inspection`
+returns `{operationId}` for a unique interrupted first-move intent or
+old-world-preserved checkpoint on the gated instance. The explicit POST below
+verifies whether the original world is in place or can be restored. A latest
+committed replacement that still needs verification returns an additional
+`completion: { worldId, previousWorldId, worldName }` for the existing explicit
+verification. Returns `null` when no supported candidate is found.
+
 For enabled local replacement, `POST /api/v1/servers/:serverId/world-library/replacement-inspection`
 accepts exactly `{operationId}` with the local Session/Origin/CSRF boundary.
-The read-only check supports a journal stopped after the old-world-preserved
-checkpoint and before install intent. A 200 response contains the operation ID,
-the `preserved-before-install` state, original world ID and name, and the
-verified protection backup ID. Other or changed evidence returns
-`RECOVERY_REQUIRED`. Inspection retains recovery locks and receipts.
+The read-only check returns `original-in-place` at the first move intent
+when the original directory is verified at its active path. It returns
+`preserved-before-install` after the old-world-preserved checkpoint and
+before install intent. Both responses include the operation ID, original
+world ID and name, and verified protection backup ID. Other or changed
+evidence returns `RECOVERY_REQUIRED`. Inspection retains recovery locks
+and receipts. The rollback endpoint accepts only the supported displaced
+state.
 
 For enabled local replacement, `POST /api/v1/servers/:serverId/world-library/replacement-rollback`
 accepts exactly `{operationId, originalWorldId, worldName, guardBackupId}`
@@ -272,7 +283,7 @@ TPS/MSPT继续N/A。客户端不能指定PID、路径、命令或采样器。工
 
 | 方法 / 路径（前缀 `/api/v1/servers/:serverId`） | 请求 / 响应 data |
 | --- | --- |
-| GET `/backup-schedule` | `{ revision, settings, runs }`，最近 30 条运行记录。新版旧引擎成功记录可含 `legacyMetrics`（耗时、复制大小、备份开始时是否运行，以及仅对已核验停服世界可选的 `worldId`）。restic 使用独立的 `resticMetrics`。 |
+| GET `/backup-schedule` | `{ revision, settings, runs }`，最近 30 条运行记录。已启用的计划可返回只读的 `nextSlot: { localDate, localTime }`，按 `settings.timezone` 显示尚未领取的计划时段。实际执行仍取决于调度器和运行条件。新版旧引擎成功记录可含 `legacyMetrics`（耗时、复制大小、备份开始时是否运行，以及仅对已核验停服世界可选的 `worldId`）。restic 使用独立的 `resticMetrics`。 |
 | POST `/backup-schedule` | `{ revision, settings }`；返回新的 revision/settings/runs。分钟计划使用 `settings.intervalMinutes` |
 | POST `/backup-schedule/retention-review` | `{ revision, confirm: true }`。核验上次清理涉及的同一 restic 仓库，通过后解除未来自动清理的暂停。保留历史结果，本操作不删除快照。 |
 | GET `/restic/queue` | 返回当前实例的手动 restic 等待操作，按 FIFO 排序，最多五项 |
@@ -303,6 +314,7 @@ restic 计划可选填 `settings.resticRetainCount`（1–100）。仅在计划�
 `WORLD_QUEUE_RESTARTED`。已有事务证据的任务仍走原恢复流程。
 
 - GET `/api/v1/restic/maintenance` 返回当前仓库的维护状态及可选安全错误码。
+- POST `/api/v1/restic/disconnect` 要求 `{ repositoryId, directoryIdentity, confirm: true }`。仅在当前仓库空闲且身份匹配时断开，清除本次会话中的密码。仓库及快照继续保留。
 - POST `/api/v1/restic/maintenance` 要求 `{ action, repositoryId, directoryIdentity, confirm: true }`。操作为 `prune` 或 `verify`，接受后返回 HTTP 202，随后通过 GET 查询结果。
 
 维护和该仓库的备份、恢复、自动清理互斥。prune 后执行仓库检查；中断后需完整校验数据再执行 prune。prune 与完整数据校验各有 24 小时运行上限。

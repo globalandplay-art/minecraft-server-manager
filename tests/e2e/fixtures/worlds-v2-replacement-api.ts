@@ -34,7 +34,9 @@ if (interruptedExport) {
 const adapters: LocalMinecraftServerAdapter[] = []; let javaAttempts = 0;
 const fixtureMode = process.env.LT_TEST_REPLACEMENT_ROLLBACK;
 const rediscover = fixtureMode === 'rediscover';
-for (const width of rediscover ? ['rediscover'] : fixtureMode === 'legacy-stage' || fixtureMode === 'legacy-stage-lost' ? ['legacy-stage'] :
+const beforeDisplace = fixtureMode === 'before-displace';
+const legacyStage = fixtureMode === 'legacy-stage' || fixtureMode === 'legacy-stage-lost';
+for (const width of rediscover ? ['rediscover'] : beforeDisplace ? ['before-displace'] : legacyStage ? ['legacy-stage'] :
   fixtureMode === '1' ? ['rollback', 'rollback-768', 'rollback-1440'] : [360, 768, 1440]) {
   const serverRoot = path.join(root, `server-${width}`); await mkdir(path.join(serverRoot, 'world'), { recursive: true });
   await writeFile(path.join(serverRoot, 'world', 'level.dat'), testWorldLevel(`original-${width}`, true, 5023));
@@ -62,6 +64,7 @@ const registry = new AdapterRegistry(adapters), journal = new TransactionJournal
 const append = journal.appendCheckpoint.bind(journal);
 journal.appendCheckpoint = async (...args) => {
   const record = await append(...args);
+  if (beforeDisplace && args[2].name === 'replacement-displace-intent') throw new Error('Synthetic interruption before first move');
   if (args[0].startsWith('replace-rollback') && args[2].name === 'replacement-old-world-preserved') throw new Error('Synthetic pre-install interruption');
   return record;
 };
@@ -70,7 +73,15 @@ const states = new ActiveWorldStateStore(managerRoot, adapters); await states.in
 const library = new WorldLibraryStore(managerRoot, systemClock), uploads = new WorldImportUploadService(registry, operations, managerRoot, undefined, journal, systemClock);
 for (const adapter of adapters) {
   await library.migrateLegacy({ serverId: adapter.serverId, rootPath: adapter.plan.rootPath }, states.snapshot(adapter.serverId)!);
-  if (!process.env.LT_TEST_RESTIC_ARTIFACT) {
+  if (beforeDisplace || fixtureMode === 'legacy-stage-lost') {
+    // These cases exercise an existing stage, independently of ZIP upload.
+    await uploads.stageRestoredWorld(adapter.serverId, async () => async target => {
+      await mkdir(target);
+      await writeFile(path.join(target, 'level.dat'), testWorldLevel('existing-stage', true, 5023));
+    }, { engine: 'restic', worldId: `worldv2-${randomUUID()}`, snapshotId: 'a'.repeat(64) });
+    continue;
+  }
+  if (fixtureMode !== 'legacy-stage' && !process.env.LT_TEST_RESTIC_ARTIFACT) {
     const stage = (name: string) => uploads.upload(adapter.serverId, 'synthetic.zip', Readable.from([testWorldZip(testWorldLevel(name, true, 5023))]));
     const upload = await stage(`new-${adapter.serverId}`);
     if (rediscover) {

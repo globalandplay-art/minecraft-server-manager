@@ -33,7 +33,10 @@ export function BackupRetention({ serverId }: { serverId: string }) {
       <button className="button button--secondary" disabled={busy || Boolean(draft) || !query.data?.data.settings.enabled} onClick={() => {
         if (!window.confirm(t('worldwork.retention.confirmRun'))) return; run.mutate();
       }}>{t(run.isPending ? 'worldwork.retention.running' : 'worldwork.retention.run')}</button>
-      <button className="button button--secondary" disabled={busy || query.isFetching} onClick={async () => { const result = await query.refetch(); if (result.data) { setDraft(null); mutation.reset(); run.reset(); } }}>{t('worldwork.retention.reload')}</button>
+      <button className="button button--secondary" disabled={busy || query.isFetching} onClick={async () => {
+        const result = await query.refetch();
+        if (result.isSuccess) { setDraft(null); mutation.reset(); run.reset(); }
+      }}>{t('worldwork.retention.reload')}</button>
       {mutation.isError || run.isError ? <p role="alert">{errorMessage(mutation.error ?? run.error)} {t('worldwork.retention.retryHelp')}</p> : null}
       {lastRun ? <div role="status"><p>{t('worldwork.retention.last', { state: t(`worldwork.retention.state.${lastRun.state}`) })}
         {lastRun.code ? ` · ${lastRun.code}` : ''} · {t('worldwork.retention.totals', { removed: number(lastRun.removed.length), retained: number(lastRun.retained.length) })}</p>

@@ -45,8 +45,9 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
     const generationProtection = generation && await verifyGenerationActivationHistoryProtection(adapter, managerRoot, library,
       journal, backups, () => { check(); return undefined; });
     const event = replacementTransitionEvent(record), journalDigest = hash(scoped);
+    const useOpeningLiveRead = history.length === 1 && !generationProtection && !scoped.some(item => item.intent.worldLibraryImport);
     const historical: Array<{
-      protection: Awaited<ReturnType<typeof verifyReplacementProtection>>;
+      protection: Awaited<ReturnType<typeof verifyReplacementProtection>> | undefined;
       approvals: Awaited<ReturnType<typeof verifyReplacementApprovalSnapshots>>;
       retained: Awaited<ReturnType<typeof readReplacementSource>>;
       record: (typeof history)[number];
@@ -56,9 +57,9 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
       if (previous && previous.checkpoints.find(point => point.name === "replacement-world-installed")?.details?.filesystemIdentity !==
           item.intent.worldReplacement!.currentObjectIdentity) throw fail();
       historical.push({
-        protection: await verifyReplacementProtection(item, adapter, managerRoot, backups, check),
+        protection: useOpeningLiveRead ? undefined : await verifyReplacementProtection(item, adapter, managerRoot, backups, check),
         approvals: await verifyReplacementApprovalSnapshots(item, root, history.slice(0, index), check, generation),
-        retained: await readReplacementSource(item, managerRoot, uploads),
+        retained: await readReplacementSource(item, managerRoot, uploads, check),
         record: item,
       });
     }
@@ -82,6 +83,12 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
           activeIdentity: active.identity, activeChecksum: active.checksum };
       } finally { props.bytes.fill(0); active?.bytes.fill(0); }
     };
+    const verifyRuntime = async () => {
+      check(); const status = await adapter.getStatus();
+      if (status.state !== "stopped" || status.ownership !== "none" || status.recoveryRequired ||
+          await backupDirectoryIdentity(root) !== value.rootIdentity) throw fail();
+    };
+    if (useOpeningLiveRead) await verifyRuntime();
     const controls = await readControls();
     await library.projectTransitionHistory(binding, scoped);
     const list = await library.list(binding, controls.state);
@@ -94,7 +101,7 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
       const births = await library.auditReplacementImportBindings(binding, scoped, history[0]!);
       for (const owner of births) {
         check(); const imported = owner.intent.worldLibraryImport!;
-        const claim = await readRetainedWorldSource(owner, managerRoot, uploads), origin = claim.source;
+        const claim = await readRetainedWorldSource(owner, managerRoot, uploads, check), origin = claim.source;
         const original = birthClaims.get(owner.transactionId), observed = { identity: claim.claimIdentity, checksum: claim.claimChecksum, sourceDigest: hash(origin) };
         if (original && JSON.stringify(original) !== JSON.stringify(observed)) throw fail();
         birthClaims.set(owner.transactionId, observed);
@@ -116,7 +123,7 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
     const observed: Array<{ worldId: string; directory: string; objectIdentity: string; files: Awaited<ReturnType<typeof inventoryRestoreTree>> }> = [];
     for (const entry of list.items.filter(item => item.state === "present")) {
       check(); const bound = await library.activationBinding(binding, entry.worldId, list.revision), directory = path.join(root, entry.levelName);
-      const files = await inventoryRestoreTree(directory), metadata = await readWorldMetadata(directory);
+      const files = await inventoryRestoreTree(directory, check), metadata = await readWorldMetadata(directory);
       if (bound.catalogId !== value.catalogId || !supportsVanillaWorldLayout(files, metadata) ||
           assessWorldCompatibility(metadata, { serverType: "vanilla", version: "26.3", dataVersion: sourceVersion.dataVersion }).status !== "compatible") throw fail();
       const objectIdentity = await directoryObjectIdentity(directory);
@@ -130,18 +137,16 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
         const owners = scoped.filter(item => item.intent.worldLibraryImport?.worldId === entry.worldId);
         if (owners.length !== 1 || owners[0]!.state !== "committed") throw fail();
         const owner = owners[0]!, imported = owner.intent.worldLibraryImport!;
-        const source = await uploads.validatedSource(serverId, imported.uploadId, imported.uploadRevision, owner.intent.operationId);
-        if (bound.operationId !== owner.intent.operationId || source.checksumSha256 !== imported.importedChecksum || imported.targetName !== entry.levelName ||
+        // The birth audit above already bound the retained upload to this digest.
+        if (bound.operationId !== owner.intent.operationId || restoreFilesChecksum(files) !== imported.importedChecksum || imported.targetName !== entry.levelName ||
             objectIdentity !== owner.checkpoints.find(point => point.name === "independent-world-staged")?.details?.filesystemIdentity ||
             objectIdentity !== owner.checkpoints.find(point => point.name === "independent-world-installed")?.details?.filesystemIdentity) throw fail();
-        await verifyRestoreTree(directory, source.files);
       }
       observed.push({ worldId: entry.worldId, directory, objectIdentity, files });
     }
-    const verifyObserved = async () => {
-      check(); const status = await adapter.getStatus();
-      if (status.state !== "stopped" || status.ownership !== "none" || status.recoveryRequired || await backupDirectoryIdentity(root) !== value.rootIdentity ||
-          JSON.stringify(await readControls()) !== JSON.stringify(controls)) throw fail();
+    const verifyObserved = async (verifyContents = true) => {
+      await verifyRuntime();
+      if (JSON.stringify(await readControls()) !== JSON.stringify(controls)) throw fail();
       await library.projectTransitionHistory(binding, scoped);
       const current = await library.list(binding, controls.state);
       if (current.revision !== list.revision || current.activeWorldId !== value.worldId || current.state !== "ready") throw fail();
@@ -150,7 +155,7 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
       for (const item of observed) {
         check(); await library.activationBinding(binding, item.worldId, list.revision!);
         if (await directoryObjectIdentity(item.directory) !== item.objectIdentity) throw fail();
-        await verifyRestoreTree(item.directory, item.files);
+        if (verifyContents) await verifyRestoreTree(item.directory, item.files, check);
       }
       if (JSON.stringify(await readControls()) !== JSON.stringify(controls)) throw fail(); check();
     };
@@ -159,31 +164,42 @@ export async function verifyReplacementCurrentState(adapter: LocalMinecraftServe
       if (current.issues.some(issue => !issue.serverId || issue.serverId === serverId) || current.recoveryServerIds.has(serverId) ||
           hash(current.records.filter(item => item.intent.serverId === serverId)) !== journalDigest) throw fail();
     };
+    const verifyHistorical = async () => {
+      for (const item of historical) {
+        check();
+        // For a first replacement, capture the guard here, after the opening
+        // live read. The factory already verifies the full protected trees.
+        if (item.protection) await item.protection.recheck();
+        else item.protection = await verifyReplacementProtection(item.record, adapter, managerRoot, backups, check);
+        await item.approvals.recheck();
+        const fresh = await readReplacementSource(item.record, managerRoot, uploads, check);
+        if (fresh.claimIdentity !== item.retained.claimIdentity || fresh.claimChecksum !== item.retained.claimChecksum ||
+            JSON.stringify(fresh.source) !== JSON.stringify(item.retained.source)) throw fail();
+        await item.retained.recheckClaim();
+      }
+    };
     const hasPriorWorldProofs = history.length > 1 || Boolean(generationProtection) || verifiedImports.length > 0;
+    const verifyAndClose = async () => {
+      await verifyHistorical(); await verifyImportBirths(); await verifyObserved();
+      await generationProtection?.recheckProtection(); await verifyJournal(); check();
+    };
     const recheck = async () => {
       try {
-        const verifyHistorical = async () => {
-          for (const item of historical) {
-            check(); await item.protection.recheck(); await item.approvals.recheck();
-            const fresh = await readReplacementSource(item.record, managerRoot, uploads);
-            if (fresh.claimIdentity !== item.retained.claimIdentity || fresh.claimChecksum !== item.retained.claimChecksum ||
-                JSON.stringify(fresh.source) !== JSON.stringify(item.retained.source)) throw fail();
-            await item.retained.recheckClaim();
-          }
-        };
         await verifyJournal();
-        // With no predecessor or import birth, read the protection/source
-        // once, between the two live-world observations. This still checks
-        // protection after the first runtime observation and the live files
-        // again after protection I/O.
+        // With no predecessor or import birth, verify the live binding first
+        // and read its contents after checking the retained source and guard.
         if (hasPriorWorldProofs) {
           await verifyHistorical(); await generationProtection?.recheckProtection(); await verifyImportBirths();
         }
-        await verifyObserved(); await verifyHistorical(); await verifyImportBirths(); await verifyObserved();
-        await generationProtection?.recheckProtection(); await verifyJournal(); check();
+        await verifyObserved(hasPriorWorldProofs); await verifyAndClose();
       } catch { throw fail(); }
     };
-    await recheck();
+    if (!useOpeningLiveRead) await recheck();
+    else {
+      // The first live read already established the baseline under these
+      // leases. Close around protection and source I/O before returning it.
+      await verifyJournal(); await verifyAndClose();
+    }
     const selected = observed.find(item => item.worldId === value.worldId);
     const levelChecksum = selected?.files.find(file => file.path === "level.dat")?.sha256;
     if (!levelChecksum) throw fail();

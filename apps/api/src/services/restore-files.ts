@@ -61,10 +61,11 @@ async function fileHash(file: string, expectedSize: number, check?: () => void):
 export function restoreFilesChecksum(files: readonly RestoreFile[]): string {
   return createHash("sha256").update(files.map((f) => `${f.path}\0${f.sizeBytes}\0${f.sha256}`).join("\n")).digest("hex");
 }
-export async function inventoryRestoreTree(root: string, check?: () => void): Promise<RestoreFile[]> {
+async function walkRestoreFiles<T extends { path: string }>(root: string,
+  read: (file: string, relative: string, sizeBytes: number) => T | Promise<T>, check?: () => void): Promise<T[]> {
   check?.();
   await plainRestoreDirectory(root);
-  const files: RestoreFile[] = [];
+  const files: T[] = [];
   const normalized = new Set<string>();
   let bytes = 0;
   let entries = 0;
@@ -83,7 +84,7 @@ export async function inventoryRestoreTree(root: string, check?: () => void): Pr
         if (!info.isFile() || info.nlink !== 1 || files.length >= 100_000) throw failLayout();
         bytes += info.size;
         if (!Number.isSafeInteger(bytes) || bytes > 250 * 1024 ** 3) throw failLayout();
-        files.push({ path: relative, ...await fileHash(file, info.size, check) });
+        files.push(await read(file, relative, info.size));
       }
     }
   };
@@ -92,16 +93,37 @@ export async function inventoryRestoreTree(root: string, check?: () => void): Pr
   if (!files.some((f) => f.path === "level.dat")) throw failLayout();
   return files;
 }
-export async function verifyRestoreTree(root: string, expected: readonly RestoreFile[], check?: () => void): Promise<void> {
-  const actual = await inventoryRestoreTree(root, check);
+export function inventoryRestoreTree(root: string, check?: () => void): Promise<RestoreFile[]> {
+  return walkRestoreFiles(root, async (file, relative, sizeBytes) => ({
+    path: relative,
+    ...await fileHash(file, sizeBytes, check)
+  }), check);
+}
+export async function verifyRestoreTreeLayout(root: string, expected: readonly RestoreFile[], check?: () => void): Promise<void> {
+  const sizes = new Map(expected.map(file => [file.path, file.sizeBytes]));
+  const actual = await walkRestoreFiles(root, (_file, relative, sizeBytes) => ({ path: relative, sizeBytes }), check);
+  if (actual.length !== expected.length || actual.some(file => sizes.get(file.path) !== file.sizeBytes)) throw failLayout();
+}
+export function assertRestoreFiles(actual: readonly RestoreFile[], expected: readonly RestoreFile[]): void {
   const sorted = [...expected].sort((a, b) => a.path.localeCompare(b.path));
   if (actual.length !== sorted.length || restoreFilesChecksum(actual) !== restoreFilesChecksum(sorted)) throw failLayout();
 }
-export async function copyRestoreTree(source: string, destination: string, files: readonly RestoreFile[]): Promise<void> {
+export async function verifyRestoreTree(root: string, expected: readonly RestoreFile[], check?: () => void): Promise<void> {
+  assertRestoreFiles(await inventoryRestoreTree(root, check), expected);
+}
+export async function copyRestoreTree(source: string, destination: string, files: readonly RestoreFile[], check?: () => void): Promise<void> {
+  await copyRestoreTreeToStaging(source, destination, files, check);
+  await verifyRestoreTree(destination, files, check);
+}
+
+/** Copy to private staging. The caller must verify its destination before publishing it. */
+export async function copyRestoreTreeToStaging(source: string, destination: string, files: readonly RestoreFile[], check?: () => void): Promise<void> {
+  check?.();
   await plainRestoreDirectory(source);
   await mkdir(destination, { mode: 0o700 });
   const dirs = new Set<string>([destination]);
   for (const file of files) {
+    check?.();
     if (!safeRestorePath(file.path)) throw failLayout();
     const parts = file.path.split("/");
     let parent = destination;
@@ -121,6 +143,7 @@ export async function copyRestoreTree(source: string, destination: string, files
       let total = 0;
       while (true) {
         const read = await input.read(buffer, 0, buffer.length, null);
+        check?.();
         if (!read.bytesRead) break;
         total += read.bytesRead;
         if (total > file.sizeBytes) throw failLayout();
@@ -134,7 +157,6 @@ export async function copyRestoreTree(source: string, destination: string, files
   }
   for (const dir of [...dirs].sort((a, b) => b.length - a.length)) await syncRestoreDirectory(dir);
   await syncRestoreDirectory(path.dirname(destination));
-  await verifyRestoreTree(destination, files);
 }
 export async function writeRestoreJson(file: string, value: unknown): Promise<void> {
   const payload = JSON.stringify(value) + "\n";

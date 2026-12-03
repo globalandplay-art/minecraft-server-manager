@@ -15,6 +15,7 @@
     "auth:offline": "tsx src/cli/auth-offline.ts"
   },
   "dependencies": {
+    "@fastify/fast-json-stringify-compiler": "5.1.0",
     "@fastify/websocket": "11.3.1",
     "@mcsm/contracts": "*",
     "@sinclair/typebox": "0.34.52",

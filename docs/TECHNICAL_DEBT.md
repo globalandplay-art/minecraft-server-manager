@@ -42,6 +42,12 @@
   plus 33.86 s for explicit verification. The 30 s gate has not passed,
   and the large world's Minecraft load/save was not run. Backups
   outside the new bounds still need separate handling.
+  The latest unchanged Chrome run cleared backup creation and staging,
+  then expired before the verification button appeared. At shutdown,
+  replacement was preparing its guard and the live world had yet to move.
+  The recorded 96.590 s direct HTTP diagnostic also shows distinct later
+  costs at publication and recovery release. Treat these as separate
+  performance phases when evaluating a change. See PROGRESS for reports.
 - Same-slot repeated replacement passed backend reconstruction and the
   browser flows for restoring the same snapshot twice and for two new
   backups followed by two restores. Real isolated Vanilla passed four

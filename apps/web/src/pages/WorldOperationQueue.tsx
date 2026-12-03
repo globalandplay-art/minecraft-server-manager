@@ -6,7 +6,7 @@ import { formatBytes } from '../format';
 import { number } from '../i18n';
 import { localizeClientError } from '../i18n/error-presentation';
 
-function TaskStatus({ task }: { task: WorldTask }) {
+function TaskStatus({ task, onInspectWorldRecovery }: { task: WorldTask; onInspectWorldRecovery?: () => void }) {
   const { t, i18n } = useTranslation();
   const status = task.step === 'cancelled' ? t('worldqueue.cancelled') : task.step === 'waiting-rejected' ||
     task.error?.code === 'WORLD_QUEUE_RESTARTED' || task.error?.code === 'BACKUP_QUEUE_RESTARTED' ?
@@ -26,10 +26,15 @@ function TaskStatus({ task }: { task: WorldTask }) {
     </p> : null}
     {task.error ? <p className="inline-warning"><code>{task.error.code}</code>{' · '}
       {localizeClientError(task.error.message, task.error.code)}</p> : null}
+    {task.kind === 'world-replace' && onInspectWorldRecovery &&
+      (task.state === 'interrupted' && task.error?.code === 'RECOVERY_REQUIRED' || task.state === 'succeeded' && task.step === 'completed') ?
+      <button type="button" className="button button--secondary" onClick={onInspectWorldRecovery}>
+        {t('worldqueue.inspectRecovery')}
+      </button> : null}
   </li>;
 }
 
-export function WorldOperationQueue({ serverId }: { serverId: string }) {
+export function WorldOperationQueue({ serverId, onInspectWorldRecovery }: { serverId: string; onInspectWorldRecovery?: () => void }) {
   const { t } = useTranslation();
   const client = useQueryClient();
   const key = ['world-operation-queue', serverId];
@@ -54,7 +59,8 @@ export function WorldOperationQueue({ serverId }: { serverId: string }) {
     </li>)}</ol> : null}
     {tasks?.recent?.length ? <details>
       <summary>{t('worldqueue.recent')}</summary>
-      <ol aria-label={t('worldqueue.recent')}>{tasks.recent.map(task => <TaskStatus key={task.id} task={task} />)}</ol>
+      <ol aria-label={t('worldqueue.recent')}>{tasks.recent.map(task =>
+        <TaskStatus key={task.id} task={task} {...(onInspectWorldRecovery ? { onInspectWorldRecovery } : {})} />)}</ol>
     </details> : null}
   </section>;
 }

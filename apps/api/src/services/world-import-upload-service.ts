@@ -11,7 +11,7 @@ import type { AdapterRegistry } from "../adapters/registry.js";
 import { DomainError } from "./domain-errors.js";
 import type { OperationService } from "./operation-service.js";
 import { ServerNotFoundError } from "./server-service.js";
-import { plainRestoreDirectory, restoreCapacity, restoreFilesChecksum, syncRestoreDirectory, writeRestoreJson, missingFile, inventoryRestoreTree } from "./restore-files.js";
+import { assertRestoreFiles, plainRestoreDirectory, restoreCapacity, restoreFilesChecksum, syncRestoreDirectory, writeRestoreJson, missingFile, inventoryRestoreTree, verifyRestoreTreeLayout, type RestoreFile } from "./restore-files.js";
 import { stageWorldImportArchive, WORLD_IMPORT_ARCHIVE_LIMITS, allowedWorldImportFile, type StagedWorldImport } from "./world-import-archive.js";
 import { readWorldVersion } from "./world-inventory-service.js";
 import type { TransactionJournalRecord, TransactionJournalStore } from "./transaction-journal.js";
@@ -139,7 +139,20 @@ export class WorldImportUploadService {
   }
 
   /** Must be called while holding withLease. Rechecks physical content, version and both identities. */
-  async validatedSource(serverId: string, id: string, expectedRevision?: string, operationId?: string, check?: () => void) {
+  validatedSource(serverId: string, id: string, expectedRevision?: string, operationId?: string, check?: () => void) {
+    return this.readSource(serverId, id, expectedRevision, operationId, root => inventoryRestoreTree(root, check));
+  }
+
+  /** Under the upload lease, for a copy that hashes every file against the earlier inventory. */
+  sourceForStaging(serverId: string, id: string, revision: string, operationId: string, expected: RestoreFile[], check: () => void) {
+    return this.readSource(serverId, id, revision, operationId, async root => {
+      await verifyRestoreTreeLayout(root, expected, check);
+      return expected;
+    });
+  }
+
+  private async readSource(serverId: string, id: string, expectedRevision: string | undefined,
+    operationId: string | undefined, readFiles: (root: string) => Promise<RestoreFile[]>) {
     const adapter = this.registry.getLocal(serverId), root = await this.root();
     if (!adapter) throw new ServerNotFoundError();
     if (!root) throw new DomainError(404, "RESOURCE_NOT_FOUND", "暂存记录不存在", "upload-not-found");
@@ -159,7 +172,7 @@ export class WorldImportUploadService {
     const marker = path.join(record.directory,"validated.json");
     if ((await lstat(marker)).nlink !== 1) throw unsafe();
     const validated = JSON.parse(await readBoundedRegularFile(marker,4 * 1024 ** 2,"上传校验记录"));
-    const files = await inventoryRestoreTree(path.join(record.directory,"world"), check);
+    const files = await readFiles(path.join(record.directory, "world"));
     const checksumSha256 = restoreFilesChecksum(files), sizeBytes = files.reduce((sum,f) => sum + f.sizeBytes,0);
     const minecraftVersion = (await adapter.getServerInfo()).minecraftVersion;
     const limits = record.owner.source === "backup" ? BACKUP_RESTORE_STAGING_LIMITS : WORLD_IMPORT_ARCHIVE_LIMITS;
@@ -174,8 +187,13 @@ export class WorldImportUploadService {
     return { directory: record.directory, revision, files, checksumSha256, sizeBytes, minecraftVersion };
   }
 
-  async claim(serverId: string, id: string, revision: string, operationId: string): Promise<void> {
-    const source = await this.validatedSource(serverId,id,revision,operationId);
+  async claim(serverId: string, id: string, revision: string, operationId: string,
+    copyInventory?: { files: RestoreFile[]; check: () => void }): Promise<void> {
+    // Replacement already hashed this upload under the same lease and its
+    // staging copy checks the approved file hashes before either world moves.
+    const source = copyInventory
+      ? await this.sourceForStaging(serverId, id, revision, operationId, copyInventory.files, copyInventory.check)
+      : await this.validatedSource(serverId, id, revision, operationId);
     await writeRestoreJson(path.join(source.directory,"consumed.json"), { schemaVersion:1,serverId,uploadId:id,operationId });
   }
 
@@ -389,14 +407,15 @@ export class WorldImportUploadService {
 
   /** The source prepares and checks capacity for its verified size under the
    * instance lock, before reserving a staging slot. */
-  async stageRestoredWorld(serverId: string, prepare: (stagingRoot: string) => Promise<(target: string) => Promise<void>>,
+  async stageRestoredWorld(serverId: string, prepare: (stagingRoot: string) => Promise<(target: string) => Promise<void | readonly RestoreFile[]>>,
     backupSource: StagedBackupSource) {
     return this.receive(serverId, async stagingRoot => {
       const restore = await prepare(stagingRoot);
       return async (directory, minecraftVersion) => {
         const target = path.join(directory, "world");
-        await restore(target);
+        const expected = await restore(target);
         const files = await inventoryRestoreTree(target);
+        if (expected) assertRestoreFiles(files, expected);
         const sizeBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
         const limits = BACKUP_RESTORE_STAGING_LIMITS;
         if (files.length > limits.entries || sizeBytes > limits.expandedBytes ||

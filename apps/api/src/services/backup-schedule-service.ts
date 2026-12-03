@@ -20,7 +20,7 @@ const sameResticTarget = (a: ResticTarget | undefined, b: ResticTarget | undefin
   a?.worldId === b?.worldId && a?.repositoryId === b?.repositoryId && a?.directoryIdentity === b?.directoryIdentity;
 const legacyRequest = (run: BackupScheduleRun, allowStop: boolean): BackupCreateRequest =>
   ({ scope: "world-set", allowStop, label: `Scheduled ${run.localDate} ${run.localTime}` });
-type StoredSchedule = PublicSchedule & { schemaVersion: 1; serverId: string; rootIdentity: string;
+type StoredSchedule = Omit<PublicSchedule, "nextSlot"> & { schemaVersion: 1; serverId: string; rootIdentity: string;
   daysByZone: Record<string, string>; intervalMinute?: number; dailyFrom?: string; resticRetentionReviewTarget?: ResticTarget };
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const unsafe = () => new DomainError(409, "SCHEDULE_STATE_UNSAFE", "备份计划需要人工检查，未执行计划", "schedule-identity-or-metadata-invalid");
@@ -89,6 +89,25 @@ export class BackupScheduleService {
     return structuredClone({ revision: record.revision, settings: record.settings, runs: record.runs,
       ...(record.resticRetentionReviewRequired === undefined ? {} : { resticRetentionReviewRequired: record.resticRetentionReviewRequired }) });
   }
+
+  private scheduleView(record: StoredSchedule): PublicSchedule {
+    const view = this.public(record);
+    const { enabled, timezone, intervalMinutes, localTime } = record.settings;
+    if (!enabled) return view;
+    const now = this.clock.now(), localSlot = localSlotFormatter(timezone);
+    if (intervalMinutes !== undefined) {
+      const minute = Math.floor(now.getTime() / 60_000), anchor = record.intervalMinute!;
+      const periods = Math.max(1, Math.ceil((minute - anchor) / intervalMinutes));
+      const due = new Date((anchor + periods * intervalMinutes) * 60_000);
+      return Number.isFinite(due.getTime()) ? { ...view, nextSlot: localSlot(due) } : view;
+    }
+    const today = localSlot(now);
+    const eligibleDate = calendarDay(today.localDate) + (today.localTime > localTime ? 1 : 0);
+    const consumed = record.daysByZone[timezone];
+    const next = Math.max(eligibleDate, record.dailyFrom ? calendarDay(record.dailyFrom) : eligibleDate,
+      consumed ? calendarDay(consumed) + 1 : eligibleDate);
+    return { ...view, nextSlot: { localDate: calendarDate(next), localTime } };
+  }
   private recordMetrics(serverId: string, run: BackupScheduleRun, outcome: Operation | undefined): void {
     if (run.state !== "succeeded" || outcome?.serverId !== serverId || outcome.kind !== "backup") return;
     if (run.restic && outcome.result?.resticMetrics) run.resticMetrics = outcome.result.resticMetrics;
@@ -153,7 +172,7 @@ export class BackupScheduleService {
     await syncRestoreDirectory(this.managerRoot);
   }
   async get(serverId: string): Promise<PublicSchedule> {
-    return this.serialize(async () => this.public(await this.load(serverId)));
+    return this.serialize(async () => this.scheduleView(await this.load(serverId)));
   }
   async reviewRetention(serverId: string, request: BackupScheduleRetentionReviewRequest, admit: () => void): Promise<PublicSchedule> {
     const verify = this.verifyResticRetention;
@@ -180,7 +199,7 @@ export class BackupScheduleService {
       delete current.resticRetentionReviewTarget;
       current.revision = hash(randomUUID());
       await this.save(current);
-      return this.public(current);
+      return this.scheduleView(current);
     }));
   }
   async update(serverId: string, body: BackupScheduleUpdate): Promise<PublicSchedule> {
@@ -214,7 +233,7 @@ export class BackupScheduleService {
       record.settings = { ...body.settings, timezone };
       record.revision = hash(randomUUID());
       await this.save(record);
-      return this.public(record);
+      return this.scheduleView(record);
     }));
   }
   async initialize(check = () => {}): Promise<void> {

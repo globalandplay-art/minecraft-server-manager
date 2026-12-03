@@ -67,6 +67,39 @@ export class WorldReplacementRecovery {
     return matches.length === 1 ? matches[0]! : null;
   }
 
+  /** Discovery only. Inspection must still verify the world and its protection. */
+  async pendingReplacementInspection(serverId: string) {
+    this.check(); this.admission();
+    if (!this.registry.getLocal(serverId)) throw new DomainError(404, "SERVER_NOT_FOUND", "Server not found");
+    if (!this.operations.getServerState(serverId).recoveryRequired) return null;
+    const scan = await this.journal.scan();
+    this.check(); this.admission();
+    const state = this.operations.getServerState(serverId);
+    if (!state.recoveryRequired || state.activeOperationId ||
+        scan.issues.some(issue => !issue.serverId || issue.serverId === serverId)) return null;
+    const scoped = scan.records.filter(record => record.intent.serverId === serverId);
+    const unfinished = scoped.filter(record => record.state !== "committed" && record.state !== "rolled-back");
+    if (!unfinished.length) {
+      const [latest, second] = scoped.filter(record => record.state === "committed" && record.intent.worldReplacement)
+        .sort((a, b) => b.intent.worldReplacement!.sequence - a.intent.worldReplacement!.sequence);
+      const value = latest?.intent.worldReplacement;
+      if (latest?.schemaVersion !== 13 || !value || second?.intent.worldReplacement?.sequence === value.sequence ||
+          scoped.some(item => item.state === "rolled-back" && item.intent.worldReplacement?.predecessorTransactionId === latest.transactionId)) return null;
+      const operation = this.operations.get(latest.intent.operationId);
+      if (operation?.serverId !== serverId || operation.kind !== "world-replace" ||
+          !(operation.state === "interrupted" && operation.error?.code === "RECOVERY_REQUIRED" ||
+            operation.state === "succeeded" && operation.step === "completed" && operation.result?.resourceId === value.worldId)) return null;
+      return { operationId: operation.id, completion: { worldId: value.worldId, previousWorldId: value.previousWorldId, worldName: value.levelName } };
+    }
+    const [record] = unfinished;
+    const checkpoint = record?.checkpoints.at(-1)?.name;
+    if (unfinished.length !== 1 || record?.schemaVersion !== 13 || record.state !== "recovery-required" ||
+        !record.intent.worldReplacement || (checkpoint !== "replacement-displace-intent" && checkpoint !== "replacement-old-world-preserved")) return null;
+    const operation = this.operations.get(record.intent.operationId);
+    return operation?.kind === "world-replace" && operation.serverId === serverId && operation.state === "interrupted"
+      ? { operationId: operation.id } : null;
+  }
+
   async verify(serverId: string, operationId: string, authorize: OperationAdmission, explicitRecovery = false, fromRollback = false) {
     const admit = () => { this.check(); this.admission(); authorize(); return undefined; };
     admit();

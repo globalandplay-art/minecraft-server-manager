@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,6 +12,7 @@ import { BackupService } from "../src/services/backup-service.js";
 import { OperationService } from "../src/services/operation-service.js";
 import { MemoryOperationStore } from "../src/services/operation-store.js";
 import { DomainError } from "../src/services/domain-errors.js";
+import { testWorldLevel } from "./fixtures/world-library-content.js";
 
 const roots: string[] = [];
 const now = new Date("2026-09-30T00:00:00.000Z");
@@ -73,6 +74,25 @@ async function waitForCompletion(operations: OperationService, id: string) {
 }
 
 describe("BackupService manual snapshots", () => {
+  it("records the version of the copied world when the live level selection changes", async () => {
+    const f = await fixture();
+    const level = testWorldLevel("backed-up world");
+    await writeFile(path.join(f.serverRoot, "world", "level.dat"), level);
+    const createIntent = f.journal.createIntent.bind(f.journal);
+    const journal = vi.spyOn(f.journal, "createIntent").mockImplementation(async intent => {
+      const record = await createIntent(intent);
+      await writeFile(path.join(f.serverRoot, "server.properties"), "level-name=other\n");
+      return record;
+    });
+    try {
+      const operation = await f.backups.create("vanilla-test", { scope: "world-set", allowStop: false }, randomUUID());
+      expect((await waitForCompletion(f.operations, operation.id)).state).toBe("succeeded");
+      const [backup] = await f.backups.list("vanilla-test");
+      expect(backup).toMatchObject({ minecraftVersion: "26.3", includedRoots: ["world"] });
+      const { directory } = await f.backups.exportSource("vanilla-test", backup!.id);
+      expect(await readFile(path.join(directory, "payload", "world", "level.dat"))).toEqual(level);
+    } finally { journal.mockRestore(); }
+  });
   it.each(["unchanged", "changed", "missing-level-data"])("queues a manual backup bound to its initial world revision (%s)", async scenario => {
     const f = await fixture();
     const changed = scenario === "changed";
@@ -280,6 +300,21 @@ describe("BackupService manual snapshots", () => {
     expect(finished.error?.code).toBe("BACKUP_STORAGE_LOW");
     expect(fixtureState.stop).not.toHaveBeenCalled();
     expect(fixtureState.start).not.toHaveBeenCalled();
+  });
+
+  it("rechecks capacity before writing a stopped world's payload", async () => {
+    const availableBytes = vi.fn<() => Promise<number>>().mockResolvedValueOnce(1024 ** 3).mockResolvedValueOnce(1);
+    const f = await fixture(false, availableBytes);
+    const operation = await f.backups.create("vanilla-test", { scope: "world-set", allowStop: false }, randomUUID());
+    expect(await waitForCompletion(f.operations, operation.id)).toMatchObject({
+      state: "interrupted", error: { code: "RECOVERY_REQUIRED" }
+    });
+    expect(availableBytes).toHaveBeenCalledTimes(2);
+    const [record] = (await f.journal.scan()).records;
+    expect(record?.state).toBe("recovery-required");
+    expect(await readdir(path.join(f.managerRoot, "backups", "vanilla-test", `${record!.intent.resourceId}.staging`))).toEqual([]);
+    expect(await f.backups.list("vanilla-test")).toEqual([]);
+    expect(f.stop).not.toHaveBeenCalled();
   });
 
   it("lists a valid manifest larger than the former 8 MiB read limit", async () => {

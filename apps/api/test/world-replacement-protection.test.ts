@@ -132,13 +132,13 @@ async function publicationFixture() {
   const revision = createHash("sha256").update(await readFile(f.catalogPath)).digest("hex");
   const library = new WorldLibraryStore(f.manager, { now: () => new Date("2026-10-27T00:00:00Z") });
   await f.operations.initialize();
-  const proof = await verifyReplacementInstalledFiles(f.record, [], f.adapter, f.manager, f.backups, f.uploads);
-  return { ...f, library, revision, proof, binding: { serverId: "test", rootPath: f.root } };
+  const verifyInstalled = () => verifyReplacementInstalledFiles(f.record, [], f.adapter, f.manager, f.backups, f.uploads);
+  return { ...f, library, revision, verifyInstalled, binding: { serverId: "test", rootPath: f.root } };
 }
 
 async function replacementAfterReplacement() {
   const f = await publicationFixture();
-  await f.library.completeReplacement(f.binding, f.revision, [f.record], f.proof);
+  await f.library.completeReplacement(f.binding, f.revision, [f.record], f.verifyInstalled);
   const prefix = [structuredClone(f.record)], value = structuredClone(f.record.intent.worldReplacement!);
   const operationId = randomUUID(), worldId = `worldv2-${randomUUID()}`, guardId = randomUUID(), uploadId = randomUUID();
   const workspaceName = `.manager-world-replace-${operationId}`, workspace = path.join(f.root, workspaceName);
@@ -345,7 +345,7 @@ describe("replacement catalog completion, no runtime exposure or recovery cleari
   it("publishes the fresh identity and retires the old one while keeping controls, guard and journal intact", async () => {
     const f = await publicationFixture(), value = f.record.intent.worldReplacement!, active = await readFile(f.activePath), properties = await readFile(path.join(f.root, "server.properties"));
     const journal = JSON.stringify(await f.journal.get("test", f.record.transactionId));
-    await f.library.completeReplacement(f.binding, f.revision, [f.record], f.proof);
+    await f.library.completeReplacement(f.binding, f.revision, [f.record], f.verifyInstalled);
     const catalog = JSON.parse(await readFile(f.catalogPath, "utf8"));
     expect(catalog.transitionHead.state).toBe("committed");
     expect(catalog.entries.find((e: { worldId: string }) => e.worldId === value.previousWorldId).state).toBe("retired");
@@ -356,10 +356,11 @@ describe("replacement catalog completion, no runtime exposure or recovery cleari
     expect(f.operations.getServerState("test").recoveryRequired).toBe(true);
     expect(await readFile(path.join(f.preserved, "level.dat"), "utf8")).toBe("isolated-world-content");
   });
-  it.each(["post-proof-failure", "post-target-change", "post-catalog-object", "post-other-head"])("durably invalidates only its own completion after %s", async problem => {
-    const f = await publicationFixture(), journal = JSON.stringify(await f.journal.get("test", f.record.transactionId)); let calls = 0, changedHeadBytes: string | undefined;
-    const proof = { ...f.proof, recheck: async () => {
-      if (++calls === 2) {
+  it.each(["post-proof-failure", "post-target-change", "post-guard-change", "post-catalog-object", "post-other-head"])("durably invalidates only its own completion after %s", async problem => {
+    const f = await publicationFixture(), journal = JSON.stringify(await f.journal.get("test", f.record.transactionId)); let changedHeadBytes: string | undefined;
+    const verifyInstalled = async () => {
+      const proof = await f.verifyInstalled();
+      return { ...proof, recheck: async () => {
         if (problem === "post-proof-failure") throw new Error("controlled");
         if (problem === "post-catalog-object") {
           const bytes = await readFile(f.catalogPath);
@@ -369,21 +370,35 @@ describe("replacement catalog completion, no runtime exposure or recovery cleari
           const catalog = JSON.parse(await readFile(f.catalogPath, "utf8")); catalog.transitionHead.transactionId = randomUUID();
           changedHeadBytes = JSON.stringify(catalog) + "\n"; await writeFile(f.catalogPath, changedHeadBytes);
         }
-      }
-      await f.proof.recheck();
-    } };
-    const afterPublish = problem === "post-target-change" ? async () => {
+        await proof.recheck();
+      } };
+    };
+    const changedTree = problem === "post-target-change" ? f.target : problem === "post-guard-change" ? f.payload : undefined;
+    const afterPublish = changedTree ? async () => {
       const catalog = JSON.parse(await readFile(f.catalogPath, "utf8"));
       expect(catalog.transitionHead.state).toBe("committed");
-      await writeFile(path.join(f.target, "level.dat"), "changed-after-publication");
+      await writeFile(path.join(changedTree, "level.dat"), "changed-after-publication");
     } : undefined;
-    await expect(f.library.completeReplacement(f.binding, f.revision, [f.record], proof, afterPublish)).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
+    await expect(f.library.completeReplacement(f.binding, f.revision, [f.record], verifyInstalled, afterPublish)).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
     const catalog = JSON.parse(await readFile(f.catalogPath, "utf8"));
     if (problem === "post-other-head") expect(await readFile(f.catalogPath, "utf8")).toBe(changedHeadBytes);
     else expect(catalog.transitionHead).toMatchObject({ state: "pending", recordDigest: null });
     expect(JSON.stringify(await f.journal.get("test", f.record.transactionId))).toBe(journal);
     expect(f.operations.getServerState("test").recoveryRequired).toBe(true);
-    if (problem === "post-target-change") expect(await readFile(path.join(f.target, "level.dat"), "utf8")).toBe("changed-after-publication");
+    if (changedTree) expect(await readFile(path.join(changedTree, "level.dat"), "utf8")).toBe("changed-after-publication");
+  });
+  it("rejects an equal-byte catalog rebound during the physical proof before publication", async () => {
+    const f = await publicationFixture(), bytes = await readFile(f.catalogPath), retained = path.join(f.manager, "retained-catalog.json");
+    const verifyInstalled = async () => {
+      const proof = await f.verifyInstalled();
+      await rename(f.catalogPath, retained);
+      await writeFile(f.catalogPath, bytes);
+      return proof;
+    };
+    await expect(f.library.completeReplacement(f.binding, f.revision, [f.record], verifyInstalled)).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
+    expect(await readFile(f.catalogPath)).toEqual(bytes);
+    expect(await readFile(retained)).toEqual(bytes);
+    expect(f.operations.getServerState("test").recoveryRequired).toBe(true);
   });
   it.each(["wrong-revision", "wrong-proof", "changed-entries"])("preserves pending catalog on %s", async problem => {
     const f = await publicationFixture(); let revision = f.revision;
@@ -393,19 +408,20 @@ describe("replacement catalog completion, no runtime exposure or recovery cleari
     }
     const before = await readFile(f.catalogPath);
     await expect(f.library.completeReplacement(f.binding, problem === "wrong-revision" ? "0".repeat(64) : revision, [f.record],
-      problem === "wrong-proof" ? { ...f.proof, recordDigest: "0".repeat(64) } : f.proof)).rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
+      problem === "wrong-proof" ? async () => ({ ...await f.verifyInstalled(), recordDigest: "0".repeat(64) }) : f.verifyInstalled))
+      .rejects.toMatchObject({ code: "RECOVERY_REQUIRED" });
     expect(await readFile(f.catalogPath)).toEqual(before);
   });
 });
 
 describe("latest installed-file proof, not publication/recovery acceptance", () => {
-  it("rejects guard drift after the opening protection proof", async () => {
+  it("rejects guard drift during the opening source read", async () => {
     const f = await installedFixture(), original = f.uploads.validatedSource;
     let calls = 0;
     f.uploads.validatedSource = async (...args) => {
       const source = await original(...args);
       calls++;
-      await writeFile(path.join(f.payload, "level.dat"), "guard-drift-after-opening");
+      await writeFile(path.join(f.payload, "level.dat"), "guard-drift-during-source-read");
       return source;
     };
     await expect(verifyReplacementInstalledFiles(f.record, [], f.adapter, f.manager, f.backups, f.uploads))

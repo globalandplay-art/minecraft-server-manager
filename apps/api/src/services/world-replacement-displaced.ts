@@ -11,25 +11,24 @@ import type { WorldImportUploadService } from "./world-import-upload-service.js"
 import { verifyDisplacedReplacementCatalog, type WorldLibraryStore } from "./world-library-store.js";
 import { verifyReplacementApprovalFiles } from "./world-replacement-approval.js";
 import { readReplacementSource } from "./world-replacement-installed.js";
-import { verifyAcceptedRollbackProtection, verifyDisplacedReplacementProtection, verifyReturnedReplacementProtection } from "./world-replacement-protection.js";
+import { verifyAcceptedRollbackProtection, verifyDisplacedReplacementProtection, verifyReturnedReplacementProtection, verifyUndisplacedReplacementProtection } from "./world-replacement-protection.js";
 import { replacementRollbackSteps, verifyDisplacedRollbackPrefix } from "./world-transition-records.js";
 
 const unavailable = () => new DomainError(409, "RECOVERY_REQUIRED", "Interrupted replacement evidence needs inspection", "replacement-move-unverified", true);
 const vanillaPropertiesTimestamp = /^(#Minecraft server properties\r?\n)#(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{2} \d{2}:\d{2}:\d{2} [A-Z][A-Za-z0-9+:-]{0,11} \d{4}(?=\r?\n)/u;
 
-/** Read-only evidence at the old-world-preserved checkpoint, under both leases. */
+/** Read-only inspection at the move boundary, under both leases. */
 export async function inspectDisplacedReplacement(adapter: LocalMinecraftServerAdapter, operationId: string, managerRoot: string,
   journal: Pick<TransactionJournalStore, "scan">, backups: Pick<BackupService, "exportSource">,
   uploads: Pick<WorldImportUploadService, "validatedSource">, check: () => void) {
-  return (await observeDisplacedReplacement(adapter, operationId, managerRoot, journal, backups, uploads, check)).summary;
+  return (await observeDisplacedReplacement(adapter, operationId, managerRoot, journal, backups, uploads, check, "inspect")).summary;
 }
 
 async function observeDisplacedReplacement(adapter: LocalMinecraftServerAdapter, operationId: string, managerRoot: string,
   journal: Pick<TransactionJournalStore, "scan">, backups: Pick<BackupService, "exportSource">,
   uploads: Pick<WorldImportUploadService, "validatedSource">, check: () => void,
-  mode: "displaced" | "displaced-intent" | "returned" | "accepted-rollback" = "displaced") {
+  requestedMode: "inspect" | "displaced" | "displaced-intent" | "returned" | "accepted-rollback") {
   try {
-    const returned = mode === "returned" || mode === "accepted-rollback";
     const root = adapter.plan.rootPath, serverId = adapter.serverId;
     const scan = async () => {
       check();
@@ -40,13 +39,19 @@ async function observeDisplacedReplacement(adapter: LocalMinecraftServerAdapter,
     const scoped = await scan(), owners = scoped.filter(item => item.intent.operationId === operationId);
     const record = owners[0], value = record?.intent.worldReplacement;
     if (owners.length !== 1 || !record || !value?.approval || scoped.some(item => item !== record && item.state !== "committed")) throw unavailable();
+    const mode = requestedMode === "inspect"
+      ? record.checkpoints.at(-1)?.name === "replacement-displace-intent" ? "before-displacement" : "displaced"
+      : requestedMode;
+    const returned = mode === "before-displacement" || mode === "returned" || mode === "accepted-rollback";
     const prefix = scoped.filter(item => item !== record);
     // The pending catalog must be exactly the originally approved catalog
     // plus the reservation owned by this journal. Mixed/generation history
     // has separate admission requirements.
     if (prefix.some(item => item.intent.worldActivation || item.intent.worldChange?.generation)) throw unavailable();
     const workspace = path.join(root, value.workspaceName);
-    const protection = await (returned
+    const protection = await (mode === "before-displacement"
+      ? verifyUndisplacedReplacementProtection(record, adapter, managerRoot, backups, check)
+      : returned
       ? (mode === "accepted-rollback" ? verifyAcceptedRollbackProtection : verifyReturnedReplacementProtection)(record, adapter, managerRoot, backups, check)
       : verifyDisplacedReplacementProtection(record, adapter, managerRoot, backups, check, mode === "displaced-intent"));
     const approval = await verifyReplacementApprovalFiles(record, root, check);
@@ -117,7 +122,7 @@ async function observeDisplacedReplacement(adapter: LocalMinecraftServerAdapter,
     };
     await recheck();
     return { record, value, root, workspace, target, preserved, prefix, recheck, files: protection.guardFiles,
-      summary: { operationId, state: "preserved-before-install" as const, originalWorldId: value.previousWorldId,
+      summary: { operationId, state: mode === "before-displacement" ? "original-in-place" as const : "preserved-before-install" as const, originalWorldId: value.previousWorldId,
         worldName: value.levelName, guardBackupId: value.guardBackupId } };
   } catch { throw unavailable(); }
 }

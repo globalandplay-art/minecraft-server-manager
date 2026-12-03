@@ -123,6 +123,7 @@ const app = buildApp({ mode: "local", adapters, managerRoot, backupSchedulerTime
   operationStore: store, transactionJournal: journal, activeWorldState: new ActiveWorldStateStore(managerRoot, adapters) });
 const base = `/api/v1/servers/${serverId}`;
 let inspection;
+let discoveredCompletion;
 const send = (url, payload) => app.inject({ method: payload === undefined ? "GET" : "POST", url,
   headers: { host: "127.0.0.1:8080", origin: "http://127.0.0.1:3000", "x-manager-intent": "local-ui", "idempotency-key": randomUUID() },
   ...(payload === undefined ? {} : { payload }) });
@@ -186,6 +187,19 @@ try {
   await app.managerRecovery.wait();
   const denied = await send(`${base}/actions/start`, {});
   assert.equal(denied.json().error?.code, "RECOVERY_REQUIRED");
+  const discovery = `${base}/world-library/pending-replacement-inspection`;
+  if (!mode) {
+    const response = await send(discovery);
+    assert.equal(response.statusCode, 200);
+    const discovered = response.json().data;
+    const record = (await journal.scan()).records.find(item => item.intent.operationId === operationId);
+    assert.equal(record?.state, "committed");
+    assert.deepEqual(discovered, { operationId, completion: {
+      worldId: expectedWorldId, previousWorldId: record.intent.worldReplacement.previousWorldId, worldName: "world",
+    } });
+    assert.equal((await send(`${base}/actions/start`, {})).json().error?.code, "RECOVERY_REQUIRED");
+    discoveredCompletion = true;
+  }
   const recovery = await send(`${base}/world-library/replacement-verification`, { operationId, intent: "confirm-current-state" });
   if (mode === "--observe-pending-move") {
     assert.equal(recovery.statusCode, 409);
@@ -206,6 +220,7 @@ try {
     const library = await send(`${base}/world-library`);
     assert.equal(library.statusCode, 200);
     assert.equal(library.json().data.activeWorldId, expectedWorldId);
+    if (discoveredCompletion) assert.equal((await send(discovery)).json().data, null);
   }
   assert.equal(launchAttempts, 0);
 } finally {
@@ -213,6 +228,7 @@ try {
 }
 await writeFile(path.join(root, "restart-result.json"), JSON.stringify({
   pid: process.pid, operationId, ...(mode === "--observe-pending-move" ? { verification: "RECOVERY_REQUIRED", inspection } : { activeWorldId: expectedWorldId }),
+  ...(discoveredCompletion ? { discoveredCompletion } : {}),
   earlyStart: "RECOVERY_REQUIRED", launchAttempts, closed: true,
 }), { flag: "wx" });
 }

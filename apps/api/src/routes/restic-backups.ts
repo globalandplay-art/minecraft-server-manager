@@ -1,9 +1,9 @@
 import path from "node:path";
-import { emptyRequestSchema, lifecycleActionResponseSchema, operationParamsSchema, operationResponseSchema, resticConnectSchema, resticQueueResponseSchema, resticRestoreRequestSchema, resticRestoreStageSchema,
+import { emptyRequestSchema, lifecycleActionResponseSchema, operationParamsSchema, operationResponseSchema, resticConnectSchema, resticDisconnectSchema, resticQueueResponseSchema, resticRestoreRequestSchema, resticRestoreStageSchema,
   resticBackupRequestSchema, resticSnapshotsResponseSchema, resticStatusResponseSchema, resticWorldRequestSchema, serverParamsSchema,
   resticMaintenanceRequestSchema, resticMaintenanceResponseSchema, resticExportParamsSchema, resticExportResponseSchema,
   resticExportQuarantineRequestSchema, resticExportQuarantineResponseSchema, worldImportUploadResponseSchema,
-  type ResticBackupRequest, type ResticConnectRequest, type ResticMaintenanceRequest, type ResticRestoreRequest, type ServerParams } from "@mcsm/contracts";
+  type ResticBackupRequest, type ResticConnectRequest, type ResticDisconnectRequest, type ResticMaintenanceRequest, type ResticRestoreRequest, type ServerParams } from "@mcsm/contracts";
 import type { FastifyInstance } from "fastify";
 import { isLocalAdapter } from "../adapters/contract.js";
 import type { AdapterRegistry } from "../adapters/registry.js";
@@ -64,6 +64,22 @@ export function registerResticBackupRoutes(app: FastifyInstance, options: {
       request.body.password = "";
       connecting = false;
     }
+  });
+  app.post<{ Body: ResticDisconnectRequest }>(`${base}/disconnect`, { preHandler: guard,
+    schema: { body: resticDisconnectSchema, response: { 200: resticStatusResponseSchema } } }, async (request, reply) => {
+    authentication?.assertMutation(request);
+    assertReady();
+    if (connecting) throw new DomainError(409, "OPERATION_CONFLICT", "A restic repository is connecting.");
+    if (provider) {
+      const { repositoryId, directoryIdentity } = request.body;
+      if (repositoryId !== provider.binding.repositoryId || directoryIdentity !== provider.binding.directoryIdentity) {
+        throw new DomainError(409, "BACKUP_REPOSITORY_UNAVAILABLE", "The selected restic repository changed.");
+      }
+      provider.disconnect();
+      service = undefined;
+      provider = undefined;
+    }
+    return reply.header("Cache-Control", "no-store").send({ data: status(), meta: responseMeta(request.id, clock, "local") });
   });
   app.get(`${base}/maintenance`, { schema: { response: { 200: resticMaintenanceResponseSchema } } }, async (request, reply) => {
     assertReady();

@@ -7,7 +7,7 @@ import { WorldReplacement } from './WorldReplacement';
 
 vi.mock('../api', async load => ({ ...await load<typeof import('../api')>(), api: {
   worldReplacementPlan: vi.fn(), replaceWorld: vi.fn(), verifyWorldReplacement: vi.fn(), inspectWorldReplacement: vi.fn(),
-  rollbackWorldReplacement: vi.fn(), pendingRollbackPredecessor: vi.fn(), operation: vi.fn(), worldLibrary: vi.fn()
+  rollbackWorldReplacement: vi.fn(), pendingRollbackPredecessor: vi.fn(), pendingReplacementInspection: vi.fn(), operation: vi.fn(), worldLibrary: vi.fn()
 } }));
 const uploadId = '11111111-1111-4111-8111-111111111111', operationId = '22222222-2222-4222-8222-222222222222';
 const previousId = 'worldv2-33333333-3333-4333-8333-333333333333', nextId = 'worldv2-44444444-4444-4444-8444-444444444444';
@@ -43,6 +43,8 @@ beforeEach(async () => {
   vi.mocked(api.operation).mockResolvedValue({ data: operation, meta });
   vi.mocked(api.verifyWorldReplacement).mockResolvedValue({ data: operation, meta });
   vi.mocked(api.worldLibrary).mockResolvedValue({ data: library, meta });
+  vi.mocked(api.pendingReplacementInspection).mockResolvedValue({ data: null, meta });
+  vi.mocked(api.pendingRollbackPredecessor).mockResolvedValue({ data: null, meta });
   vi.spyOn(window, 'confirm').mockReturnValue(true);
 });
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); vi.restoreAllMocks(); vi.clearAllMocks(); sessionStorage.clear(); });
@@ -139,6 +141,113 @@ it('finds server-side predecessor recovery in a new browser session and waits fo
   await screen.findByRole('button', { name: 'Verify the preceding replacement' });
   expect(screen.queryByText('Replacement history was checked.')).not.toBeInTheDocument();
   expect(api.verifyWorldReplacement).toHaveBeenCalledTimes(1);
+});
+it('verifies a committed replacement after losing the browser receipt', async () => {
+  vi.mocked(api.pendingReplacementInspection).mockResolvedValue({ data: { operationId,
+    completion: { worldId: nextId, previousWorldId: previousId, worldName: 'world' } }, meta });
+  const rendered = view('server-a', true);
+  const verify = await screen.findByRole('button', { name: 'Verify saved replacement result' });
+  expect(api.verifyWorldReplacement).not.toHaveBeenCalled();
+  expect(api.inspectWorldReplacement).not.toHaveBeenCalled();
+  fireEvent.click(verify);
+  await screen.findByText(/Replacement and the new world identity were verified/);
+  expect(api.verifyWorldReplacement).toHaveBeenCalledExactlyOnceWith('server-a', operationId);
+  expect(api.worldLibrary).toHaveBeenCalled();
+  expect(api.replaceWorld).not.toHaveBeenCalled();
+  const newOperationId = '55555555-5555-4555-8555-555555555555';
+  vi.mocked(api.replaceWorld).mockResolvedValueOnce({ data: { operation: { ...operation, id: newOperationId, state: 'queued' } }, meta });
+  vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, id: newOperationId, state: 'running' }, meta });
+  rendered.rerender(rendered.wrap('server-a', false));
+  await submit();
+  await screen.findByText(newOperationId);
+  expect(screen.queryByText(/Replacement and the new world identity were verified/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+});
+it('finds and inspects a retained replacement without a browser receipt', async () => {
+  vi.mocked(api.pendingReplacementInspection).mockResolvedValue({ data: { operationId }, meta });
+  vi.mocked(api.inspectWorldReplacement).mockResolvedValue({ data: { operationId, state: 'original-in-place',
+    originalWorldId: previousId, worldName: 'world', guardBackupId: uploadId }, meta });
+  view('server-a', true);
+  const inspect = await screen.findByRole('button', { name: 'Inspect files retained after interruption' });
+  expect(api.inspectWorldReplacement).not.toHaveBeenCalled();
+  fireEvent.click(inspect);
+  await screen.findByText(/The original world world remains in place/);
+  expect(api.inspectWorldReplacement).toHaveBeenCalledExactlyOnceWith('server-a', operationId);
+  expect(api.rollbackWorldReplacement).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem(storageKey)).toBeNull();
+});
+it('restores a discovered displaced world only after inspection and confirmation', async () => {
+  vi.mocked(api.pendingReplacementInspection).mockResolvedValue({ data: { operationId }, meta });
+  vi.mocked(api.inspectWorldReplacement).mockResolvedValue({ data: { operationId, state: 'preserved-before-install',
+    originalWorldId: previousId, worldName: 'world', guardBackupId: uploadId }, meta });
+  vi.mocked(api.rollbackWorldReplacement).mockResolvedValue({ data: { ...operation, state: 'failed', step: 'rollback-verified',
+    result: { resourceId: previousId, rollbackAvailable: false } }, meta });
+  view('server-a', true);
+  const inspect = await screen.findByRole('button', { name: 'Inspect files retained after interruption' });
+  expect(screen.queryByRole('button', { name: 'Restore the previous world' })).not.toBeInTheDocument();
+  fireEvent.click(inspect);
+  const restore = await screen.findByRole('button', { name: 'Restore the previous world' });
+  vi.mocked(window.confirm).mockReturnValueOnce(false);
+  fireEvent.click(restore);
+  expect(api.rollbackWorldReplacement).not.toHaveBeenCalled();
+  fireEvent.click(restore); fireEvent.click(restore);
+  await screen.findByText('The previous world was restored.');
+  expect(api.rollbackWorldReplacement).toHaveBeenCalledExactlyOnceWith('server-a',
+    { operationId, originalWorldId: previousId, worldName: 'world', guardBackupId: uploadId });
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  expect(sessionStorage.getItem(storageKey)).toBeNull();
+  expect(sessionStorage.getItem('lt.discoveredWorldRollback.server-a')).toBeNull();
+});
+it('refreshes the preceding replacement requirement when a completed rollback response is lost', async () => {
+  const approval = { operationId, originalWorldId: previousId, worldName: 'world', guardBackupId: uploadId };
+  vi.mocked(api.pendingReplacementInspection).mockResolvedValue({ data: { operationId }, meta });
+  vi.mocked(api.inspectWorldReplacement).mockResolvedValue({ data: { ...approval, state: 'preserved-before-install' }, meta });
+  vi.mocked(api.rollbackWorldReplacement).mockImplementationOnce(async () => {
+    vi.mocked(api.pendingReplacementInspection).mockResolvedValue({ data: null, meta });
+    vi.mocked(api.pendingRollbackPredecessor).mockResolvedValue({ data: { operationId, worldId: previousId }, meta });
+    vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, state: 'failed', step: 'rollback-verified',
+      result: { resourceId: previousId, rollbackAvailable: false } }, meta });
+    throw new Error('Response lost');
+  });
+  view('server-a', true);
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect files retained after interruption' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Restore the previous world' }));
+  await screen.findByText('The previous world was restored.');
+  await screen.findByRole('button', { name: 'Verify the preceding replacement' });
+  expect(api.verifyWorldReplacement).not.toHaveBeenCalled();
+  expect(api.rollbackWorldReplacement).toHaveBeenCalledExactlyOnceWith('server-a', approval);
+});
+it('resumes a discovered rollback after a lost response and a remount', async () => {
+  const approval = { operationId, originalWorldId: previousId, worldName: 'world', guardBackupId: uploadId };
+  vi.mocked(api.pendingReplacementInspection).mockResolvedValue({ data: { operationId }, meta });
+  vi.mocked(api.inspectWorldReplacement).mockResolvedValue({ data: { ...approval, state: 'preserved-before-install' }, meta });
+  vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, state: 'interrupted', step: 'recovery-required', result: null }, meta });
+  vi.mocked(api.rollbackWorldReplacement).mockRejectedValueOnce(new Error('Response lost'));
+  const first = view('server-a', true);
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect files retained after interruption' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Restore the previous world' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('An unknown error occurred');
+  first.unmount();
+  vi.mocked(api.pendingReplacementInspection).mockResolvedValue({ data: null, meta });
+  vi.mocked(api.rollbackWorldReplacement).mockResolvedValue({ data: { ...operation, state: 'failed', step: 'rollback-verified',
+    result: { resourceId: previousId, rollbackAvailable: false } }, meta });
+  view('server-a', true);
+  const resume = await screen.findByRole('button', { name: 'Resume the previous rollback' });
+  await waitFor(() => expect(resume).toBeEnabled());
+  expect(api.rollbackWorldReplacement).toHaveBeenCalledTimes(1);
+  fireEvent.click(resume);
+  await screen.findByText('The previous world was restored.');
+  expect(api.rollbackWorldReplacement).toHaveBeenLastCalledWith('server-a', approval);
+});
+it('reports the original world still in place and keeps the rollback action unavailable', async () => {
+  vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, state: 'interrupted', step: 'recovery-required', result: null }, meta });
+  vi.mocked(api.inspectWorldReplacement).mockResolvedValue({ data: { operationId, state: 'original-in-place',
+    originalWorldId: previousId, worldName: 'world', guardBackupId: uploadId }, meta });
+  view(); await submit();
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect files retained after interruption' }));
+  await screen.findByText(/The original world world remains in place.*Recovery is still required/);
+  expect(screen.queryByRole('button', { name: 'Restore the previous world' })).not.toBeInTheDocument();
+  expect(api.rollbackWorldReplacement).not.toHaveBeenCalled();
 });
 it('confirms a rollback once and reads back the original world even when the response is lost', async () => {
   vi.mocked(api.operation).mockResolvedValue({ data: { ...operation, state: 'interrupted', step: 'recovery-required', result: null }, meta });

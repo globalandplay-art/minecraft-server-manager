@@ -67,7 +67,7 @@ export function WorldsBackupsWorkspace({ server, initialTab }: { server: Server 
       case 'schedule':
         return <>
           {resticSupported ? <ResticBackups serverId={server.server.id} stopped={false} section="repository" /> : null}
-          <BackupSchedule serverId={server.server.id} resticSupported={resticSupported} />
+          <BackupSchedule serverId={server.server.id} resticSupported={resticSupported} status={server.status} />
           <BackupRetention serverId={server.server.id} />
           <p className="muted">{t('worldwork.hotBackupPending')}</p>
         </>;
@@ -328,11 +328,12 @@ export function BackupsPage({ server, embedded = false, onLegacyStage, onInspect
       <div className="page-stack"><p role="alert">{stageErrorKey ? t(stageErrorKey) : errorMessage(stageLegacy.error)}</p>
         {onInspectStaging ? <button type="button" className="button button--secondary" onClick={onInspectStaging}>{t('worldwork.backup.inspectStaging')}</button> : null}
       </div> : null}
-    {server && localWorkspace ? <WorldOperationQueue key={`backup-queue-${server.server.id}`} serverId={server.server.id} /> : null}
+    {server && localWorkspace ? <WorldOperationQueue key={`backup-queue-${server.server.id}`} serverId={server.server.id}
+      {...(server.status.recoveryRequired && server.capabilities.worlds && onInspectStaging ? { onInspectWorldRecovery: onInspectStaging } : {})} /> : null}
     {embedded && server?.server.type === 'vanilla' ?
       <BackupSchedule key={`schedule-history-${server.server.id}`} serverId={server.server.id} historyOnly /> : null}
     {!embedded && server && list.data?.meta.mode === 'local' ? <BackupSchedule key={`schedule-${server.server.id}`} serverId={server.server.id}
-      resticSupported={server.server.type === 'vanilla' && server.server.minecraftVersion === '26.3'} /> : null}
+      resticSupported={server.server.type === 'vanilla' && server.server.minecraftVersion === '26.3'} status={server.status} /> : null}
     {!embedded && server && list.data?.meta.mode === 'local' ? <BackupRetention key={`retention-${server.server.id}`} serverId={server.server.id} /> : null}
     <section className="resource-card backup-create">
       <div className="resource-card__heading"><h2><DatabaseBackup size={19} /> {t('worldwork.backup.title')}</h2></div>

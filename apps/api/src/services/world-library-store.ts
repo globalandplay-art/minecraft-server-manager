@@ -1588,22 +1588,24 @@ export class WorldLibraryStore {
   /** Only after physical completion and committed journal publication. A crash
    * before this publication leaves pending evidence, never an accepted prefix. */
   async completeReplacement(binding: Binding, expectedRevision: string, originalRecords: readonly TransactionJournalRecord[],
-    installed: { phase: "installed-files"; recordDigest: string; recheck: () => Promise<void> },
+    verifyInstalled: () => Promise<{ phase: "installed-files"; recordDigest: string; recheck: () => Promise<void> }>,
     afterPublish?: () => Promise<void>): Promise<string> {
     const records = structuredClone(originalRecords);
     const initial = await this.exclusive(() => this.read(binding));
-    if (!initial) throw unsafe();
+    if (!initial || initial.revision !== expectedRevision) throw unsafe();
     const history = this.transitionHistory(initial, records).records, last = history.at(-1);
     const value = last?.intent.worldReplacement;
-    if (!last || last.schemaVersion !== 13 || !value?.approval || installed.phase !== "installed-files" ||
+    if (!last || last.schemaVersion !== 13 || !value?.approval) throw unsafe();
+    // Construct the current physical/journal proof here under the caller's
+    // instance/upload leases, outside the catalog lock. Recheck after publishing.
+    const installed = await verifyInstalled();
+    if (installed.phase !== "installed-files" ||
         installed.recordDigest !== digest(JSON.stringify(last)) || typeof installed.recheck !== "function") throw unsafe();
-    // Caller owns instance/upload leases and verifies journal freshness and the
-    // prefix's physical history separately. Proof runs outside this store lock.
-    const verify = installed.recheck;
-    await verify();
+    const verifyPublished = installed.recheck;
     const published = await this.exclusive(async () => {
       const current = await this.read(binding), head = current ? headOf(current.record) : undefined;
-      if (!current || current.revision !== expectedRevision || ![3, 8].includes(current.record.schemaVersion) || !head || head.state !== "pending" ||
+      if (!current || current.revision !== expectedRevision || current.fileIdentity !== initial.fileIdentity ||
+          ![3, 8].includes(current.record.schemaVersion) || !head || head.state !== "pending" ||
           head.sequence !== history.length || head.transactionId !== last.transactionId || head.intentDigest !== digest(JSON.stringify(last.intent)) ||
           head.previousDigest !== digest(JSON.stringify(history.slice(0, -1))) || value.catalogId !== current.record.catalogId ||
           value.rootIdentity !== current.record.rootIdentity) throw unsafe();
@@ -1630,7 +1632,7 @@ export class WorldLibraryStore {
     });
     try {
       await afterPublish?.();
-      await verify();
+      await verifyPublished();
       await this.exclusive(async () => {
         const current = await this.read(binding);
         if (!current || current.revision !== published.revision || current.fileIdentity !== published.fileIdentity) throw unsafe();

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { cp, link, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -74,6 +75,23 @@ async function fixture(inject?: (point: string) => Promise<void>) {
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 describe("P3.2 stopped-world transactions", () => {
+  it("interrupts a world copy between chunks and keeps the source and partial staging files", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "mcsm-restore-copy-")); roots.push(root);
+    const source = path.join(root, "source"), staging = path.join(root, "staging");
+    const payload = Buffer.alloc(3 * 1024 ** 2, 0x7a);
+    await mkdir(source);
+    await writeFile(path.join(source, "level.dat"), payload);
+    const files = await restoreFiles.inventoryRestoreTree(source);
+    const staged = path.join(staging, "level.dat"), cancelled = new Error("copy cancelled");
+    await expect(restoreFiles.copyRestoreTree(source, staging, files, () => {
+      if (existsSync(staged) && statSync(staged).size > 0) throw cancelled;
+    })).rejects.toBe(cancelled);
+    const partial = await readFile(staged);
+    expect(partial.length).toBeGreaterThan(0);
+    expect(partial.length).toBeLessThan(payload.length);
+    expect(partial.equals(payload.subarray(0, partial.length))).toBe(true);
+    expect((await readFile(path.join(source, "level.dat"))).equals(payload)).toBe(true);
+  });
   it("stops restore verification during a file hash and allows a fresh full read", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "lt-restore-verify-"));
     roots.push(root);

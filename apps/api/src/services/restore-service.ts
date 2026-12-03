@@ -18,9 +18,9 @@ import { allowedWorldImportFile } from "./world-import-archive.js";
 import { BACKUP_RESTORE_STAGING_LIMITS, type WorldImportUploadService } from "./world-import-upload-service.js";
 import type { WorldLibraryStore } from "./world-library-store.js";
 import {
-  copyRestoreTree, failLayout, inventoryRestoreTree, makeRestoreDirectory, missingFile,
+  copyRestoreTree, copyRestoreTreeToStaging, failLayout, inventoryRestoreTree, makeRestoreDirectory, missingFile,
   plainRestoreDirectory, restoreCapacity, restoreFilesChecksum, safeRestorePath,
-  syncRestoreDirectory, verifyRestoreTree, writeRestoreJson, type RestoreFile
+  syncRestoreDirectory, verifyRestoreTree, verifyRestoreTreeLayout, writeRestoreJson, type RestoreFile
 } from "./restore-files.js";
 
 type Plan = RestorePlanResponse["data"];
@@ -180,7 +180,10 @@ export class RestoreService {
     }
     const root = path.join(source.directory, "payload", name);
     await plainRestoreDirectory(path.join(source.directory, "payload"));
-    await verifyRestoreTree(root, files);
+    // Legacy staging hashes the source while copying, then verifies the
+    // destination against this manifest before publishing it.
+    if (forImport) await verifyRestoreTreeLayout(root, files);
+    else await verifyRestoreTree(root, files);
     const actualVersion = await readWorldVersion(root);
     if (actualVersion === null || actualVersion !== m.minecraftVersion) throw new DomainError(409, "VERSION_INCOMPATIBLE", "备份版本无法可靠确认", "backup-version-unavailable");
     return { ...source, root, files };
@@ -208,9 +211,10 @@ export class RestoreService {
       return async target => {
         admit();
         await restoreCapacity(path.dirname(target), source.manifest.sizeBytes);
-        await copyRestoreTree(source.root, target, source.files);
+        await copyRestoreTreeToStaging(source.root, target, source.files);
         await this.#stopped(adapter);
         admit();
+        return source.files;
       };
     }, { engine: "legacy", backupId });
   }

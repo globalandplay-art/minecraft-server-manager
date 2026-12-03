@@ -881,7 +881,7 @@ export class OperationService {
                 record.intent.worldReplacement!.worldId === item.worldId &&
                 createHash("sha256").update(JSON.stringify(record)).digest("hex") === item.recordDigest))) throw fail();
         };
-        await proof.recheck(); await verifyJournal();
+        await proof.recheck();
         const expected = await this.#mutate(async () => {
           assertActive();
           admission();
@@ -927,9 +927,10 @@ export class OperationService {
           }
           return expected;
         });
-        // Receipt persistence is not enough: retain all gates until the last
-        // awaited current-state and journal proof succeeds under both leases.
-        await proof.recheck(); await verifyJournal();
+        // Receipt persistence is not enough: verify the files under both
+        // leases and re-read the journal under the operation mutation lock
+        // before allowing the receipts to become visible as terminal.
+        await proof.recheck();
         await this.#mutate(async () => {
           assertActive();
           admission(); this.assertRegistered(serverId); assertCauses();

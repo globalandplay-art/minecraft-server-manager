@@ -20,10 +20,11 @@ assert.equal(process.argv[2], "--execute");
 const repeatRestore = process.argv[4] === "--repeat-restore";
 const legacyQueue = process.argv[4] === "--legacy-queue";
 const legacyStage = process.argv[4] === "--legacy-stage";
+const scheduled = process.argv[4] === "--scheduled";
 const freshProcess = repeatRestore && process.argv[5] === "--fresh-process";
 const interruptRecovery = freshProcess && process.argv[6] === "--interrupt-recovery";
 const interruptMove = repeatRestore && process.argv[5] === "--interrupt-world-move";
-assert(process.argv.length === (interruptRecovery ? 7 : freshProcess || interruptMove ? 6 : repeatRestore || legacyQueue || legacyStage ? 5 : 4));
+assert(process.argv.length === (interruptRecovery ? 7 : freshProcess || interruptMove ? 6 : repeatRestore || legacyQueue || legacyStage || scheduled ? 5 : 4));
 if (interruptMove) assert(process.send, "Run the world-move fixture through its owned-process harness");
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 const artifact = path.resolve(process.argv[3]);
@@ -161,7 +162,7 @@ async function open(withStorage = false) {
       await new Promise(() => {});
     };
   }
-  app = buildApp({ mode: "local", adapters, managerRoot, backupSchedulerTimers: false,
+  app = buildApp({ mode: "local", adapters, managerRoot, backupSchedulerTimers: withStorage && scheduled,
     ...(withStorage ? { operationStore: new JsonOperationStore(managerRoot), transactionJournal: journal,
       activeWorldState: new ActiveWorldStateStore(managerRoot, adapters), worldReplacementExecution: true, resticExecutable: artifact } : {}) });
   await app.ready();
@@ -201,6 +202,55 @@ async function stop() {
   assert.deepEqual(await last.close, { code: 0, signal: null });
   assert.match(last.output, /Saving (?:chunks|worlds)|All dimensions are saved/u);
   assert.doesNotMatch(last.output, /Failed to save|Could not save|A crash report has been saved/iu);
+}
+
+async function verifyScheduledRestic() {
+  const { repositoryId, directoryIdentity } = await request("/api/v1/restic", { directory: repository, password, initialize: true });
+  const { activeWorldId: worldId } = await request(`${base}/world-library`);
+  assert(worldId && repositoryId && directoryIdentity);
+  const world = path.join(server, "world");
+  const original = restoreFilesChecksum(await inventoryRestoreTree(world));
+  const { operation: manual } = await request(`${base}/restic/snapshots`, { worldId });
+  const manualId = (await waitForOperation(() => request(`/api/v1/operations/${manual.id}`))).result.resourceId;
+  const schedule = `${base}/backup-schedule`;
+  const previous = await request(schedule);
+  const saved = await request(schedule, { revision: previous.revision, settings: { ...previous.settings,
+    enabled: true, timezone: "UTC", intervalMinutes: 1, resticRetainCount: 1,
+    restic: { worldId, repositoryId, directoryIdentity } } });
+  assert(saved.nextSlot);
+  const completed = async count => {
+    const deadline = performance.now() + 100_000;
+    while (performance.now() < deadline) {
+      const { runs } = await request(schedule);
+      const automatic = runs.filter(run => run.intervalMinutes === 1 && run.state === "succeeded" && run.resticRetention?.state === "completed");
+      if (automatic.length >= count) return automatic;
+      assert(!runs.some(run => run.state === "failed" || run.state === "interrupted" || run.state === "skipped"),
+        JSON.stringify(runs.map(({ state, code }) => ({ state, code }))));
+      await delay(1000);
+    }
+    throw new Error("SCHEDULED_RESTIC_DEADLINE");
+  };
+  const [first] = await completed(1);
+  assert.equal(first.resticRetention.removed, 0);
+  const [second, earlier] = await completed(2);
+  assert.equal(earlier.id, first.id);
+  assert.equal(second.resticRetention.removed, 1);
+  const results = await Promise.all([first, second].map(run => request(`/api/v1/operations/${run.operationId}`)));
+  const [removedId, keptId] = results.map(result => result.result.resourceId);
+  assert.equal(new Set([manualId, removedId, keptId]).size, 3);
+  const current = await request(schedule);
+  await request(schedule, { revision: current.revision, settings: { ...current.settings, enabled: false } });
+  const { items } = await request(`${base}/restic/snapshots?worldId=${encodeURIComponent(worldId)}`);
+  assert.equal(items.length, 2);
+  assert(items.some(item => item.snapshotId === manualId && item.origin === "manual"));
+  assert(items.some(item => item.snapshotId === keptId && item.origin === "automatic"));
+  assert(!items.some(item => item.snapshotId === removedId));
+  assert.equal(restoreFilesChecksum(await inventoryRestoreTree(world)), original);
+  assert.equal(launches.length, 1);
+  await assertSourceIntact();
+  report.snapshots = items;
+  report.steps.push("wall-clock timer completed two restic backups of a stopped Vanilla world",
+    "retention kept the latest automatic backup and the manual snapshot; world contents unchanged");
 }
 
 async function verifyLegacyRestoreQueue() {
@@ -329,9 +379,10 @@ async function verifyFreshProcess(operationId, expectedWorldId, predecessorId) {
   assert.deepEqual(outcome, { code: 0, signal: null });
   const evidence = JSON.parse(await readFile(path.join(root, "restart-result.json"), "utf8"));
   assert.deepEqual(evidence, { pid, operationId, activeWorldId: expectedWorldId,
-    earlyStart: "RECOVERY_REQUIRED", launchAttempts: 0, closed: true });
+    earlyStart: "RECOVERY_REQUIRED", discoveredCompletion: true, launchAttempts: 0, closed: true });
   assert.notEqual(evidence.pid, process.pid);
-  report.freshProcessRecovery = { parentPid: process.pid, childPid: evidence.pid, ...outcome, earlyStart: evidence.earlyStart, launchAttempts: 0 };
+  report.freshProcessRecovery = { parentPid: process.pid, childPid: evidence.pid, ...outcome,
+    earlyStart: evidence.earlyStart, discoveredCompletion: evidence.discoveredCompletion, launchAttempts: 0 };
 }
 
 try {
@@ -341,7 +392,10 @@ try {
   report.steps.push("fresh world generated and saved");
   await app.close(); app = undefined;
   await open(true);
-  if (legacyQueue || legacyStage) {
+  if (scheduled) {
+    await verifyScheduledRestic();
+    report.result = "PASS";
+  } else if (legacyQueue || legacyStage) {
     await (legacyQueue ? verifyLegacyRestoreQueue() : verifyLegacyCatalogRestore());
     report.result = "PASS";
   } else {

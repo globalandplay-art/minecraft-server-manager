@@ -14,7 +14,7 @@ import { DomainError } from "./domain-errors.js";
 import type { OperationAdmission, OperationService } from "./operation-service.js";
 import { ServerNotFoundError } from "./server-service.js";
 import type { TransactionJournalStore } from "./transaction-journal.js";
-import { inspectVanillaWorld, readWorldRevision } from "./world-inventory-service.js";
+import { readWorldRevision, readWorldVersion } from "./world-inventory-service.js";
 import { backupDirectoryIdentity } from "./backup-identity.js";
 import { writeRestoreJson } from "./restore-files.js";
 
@@ -358,8 +358,8 @@ export class BackupService {
     await syncDirectory(serverBackupRoot);
     let stopConfirmed = !wasRunning;
     try {
-      await requireCapacity(serverBackupRoot, await estimateRoots(serverRoot, roots), this.availableBytes);
       if (wasRunning) {
+        await requireCapacity(serverBackupRoot, await estimateRoots(serverRoot, roots), this.availableBytes);
         await context.onStep("stopping");
         await adapter.stop(context);
         const afterStop = await adapter.getStatus();
@@ -422,12 +422,7 @@ export class BackupService {
         if (await backupDirectoryIdentity(snapshot.directory) !== snapshot.identity ||
           JSON.stringify((await readdir(snapshot.directory)).sort()) !== JSON.stringify(snapshot.entries)) throw unsafe("snapshot-directory-changed");
       }
-      const volume = await statfs(serverBackupRoot);
-      const freeBytes = Number(volume.bavail) * Number(volume.bsize);
-      const reserveBytes = Math.max(128 * 1024 ** 2, Math.ceil(total * 0.05));
-      if (!Number.isSafeInteger(freeBytes) || total + reserveBytes > freeBytes) {
-        throw new DomainError(507, "BACKUP_STORAGE_LOW", "可用磁盘空间不足，未开始复制", "insufficient-backup-space");
-      }
+      await requireCapacity(serverBackupRoot, total, this.availableBytes);
       const payload = path.join(staging, "payload");
       await mkdir(payload, { mode: 0o700 });
       await syncDirectory(staging);
@@ -450,7 +445,8 @@ export class BackupService {
         const output = await open(destination, "r+");
         try { await output.sync(); } finally { await output.close(); }
         const hash = createHash("sha256");
-        for await (const chunk of createReadStream(destination)) hash.update(chunk as Buffer);
+        const highWaterMark = Math.min(1024 ** 2, Math.max(1, item.sizeBytes));
+        for await (const chunk of createReadStream(destination, { highWaterMark })) hash.update(chunk as Buffer);
         const copied = await lstat(destination);
         const sourceAfterCopy = await lstat(source);
         if (!copied.isFile() || copied.isSymbolicLink() || copied.nlink !== 1 ||
@@ -482,8 +478,7 @@ export class BackupService {
         pinned: request.scope === "server-snapshot",
         createdAt: this.clock.now().toISOString(),
         minecraftVersion: adapter.plan.serverInfo.type === "vanilla"
-          ? (await inspectVanillaWorld(adapter.serverId, serverRoot, this.clock.now().toISOString()))
-            .find((world) => world.active)?.minecraftVersion.value ?? null
+          ? await readWorldVersion(path.join(payload, roots[0]!))
           : adapter.plan.serverInfo.minecraftVersion,
         serverType: adapter.plan.serverInfo.type,
         includedRoots: roots,

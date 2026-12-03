@@ -9,6 +9,35 @@ import { DomainError } from "../src/services/domain-errors.js";
 import * as restoreFiles from "../src/services/restore-files.js";
 
 describe("restic provider staging", () => {
+  it("refuses to disconnect while work is active and closes the old provider to later work", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "lt-restic-disconnect-"));
+    let release!: () => void, entered!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    try {
+      const repository = path.join(root, "repo");
+      await mkdir(repository);
+      await writeFile(path.join(repository, "config"), "fixture");
+      const run = vi.fn<ResticAdapter["run"]>(async (_repo, _password, command) => {
+        if (command === "cat") return JSON.stringify({ version: 2, id: "a".repeat(64) });
+        entered();
+        await held;
+        return "[]";
+      });
+      const provider = await ResticBackupProvider.connect({ run }, { directory: repository, storageRoot: root, protectedRoots: [] }, "fixture");
+      const world = { serverId: "test", worldId: "world" };
+      const reading = provider.list(world);
+      try {
+        await started;
+        expect(() => provider.disconnect()).toThrow(expect.objectContaining({ code: "BACKUP_REPOSITORY_LOCKED" }));
+      } finally { release(); await reading; }
+      provider.disconnect();
+      await expect(provider.list(world)).rejects.toMatchObject({ code: "BACKUP_CREDENTIAL_UNAVAILABLE" });
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it.each(["aborted", "invalid-world", "too-large", "too-many-files", "unknown-size", "low-space"] as const)("bounds staging after %s and preserves neighbouring data", async outcome => {
     const root = await mkdtemp(path.join(tmpdir(), "lt-restic-provider-"));
     const capacity = outcome === "low-space" ? vi.spyOn(restoreFiles, "restoreCapacity")

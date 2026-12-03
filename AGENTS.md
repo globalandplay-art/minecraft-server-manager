@@ -7,7 +7,9 @@ error handling and delivery speed, in that order. Apply KISS, YAGNI and DRY.
 Validate untrusted inputs and identities at the boundary. Within the same
 effective lock or transaction, reuse already verified data when its validity
 has not changed. Reuse the runtime, OperationService, world catalog, journal
-and backup services. Add checks, evidence or state only for a concrete risk.
+and backup services. Do not add speculative defensive code or duplicate
+checks. Keep the validation required at input, data-write and recovery
+boundaries.
 
 P1 issues involving world or backup loss, wrong-world writes, unauthorized
 changes, arbitrary paths, command injection or authentication bypass must be

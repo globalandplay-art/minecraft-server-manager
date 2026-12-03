@@ -1,3 +1,1010 @@
+## Worlds & Backups V2 — switch restic repositories without restarting Manager
+
+Backup settings can disconnect an idle repository, clear its session password,
+and connect another repository. The route rejects stale repository bindings
+and keeps the existing local request protection. API 48/48, Web 7/7, scoped
+lint and typecheck passed. Independent GPT-6.1 Sol High found no issues at
+the disconnect boundary. Chrome/Fastify and real restic passed one isolated
+test that connected A, switched to B, rejected stale and untrusted requests,
+and reopened A with its original configuration bytes. An earlier browser
+attempt asserted before initialization returned. The test now checks the HTTP
+response before asserting the connected view. Local evidence:
+`test-results/worlds-v2-browser-cleanup-71461a62-8004-4f03-8e14-8af07b21270a.json`.
+
+## Worlds & Backups V2 — measure the installed-world change on the isolated 515 MiB fixture
+
+The same-volume Fastify diagnostic completed backup, guarded replacement and
+explicit verification in 64.755 s. Instrumented events fell from 260 to 250
+against the previous 66.611 s run. Manager exited 0. Run-to-run variation
+limits the timing comparison. This is an HTTP diagnostic. The original
+30 s browser gate remains failed. Local report:
+`test-results/backup-515-api-timing-2026-12-02/run-8ANhbW/result.json`.
+
+## Worlds & Backups V2 — reuse the first installed-world protection check
+
+The opening installed-world proof now checks the source first and reuses the
+initial approval and protection checks. The final installed-world checks and
+the later recheck still run at their existing boundaries.
+
+Protection tests passed 63/63. The replacement service run on C: recorded
+145 failures and two skips. Five selected integration cases still hit
+`RESTORE_STORAGE_LOW` at ZIP admission when retried on C:, then passed 5/5
+on the isolated D: fixture with the same assertions. API typecheck, scoped
+ESLint and diff passed. Independent GPT-6.1 Sol High found P1/P2/P3 = 0/0/0
+for this change. The 515 MiB browser deadline was not rerun.
+
+## Worlds & Backups V2 — read restic connection status after response loss
+
+Backup settings can now re-read the Manager's repository connection
+without resending a password or initialization request. The browser
+clears the submitted password as before. Chrome/Fastify with real restic
+deliberately withheld a successful initialization response, recovered
+the connection with the new read action, then completed snapshot creation,
+export, restore staging and schedule setup. Web 5/5, typecheck, scoped
+ESLint and diff passed. Browser data was isolated and synthetic.
+Report: `test-results/worlds-v2-browser-cleanup-7f0f6683-ebf5-4beb-abfe-cf964bd81a8a.json`.
+
+The DPAPI integration failure was cross-checked against the retained
+per-call observations: four sequential PowerShell operations each took
+about 2.6 s. The helper remains outside production with its original
+5 s test failure and unresolved trust review. It was not rerun for this
+UI change.
+
+## Worlds & Backups V2 — integration regression after recovery discovery and schedule updates
+
+Web full suite passed 412/412 and Contracts passed 35/35. Full lint,
+typecheck, production build and diff passed. The build emitted the
+existing Vite large-chunk advisory. API Worlds & Backups integration
+ran 31 files: 982 passed and one Windows DPAPI round-trip timed out at
+the existing 5 s limit. The two composed Fastify app and redaction cases
+passed separately. Exit 1 and the DPAPI failure are retained. The DPAPI
+helper is still disconnected from the session-password production path.
+
+Reports: `test-results/worlds-v2-integration-api-2026-12-03.json`,
+`test-results/worlds-v2-integration-web-2026-12-03.json`, and
+`test-results/worlds-v2-integration-app-2026-12-03.json`.
+This was an affected-module API run. The old LC2 native experiments,
+online backup and the 515 MiB browser gate were not rerun.
+
+## Worlds & Backups V2 — rediscover committed recovery in a fresh Manager process
+
+The real isolated Vanilla 26.3 and restic repeated-restore acceptance now
+checks the public discovery route after an OS-process restart. With two
+committed replacements, the fresh Manager refused startup, found the
+latest committed operation through the read-only route, and still refused
+startup until explicit verification. The discovery entry cleared after
+verification. The child Manager exited normally and never launched Java.
+Across the original acceptance process, all four Vanilla runs loaded or
+saved as expected and stopped, with zero live Java children.
+
+The first invocation stopped at the restic binary path check because the
+shell reported a workspace alias. The rerun used the known canonical
+artifact path with the existing ownership check intact. Node syntax,
+scoped ESLint and diff passed.
+Reports: `test-results/restic-world-vm1Pls/result.json` and
+`test-results/restic-world-vm1Pls/restart-result.json`.
+
+## Worlds & Backups V2 — rediscover a committed replacement before final verification
+
+A fresh browser session can now find the latest eligible committed
+replacement on a gated instance and run the existing explicit verification.
+The page checks the receipt against that operation and confirms the new
+active world and retired original via the catalog. The History panel also
+links a completed but unverified task to this control. No replacement is
+resubmitted when the browser receipt is missing.
+
+API 5/5 and Web 41/41 passed. Typecheck, scoped ESLint and diff passed.
+Chrome/Fastify at 360 px cleared browser storage after commit and then
+verified from the recovered entry point. Independent GPT-6.1 Sol High
+closed one P2 (stale verification during a new request) and one P3
+(rolled-back discovery candidate), with no remaining findings.
+Reports: `test-results/replacement-committed-discovery-final-2026-12-03.json`
+and `test-results/worlds-v2-browser-cleanup-76e791f9-1bb3-4cb2-813f-a96c2a46a874.json`.
+The 515 MiB timing gate was not rerun.
+
+## Worlds & Backups V2 — open world recovery from task history
+
+An interrupted replacement with a recovery-required error now offers a
+direct link to the same instance's Import world recovery panel while that
+instance is gated. The navigation leaves inspection and rollback under
+their existing explicit controls.
+
+Web workspace and replacement tests passed 40/40. Scoped typecheck, lint
+and diff passed. Chrome/Fastify at 360 px opened recovery from task history
+after session storage was cleared, inspected the retained world, and
+read back rollback after the successful HTTP response was withheld.
+The browser used synthetic worlds, with zero Java launches.
+Reports: `test-results/world-recovery-history-2026-12-03.json` and
+`test-results/worlds-v2-browser-cleanup-41564338-22b4-4580-b877-af7217f7e5d4.json`.
+
+## Worlds & Backups V2 — verify first-replacement protection once when opening the final proof
+
+For a first replacement without earlier import or generation evidence,
+current-state verification now captures the guard and preserved world
+after the opening live-world read. That capture fully verifies both
+protected trees. Later receipt-boundary rechecks and the grouped-history
+path retain their existing checks.
+
+Replacement API targeted cases passed 22/22, including late changes,
+revoked sessions, and reconstruction. API typecheck, scoped ESLint and
+diff passed. Independent GPT-6.1 Sol High found P1/P2/P3 = 0/0/0.
+Report: `test-results/replacement-first-guard-proof-2026-12-03.json`.
+
+The same-volume 515 MiB HTTP diagnostic completed and confirmed the new
+world. Instrumented events fell from 270 to 260, removing one read of
+each of the five guard and five preserved region files. Explicit
+verification fell from 19.364 s to 16.904 s in this run. Total time was
+66.611 s versus 66.271 s because earlier phases varied. Manager exited 0.
+The 30 s browser gate remains failed and was not rerun.
+Report: `test-results/backup-515-api-timing-2026-12-02/run-EmhM8X/result.json`.
+
+## Worlds & Backups V2 — full 515 MiB timing on the December 3 candidate
+
+An isolated Fastify process on D: completed the full synthetic Legacy
+backup, staging, replacement and explicit identity verification in
+66.271 s. The world catalog was ready with the old world retired. Manager
+exit was 0. This is a direct HTTP diagnostic with an observation window;
+the unchanged strict 30 s browser gate remains failed.
+
+| Phase | Wall time | Instrumented region-file reads |
+| --- | ---: | ---: |
+| Backup, staging, plan and admission | 10.441 s | 30 |
+| Replacement admission to move phase | 9.060 s | 30 |
+| Move phase through installed-file verification entry | 11.803 s | 51 |
+| Installed-file verification and publication | 15.560 s | 64 |
+| Explicit final verification | 19.364 s | 80 |
+
+Publication and confirmation account for 34.924 s combined. Confirmation
+opens each of the five large regions four times in each of the guard,
+preserved world, retained upload and live world. This gives a concrete
+target for revisiting the repeated proof passes across publication and
+receipt settlement. The previous 84.576 s run used the C: fixture, so the
+timing difference cannot be assigned solely to source changes. The new run
+recorded 270 instrumented events versus 330 previously.
+Report: `test-results/backup-515-api-timing-2026-12-02/run-5H54tS/result.json`.
+
+## Worlds & Backups V2 — real scheduled backups and retention on Vanilla 26.3
+
+The isolated `restic-world.mjs --scheduled` acceptance generated and
+normally stopped a real Vanilla 26.3 world. A manual restic snapshot was
+created, then the real Fastify Manager's wall-clock timer took two automatic
+snapshots at 03:20 and 03:21 UTC using a one-minute interval. Retention set
+to one removed only the older automatic snapshot. The newer automatic
+snapshot and the manual one remained. World bytes and the verified source
+inputs were unchanged. The test disabled its schedule, closed the Manager
+and left zero live Java children.
+
+This verifies the stopped-world timer and retention flow. Browser timing
+for 515 MiB replacement and online backup remain outside this evidence.
+Node syntax, scoped ESLint and diff passed.
+Report: `D:/LT-Codex-Worlds-V2-Test-2026-11-27/restic-world-WDOCrp/result.json`.
+
+## Worlds & Backups V2 — show the next scheduled backup time
+
+Enabled daily and interval plans now show their next scheduled local date
+and time with the saved time zone. The API derives it from the same saved
+anchor and daily claim history the scheduler uses. Reading the preview
+does not claim a slot, submit a backup, or change persisted settings.
+The time is a schedule preview. The scheduler can still skip a slot when
+the Manager or backup prerequisites are unavailable.
+
+API schedule 38/38, Web schedule 14/14 and Contracts 35/35 passed.
+Typecheck, scoped ESLint and diff passed. Chrome/Fastify with real restic
+verified the next slot after saving a 30-minute schedule, using an isolated
+synthetic world. Reports: `test-results/backup-next-slot-api-2026-12-03.json`
+and `test-results/worlds-v2-browser-cleanup-270e5a63-062c-45fa-ba5e-063f3b23c539.json`.
+
+## Worlds & Backups V2 — explain what blocks an enabled backup schedule
+
+Backup settings now reports a disconnected or mismatched restic repository,
+an unavailable target world, or a runtime that must stop. It also shows a
+registered instance's pending recovery for enabled schedules. These hints
+reflect the saved configuration. Editing the repository binding keeps its
+warning visible until the new setting is saved.
+
+Web integration tests passed 32/32, with four focused cases rerun after
+correcting an exact-optional-property type error in the test helper.
+Final Web typecheck, scoped ESLint and diff passed. Chrome/Fastify with
+real restic passed explicit repository rebinding and verified that the
+warning appeared, remained during editing, and cleared after saving.
+Reports: `test-results/backup-saved-readiness-2026-12-03.json` and
+`test-results/worlds-v2-browser-cleanup-6a6783f7-f269-46b0-a48e-75782d90d2a0.json`.
+
+## Worlds & Backups V2 — show the saved schedule and retain unsaved settings on reload errors
+
+Backup settings now summarizes the saved engine and cadence in all three
+languages, separately from the draft form. The schedule and Legacy retention
+forms discard their drafts only after a successful explicit reload. A failed
+read keeps the entered schedule or limits available.
+
+Web tests passed 32/32. The first run was 30/32 because the simulated
+transient errors retried and succeeded instead of reproducing a failed
+reload. The final fixtures used a rejected read that the existing client
+does not retry. Scoped typecheck, ESLint and diff passed. Chrome/Fastify used
+real restic and isolated synthetic worlds to create, export and stage a
+snapshot and verified the saved 30-minute schedule summary. No Java ran.
+Reports: `test-results/backup-saved-settings-2026-12-03.json`,
+`test-results/backup-saved-settings-final-2026-12-03.json`,
+and `test-results/worlds-v2-browser-cleanup-069962d3-f295-4fd7-8f2b-d4cc83ed22d4.json`.
+The 515 MiB browser timing gate was not rerun.
+
+## Worlds & Backups V2 — refresh remaining recovery after a lost rollback response
+
+When a rediscovered rollback is confirmed by either the POST response or a
+fresh matching operation receipt, the page refreshes the instance, world
+catalog, and predecessor discovery. If a preceding replacement still needs
+verification, its existing explicit action appears without reloading;
+the page does not resend rollback or clear any server recovery gate.
+
+Web replacement tests passed 21/21, including a lost response followed by
+discovery of a pending predecessor. Scoped Web typecheck, ESLint and diff
+passed. Chrome/Fastify passed the 360 px rollback with its successful HTTP
+response deliberately withheld from the page, and the separate
+predecessor-rediscovery case passed. Both used isolated synthetic worlds.
+Reports: `test-results/worlds-v2-browser-cleanup-f76c5d5b-4dee-4ca8-b169-9a1796bac8c4.json`
+and `test-results/worlds-v2-browser-cleanup-2e0ed4d8-0342-48ff-bf64-a1ea2a95ee95.json`.
+The 515 MiB browser timing gate was not rerun.
+
+## Worlds & Backups V2 — rediscover and resume a displaced-world rollback
+
+After browser session data is lost, the import page finds a uniquely
+interrupted replacement at the old-world-preserved checkpoint. The user
+inspects the files through the existing endpoint and explicitly confirms the
+existing protected rollback. An original-in-place result continues to offer
+inspection only. The browser saves the instance-scoped rollback approval
+before submitting, reads the known operation on reload, and resumes only
+after a fresh matching interrupted receipt and user confirmation.
+
+API 4/4 and Web 20/20 passed. Chrome/Fastify synthetic browser cases passed
+at 360, 768 and 1440 px. The 360 px scenario cleared session storage before
+inspection and completed rollback. The first Web run failed on the fixture
+expecting a raw transport message instead of the localized error. The
+corrected test asserts the displayed error and explicit remount/resume.
+The initial independent GPT-6.1 Sol High review found one P2 for missing
+resume after reload. The final independent review closed it with no remaining
+P1/P2/P3 findings. Typecheck, scoped ESLint and diff passed.
+Reports: `test-results/replacement-displaced-discovery-2026-12-03.json`,
+`test-results/worlds-v2-browser-cleanup-898d3cae-8648-42b9-a493-ea2ab5c81207.json`.
+No Java ran in this browser fixture. The 515 MiB timing gate remains open.
+
+## Worlds & Backups V2 — reuse the guard copy's live-content check
+
+Before guard publication the executor checks the original directory and
+layout and verifies the full guard against the approved bytes. It omits the
+additional live-world hash at this point. Full live-content verification
+still runs before the original directory moves. A same-length external
+change after copying can leave a published guard of the approved original,
+and the move remains blocked.
+
+Nine focused API tests, API typecheck, scoped ESLint and diff passed.
+Independent GPT-6.1 Sol High found P1/P2/P3 = 0/0/0.
+Report: `test-results/replacement-guard-publish-layout-2026-12-03.json`.
+
+The unchanged 515 MiB Chrome test on D: again hit 30 s before the verify
+button. HTTP staging, plan and admission took 3.328 s, 2.695 s and 2.654 s.
+After transaction intent, guard verification took 3.579 s and the first
+move intent was reached in 9.575 s. The previous candidate reached that
+intent in 9.930 s, so the individual read removals have not materially
+changed the observed first-move timing. The original directory remained
+in place, recovery remained required and the Manager closed with zero Java
+attempts. Future performance work should assess the complete sequence
+through staging, both moves, publication and explicit verification before
+another isolated read removal or timing rerun.
+Trace: `test-results/worlds-v2-replacement-browser-321cf531-430b-484b-b4b3-6c6f3dd85a6b-artifacts`.
+Shutdown: `D:/LT-Codex-Worlds-V2-Test-2026-11-27/worlds-v2-replacement-browser-nFwPDD/closed.json`.
+
+## Worlds & Backups V2 — reuse the upload inventory when claiming a replacement
+
+Replacement now claims the upload using the inventory already verified under
+the upload lease. The claim still checks ownership, layout, revision and
+version. The staging copy checks file contents against the approved inventory
+before either move. Other upload claim callers continue using full validation.
+Same-length mutations before claim and after guard publication both stopped
+in private staging with the original world in place and recovery required.
+
+15 focused API tests passed. API typecheck, scoped ESLint and diff passed.
+Independent GPT-6.1 Sol High found P1/P2/P3 = 0/0/0.
+Ordinary Chrome/Fastify Legacy restore passed in 5.7 s. Fresh isolated
+Vanilla 26.3 passed Legacy staging, guarded replacement and restored-world
+load/save/stop. All three Java runs exited, with zero live children.
+Reports: `test-results/replacement-copy-inventory-2026-12-03.json`,
+`test-results/worlds-v2-replacement-browser-mZZ6DT/closed.json`, and
+`D:/LT-Codex-Worlds-V2-Test-2026-11-27/restic-world-6ubbWp/result.json`.
+This change removes one complete upload read at claim time. The 515 MiB
+timing gate remains open and was not rerun for this change.
+
+## Worlds & Backups V2 — read the installed world once per publication check
+
+The installed-file proof reads the target after checking the retained upload,
+approval snapshots, protection and stopped runtime. It skips the earlier
+full target read inside that same proof. The final byte, claim, control and
+directory checks still run before and after catalog publication.
+
+Replacement and protection API suites passed 209/209. API typecheck, scoped
+ESLint and diff passed. Independent GPT-6.1 Sol High found P1/P2/P3 = 0/0/0.
+Report: `test-results/replacement-installed-once-2026-12-03.json`.
+
+The unchanged 515 MiB Chrome acceptance on D: exceeded 30 s waiting for
+the verification button. At shutdown the journal was recovery-required at
+`replacement-displace-intent`, 9.930 s after intent creation. Guard
+verification was recorded at 6.480 s and staging at 9.900 s. The active
+world was still in place. This run did not reach the changed publication
+path. The Manager closed, with zero Java attempts.
+Trace: `test-results/worlds-v2-replacement-browser-da062665-2a45-46e1-88ea-6c285539f510-artifacts`.
+Shutdown: `D:/LT-Codex-Worlds-V2-Test-2026-11-27/worlds-v2-replacement-browser-lJxw6W/closed.json`.
+
+## Worlds & Backups V2 — avoid rehashing live regions before catalog reservation
+
+Replacement checks the world directory identity, file paths and sizes before
+reserving the catalog. The guard copy checks exact bytes against the approved
+inventory. Added files are still rejected before reservation. A same-length
+change during snapshot preparation is rejected before a guard is published
+or the world moves, with recovery evidence retained.
+
+Final focused API tests 4/4, API typecheck, scoped ESLint and diff passed.
+Independent GPT-6.1 Sol High found P1/P2/P3 = 0/0/0. The ordinary Legacy restore
+passed in Chrome against Fastify in 5.7 s with synthetic data. Reports:
+`test-results/replacement-pre-reservation-layout-2026-12-03.json` and
+`test-results/worlds-v2-replacement-browser-9j226F/closed.json`.
+This removes one full read of the existing world before reservation.
+The 515 MiB timing gate remains open and was not rerun.
+
+## Worlds & Backups V2 — find a pre-move interruption from a new browser session
+
+The import page can find one interrupted replacement after browser session
+storage is cleared. Discovery returns its operation ID. The existing explicit
+inspection checks the retained files and keeps the recovery lock in place.
+The API passed five focused tests and Web passed 18. Typecheck, scoped
+ESLint and diff passed. Independent GPT-6.1 Sol High found P1/P2/P3 = 0/0/0
+in the discovery change. The 360 px real UI and Fastify case passed in 3.8 s
+with small synthetic world files. The initial browser run failed because
+the request passed a wrapper object instead of its abort signal. The passing
+run used the corrected call with the same assertion and deadline.
+Reports: `test-results/replacement-inspection-discovery-2026-12-03.json`,
+`test-results/worlds-v2-replacement-browser-8a032377-f7bd-4acc-8001-ca7477aa6f65.json`.
+The 515 MiB timing case was not rerun for this change.
+
+## Worlds & Backups V2 — reopen a pre-move interruption in a separate Manager
+
+A new Node process reopened the isolated synthetic fixture left by the
+360 px browser case, using the real Fastify app and persisted operation
+store. Inspection reported `original-in-place`; startup returned
+`RECOVERY_REQUIRED` and rollback returned HTTP 409. No Java was
+attempted. The journal, catalog and original world bytes were unchanged,
+and the Manager closed normally.
+
+The first probe incorrectly expected the operation receipt to remain
+byte-identical across startup. Startup updates the interrupted receipt to
+`physical-recovery-required`. The corrected probe captured the receipt
+after startup and verified that inspection and the rejected requests did
+not change it. Report:
+`test-results/replacement-original-in-place-reopen-2026-12-03.json`.
+
+## Worlds & Backups V2 — browser inspection survives a refresh
+
+Chrome at 360 px passed the first-move interruption flow in 3.8 s. The
+browser submitted the replacement, refreshed, and obtained
+`original-in-place` for the same world through the actual Fastify route.
+It displayed that recovery was still required, offered no rollback button,
+and stayed within the viewport. The isolated Manager closed cleanly with
+zero Java attempts. Its journal remained recovery-required at
+`replacement-displace-intent`. The fixture seeded a small staged world via
+the real staging service, independently of ZIP upload.
+Report: `test-results/worlds-v2-replacement-browser-637824b3-50b1-4d6a-8196-64245a4803f0.json`.
+Scoped ESLint and diff passed. The 515 MiB timing gate remains open.
+
+## Worlds & Backups V2 — inspect interruption before the first move
+
+Replacement inspection can now report `original-in-place` at the exact
+first-move intent when the original directory and its contents remain at the
+active path. It reuses the existing guard, stage, upload, controls and
+pending-catalog verifiers. The page reports that recovery remains required
+and suppresses rollback for this state. Rollback and startup remain gated.
+
+Three focused API tests, 17 Web replacement tests, 35 Contracts tests,
+full typecheck, scoped ESLint and diff passed. Independent GPT-6.1 Sol High
+review found P1/P2/P3 = 0/0/0. The retained 515 MiB synthetic timeout fixture
+returned `original-in-place` through the read-only verifier, with journal
+bytes unchanged and no Java launch. This was not a timed browser run.
+Reports: `test-results/replacement-original-in-place-2026-12-03.json`
+and `test-results/replacement-original-in-place-retained-2026-12-03.json`.
+
+## Worlds & Backups V2 — reuse the full read before catalog reservation
+
+After catalog reservation, replacement rechecks the stopped runtime,
+control and journal records, directory identities and reserved catalog.
+It omits a second full live-tree scan before guard copying. Copying still
+checks approved hashes, and full live and guard checks remain before
+publication. Same-size content corruption and an unlisted file added
+after reservation both leave the original world intact, prevent guard
+publication and keep recovery required. The claim and private staging
+remain as failure evidence.
+
+Nine focused tests on D:, API typecheck, scoped ESLint, diff and independent
+GPT-6.1 Sol High review passed (P1/P2/P3 = 0/0/0). Report:
+`test-results/replacement-post-reservation-2026-12-02.json`.
+The new candidate passed isolated real Vanilla 26.3 Legacy staging,
+guarded restore and restored-world load/save/stop. Three Java runs exited.
+Report: `D:/LT-Codex-Worlds-V2-Test-2026-11-27/restic-world-gNNxUl/result.json`.
+The original 515 MiB browser gate remains open.
+
+## Worlds & Backups V2 — verify staged upload bytes during replacement copy
+
+The replacement staging step checks upload ownership, claim, revision,
+version and actual file layout using the prior verified inventory.
+The existing streaming copy checks every source hash and verifies the
+destination. Both directory moves retain full retained-source verification.
+A same-size gzip header mutation preserves the readable Minecraft version
+but fails during copying, before a staged-world checkpoint or displacement.
+Seven focused tests, API typecheck, scoped ESLint, diff and independent
+GPT-6.1 Sol High review passed (P1/P2/P3 = 0/0/0). Report:
+`test-results/replacement-staging-source-2026-12-02.json`.
+Both complete replacement and protection suites passed on D: (206/206).
+Report: `test-results/replacement-integrated-d-2026-12-02.json`.
+An isolated real Vanilla 26.3 Legacy restore on D: passed staging,
+guarded replacement and restored-world load/save/stop. Three Java runs,
+zero owned Java processes left live. Report:
+`D:/LT-Codex-Worlds-V2-Test-2026-11-27/restic-world-SKmqwW/result.json`.
+
+The original 515 MiB browser test exceeded 30 s on the D: isolated volume
+with sufficient capacity. Trace HTTP times: staging 3.256 s, plan 2.563 s,
+admission 2.731 s. The Manager closed cleanly at
+`replacement-displace-intent`. Read-only hashes matched the original
+world, pinned guard and incoming stage. The original directory had not been
+moved, and the journal still required recovery. No Java launch or forced
+cleanup occurred. Report and audit:
+`test-results/worlds-v2-replacement-browser-fd6069f2-e361-4719-9d74-31ad5a60b11f.json`
+and `test-results/replacement-timeout-d-audit-2026-12-02.json`.
+The D: journal measured 4.471 s from upload claim to verified guard
+and 4.417 s from guard manifest verification to staged world.
+
+## Worlds & Backups V2 — browser recovery after a lost staging response
+
+The test fixture preloads one unrelated small stage through the real
+staging service, with a synthetic restic source identifier. This preserves
+the occupied-slot precondition without reserving maximum ZIP upload space
+for unrelated setup. The test and the production checks are unchanged.
+
+Chrome passed the legacy lost-response scenario in 3.3 s. The browser
+found the exact staged upload from the first request, sent only one
+mutation request, and retained the original active world. The Manager and
+owned browser fixture closed with zero Java attempts and no forced
+cleanup. ESLint and diff passed. Report:
+`test-results/worlds-v2-replacement-browser-0e505e13-ae73-4309-9d14-b5ee2d2d89b8.json`.
+The 515 MiB browser deadline remains open.
+
+## Worlds & Backups V2 — integrated candidate timed browser and build checks
+
+The unchanged 515 MiB Chrome acceptance still exceeded the 30 s limit.
+This candidate completed backup, staging and pinned guard publication.
+It reached `replacement-displace-intent` before clean Manager shutdown.
+A read-only digest audit matched the live world and pinned guard to the
+approved content and the staged tree to the intended import. The live
+directory never moved and the journal remained `RECOVERY_REQUIRED`.
+No Java launch or forced cleanup occurred. Report and audit:
+`test-results/worlds-v2-replacement-browser-ca5bd67e-5089-4940-86cc-9b37c775bd8c.json`
+and `test-results/worlds-v2-replacement-browser-gmEgmL/timeout-evidence-audit.json`.
+
+Full lint and typecheck passed. Full build initially failed because Vite
+used the Windows workspace alias as its build root while the entry point
+resolved to the canonical path. The Web config now uses its existing
+module-relative root. The unmodified full build command then passed, with
+the existing large JavaScript chunk advisory. Scoped lint on the Web config
+and diff passed. Web 399/399 and Contracts 35/35 passed.
+
+The ordinary Legacy browser test then passed in 5.4 s after removing an
+unrelated preseeded ZIP from that test's fixture mode. Its first setup had
+correctly rejected the unused ZIP reservation at 1.43 GiB free. The
+lost-response mode asserts a preexisting ZIP slot. A trial that removed
+its seed failed that assertion, so its original setup is preserved.
+No assertion, production capacity check or timeout was changed.
+
+## Worlds & Backups V2 — verify guard bytes just before publication
+
+Replacement hashes the complete guard at the end of private staging, then
+checks that the published directory object and manifest match the staging
+objects across the same-volume rename. Publication no longer immediately
+hashes the same payload again. Full guard content checks remain before
+displacement, installation and commit. A fault changes a published guard
+during staging and verifies that the original world is not moved and the
+recovery gate remains in force.
+
+44 targeted API tests, API typecheck, scoped ESLint, diff and independent
+GPT-6.1 Sol High review passed (P1/P2/P3 = 0/0/0).
+Report: `test-results/replacement-guard-publish-2026-12-02.json`.
+Isolated real Vanilla 26.3 Legacy staging, guarded replacement, and
+restored-world load/save/stop passed. All three Java runs exited.
+Report: `test-results/restic-world-BQpLtG/result.json`. The 515 MiB
+browser gate remains open and was not rerun for this change.
+
+## Worlds & Backups V2 — check first-replacement contents once per recheck
+
+On a first replacement without predecessor, generation or import history,
+the recovery recheck verifies the current catalog, stopped runtime and
+directory binding first. It compares the full live tree after reading the
+retained source and guard, before the closing journal check. Histories
+with predecessors, generation or imports retain their existing flow.
+21 affected API tests, API typecheck, scoped ESLint, diff and independent
+GPT-6.1 Sol High review passed (P1/P2/P3 = 0/0/0). Report:
+`test-results/replacement-closing-live-2026-12-02.json`.
+The new candidate passed the isolated real Vanilla 26.3 Legacy restore,
+recovery confirmation and restored-world load, save and stop. All three
+Java runs exited. Report: `test-results/restic-world-eqZI8V/result.json`.
+The original large-world browser timing gate was not rerun here.
+
+A read-only chunk-size diagnostic used the same five 103 MiB region
+files, with four alternating rounds per size. Median SHA-256 scan times
+were 1,181.5 ms (1 MiB), 1,201 ms (4 MiB) and 1,202.5 ms (8 MiB). All
+digests agreed. The 1 MiB production buffer remains.
+Report: `test-results/restore-hash-chunk-timing-2026-12-02.json`.
+
+## Worlds & Backups V2 — hash the Legacy source during staging copy
+
+Legacy staging checks the source tree's paths and sizes up front, then
+hashes its contents while copying. The receiving service still compares
+the destination with the original backup manifest before publication.
+Direct restore and recovery retain their full source-content checks.
+Unlisted files fail before allocating an upload. Same-length corruption
+fails during the copy, leaves an unpublished failed stage, and preserves
+the live world.
+
+132 affected API tests passed, including the HTTP regressions.
+API typecheck, scoped ESLint, diff and independent GPT-6.1 Sol High review
+passed (P1/P2/P3 = 0/0/0). Reports:
+`test-results/legacy-stage-layout-2026-12-02.json` and
+`test-results/legacy-stage-layout-http-2026-12-02.json`.
+An isolated Vanilla 26.3 Legacy backup and guarded restore passed. The
+restored world loaded, saved and stopped. All three Java runs exited.
+Report: `test-results/restic-world-usfKOq/result.json`.
+The 515 MiB HTTP staging diagnostic completed with five source and five
+destination region reads, down from ten each in the earlier full-flow
+diagnostic. Isolated staging took 4.406 s versus 5.406 s in those individual
+runs. The comparison includes the earlier destination scan change.
+Report: `test-results/backup-515-api-timing-2026-12-02/run-15YlD5/result.json`.
+The diagnostic stopped after staging. The original browser gate remains
+open.
+
+## Worlds & Backups V2 — one capacity estimate for stopped servers
+
+Legacy backup skips the second directory estimate when the server is
+already stopped. It still checks free space against the actual inventory
+before creating the payload, using the same reserve calculation. An
+initially running server retains the extra capacity check immediately
+before stop. The new test simulates space running out after admission.
+No payload is created or listed, and the journal retains recovery-required.
+
+Backup and export tests 61/61, API typecheck, scoped ESLint, diff and
+independent GPT-6.1 Sol High review passed (P1/P2/P3 = 0/0/0).
+Report: `test-results/legacy-capacity-2026-12-02.json`.
+No Minecraft run or new timed 515 MiB browser run was made for this change.
+
+## Worlds & Backups V2 — read the backup version from its own payload
+
+Legacy Vanilla backup now gets its Minecraft version from the copied
+`level.dat`. It no longer inventories the live world for that one value.
+The regression changes the live `level-name` after backup intent, then
+verifies that the manifest version and copied bytes still describe the
+selected world. Backup and export tests 60/60, API typecheck, scoped ESLint,
+diff and independent GPT-6.1 Sol High review passed (P1/P2/P3 = 0/0/0).
+The first run failed in the new test's missing UUID import. The initial
+and corrected reports are retained separately:
+`test-results/legacy-backup-copied-version-2026-12-02.json` and
+`test-results/legacy-backup-copied-version-final-2026-12-02.json`.
+An isolated real Vanilla 26.3 Legacy backup and guarded restore passed.
+The restored world loaded, saved and stopped. All three Java runs exited.
+Report: `test-results/restic-world-mywGDu/result.json`. The unchanged
+515 MiB browser timing gate was not rerun for this metadata-only change.
+
+## Worlds & Backups V2 — one destination scan for Legacy staging
+
+Legacy restore copies to private staging and supplies the verified
+backup's file list to the receiving service. The receiving service scans
+the destination once, compares it with that list, and records validation
+only after its existing format and ownership checks. The normal verified
+copy helper still verifies its destination. Restic staging retains its
+existing destination inventory path.
+
+A fault rewrites a staged region without changing its length. The receiving
+service rejects it, preserves the failed staging record and leaves the
+source intact. Five focused API tests, the standalone restic staging test,
+API typecheck, scoped ESLint and diff passed. Independent GPT-6.1 Sol High
+review found P1/P2/P3 = 0/0/0. Report:
+`test-results/legacy-stage-single-verify-2026-12-02.json`.
+
+Fresh isolated Vanilla 26.3 accepted Legacy backup staging, guarded
+replacement and normal load/save/stop. All three Java runs exited.
+The first harness invocation used a relative artifact path and was rejected
+before launch under the Windows workspace alias. The canonical absolute
+artifact path passed the unchanged check. Real-run report:
+`test-results/restic-world-MFodLI/result.json`. No new timed 515 MiB
+browser run was made for this change.
+
+## Worlds & Backups V2 — read live contents at the move boundary
+
+After publishing the pinned guard, replacement keeps runtime, directory and
+catalog checks before private staging. It now reads the live world's full
+contents at the existing pre-displacement boundary instead of both places.
+A fault changes the live file after guard publication. Temporary staging
+may finish, then the operation stops before moving the world. The changed
+live file, approved bytes in the pinned guard, and recovery lock remain.
+Seven targeted API tests, API typecheck, scoped ESLint, diff, and independent
+GPT-6.1 Sol High review passed. Report:
+`test-results/replacement-private-staging-2026-12-02.json`.
+
+The current 515 MiB direct HTTP diagnostic completed in 84.576 s and logged
+330 instrumented region-file operations versus 345 in the earlier candidate.
+That comparison includes the intervening post-publication simplification.
+The new run's backup flushes took 376 ms versus 5.080 s previously, so the
+wall-clock difference cannot be attributed to the code alone. Replacement
+took 49.299 s after admission and explicit verification took 22.559 s.
+The original 30 s browser gate remains open. Diagnostic:
+`test-results/backup-515-api-timing-2026-12-02/run-Y2sd2F/result.json`.
+
+## Worlds & Backups V2 — cooperative shutdown during replacement copies
+
+Replacement's guard and incoming-world copies now observe the existing
+shutdown signal between chunks and during destination verification. The
+copy still closes both file handles and retains partial staging evidence.
+A pending Windows filesystem call must return before shutdown can proceed.
+
+25 focused tests passed, including interruption after the first chunk, the
+unaltered source and retained partial data. API typecheck, scoped ESLint,
+diff and independent GPT-6.1 Sol High review passed (P1/P2/P3 = 0/0/0).
+The normal-size Legacy restore browser test passed in 6.0 s.
+
+An isolated 515 MiB real Fastify process was closed on the first guard
+region write. In this run it exited cleanly 36 ms after the parent's
+close request. The staged region retained 2 MiB, the original region
+remained 103 MiB, no guard was published, and the replacement journal
+retained `RECOVERY_REQUIRED` at the claimed-upload checkpoint.
+No Minecraft ran in this synthetic fault probe. The unmodified 30 s
+browser performance gate remains open. Evidence:
+`test-results/backup-515-api-timing-2026-12-02/run-fLUS6B/result.json` and
+`test-results/replacement-copy-cancellation-2026-12-02.json`.
+
+## Worlds & Backups V2 — measured large-backup flushes and recovery scans
+
+The post-publication installed proof now reads the pinned guard and approval
+snapshots once in its closing pass. Pre-publication proof remains separate.
+The new fault corrupts a guard after catalog publication and confirms that
+only the matching head returns to pending, the committed journal and fault
+evidence stay intact, and recovery remains gated. Independent GPT-6.1 Sol
+High review found P1/P2/P3 = 0/0/0. API typecheck, scoped ESLint and diff
+passed. The replacement service file passed 139 tests before the pause.
+The resumed protection suite passed all 63 tests.
+Report: `test-results/replacement-guard-protection-resume-2026-12-02.json`.
+Fresh isolated Vanilla 26.3 also passed the actual Legacy LT staging and
+guarded restore flow on this candidate. The restored world loaded, saved
+and shut down normally. All three owned Java runs exited. Older snapshot
+identities remained separate. Report: `test-results/restic-world-alXnP6/result.json`.
+
+The unchanged 515 MiB Chrome test reached replacement after backup and
+staging, then exceeded the overall 30 s limit while waiting for the
+verification button. The Manager closed during guard preparation. The
+original world remained at the active path, the operation and journal
+retained `RECOVERY_REQUIRED`, and the partial guard stayed in private
+staging. No Minecraft launch or forced cleanup occurred. The post-publication
+optimization operates later than this timeout. Report and retained trace:
+`test-results/worlds-v2-replacement-browser-5b8b2386-3cfa-4f9f-82e8-a34ca2604b79.json`
+and `test-results/worlds-v2-replacement-browser-d3ae7646-3233-4237-a1be-3df9040d7452-artifacts`.
+
+The isolated 515 MiB HTTP diagnostic completed staging, guarded replacement
+and explicit verification with the original world retired. The API accepted
+the backup in 109 ms and exposed the completed history at 6.862 s. Five
+destination flushes took 5.080 s of that span. The earlier diagnostic
+observed only 377 ms in those flushes and a persisted successful operation
+after 1.981 s. Its harness initially read the response's operation ID from
+the wrong level, so it recorded no terminal HTTP observation. The retained
+operation file and clean shutdown independently establish backend success
+for that run.
+
+The full diagnostic reached verified identity at 96.590 s. From acceptance
+of replacement, execution took 50.876 s. The subsequent explicit
+verification response took about 22.9 s. File I/O observation recorded 85
+large region reads during the installed-file phase and 90 more after the
+operation completed. This was direct HTTP on a synthetic workspace. The
+original browser acceptance and Java limits were unchanged.
+Evidence: `test-results/backup-515-api-timing-2026-12-02/run-zMUlKt/result.json`
+and `test-results/worlds-v2-replacement-browser-DfVwX6/closed.json`.
+
+## Worlds & Backups V2 — final tree reads at the two replacement moves
+
+Replacement now reads the live and staged trees once at the final
+pre-displacement boundary and reads the staged tree once before installation.
+Guard, approval and retained-source verification precede those checks. The
+journal checkpoints, preserved-world verification and post-install checks
+remain in place. Two faults mutate the live or staged world during the source
+read. Both stop before the corresponding move, keep the pinned guard and
+leave recovery required. Five focused tests, API typecheck, scoped ESLint,
+diff and independent GPT-6.1 Sol High review passed (P1/P2/P3 = 0/0/0).
+The affected API regression passed all 258 tests across service, protection,
+journal and approval. Report: `test-results/replacement-pre-rename-regression-2026-12-02.json`.
+The Chrome/Fastify synthetic-world flow passed at 360, 768 and 1440 px.
+The Manager closed with zero Java attempts. Browser report:
+`test-results/worlds-v2-replacement-browser-a49c5618-625c-43d8-86ed-20a42d836051.json`.
+The separate standard-size Legacy backup browser flow passed in 5.6 s.
+Report: `test-results/worlds-v2-replacement-browser-911e5617-7036-4c17-9675-6415c9df7e3b.json`.
+
+The revised code passed a fresh real Vanilla 26.3 run with the verified
+Windows restic executable. Two snapshots transferred 203,693 and 11,719
+bytes with a verified parent link. Two guarded restores included the
+snapshot of a retired world. A separate Manager process rejected early
+startup with `RECOVERY_REQUIRED`, made zero Java launch attempts and
+verified the current identity. The restored world loaded, saved and
+stopped. All four owned Java processes exited and the registered source
+remained intact. This run used Fastify injection.
+Evidence: `test-results/restic-world-MrKe1B/result.json` and
+`test-results/restic-world-MrKe1B/restart-result.json`.
+A read-only recomputation matched both pinned guards to the preserved
+world files and their journal approval digests.
+
+A second fresh Vanilla 26.3 fixture passed Legacy LT backup staging and
+guarded replacement through the actual API. Staging kept the active world
+intact. The restored world loaded, saved and stopped after its new UUID
+was verified. Restic snapshots stayed bound to their respective world
+UUIDs. All three owned Java processes exited. Evidence:
+`test-results/restic-world-P27FOi/result.json`.
+Independent GPT-6.1 Sol High reviewed both new real-run reports and their
+harness with no blocking findings. Browser and real acceptance are separate.
+
+A separate I/O diagnostic on the existing 515 MiB synthetic fixture
+measured 1,676–1,686 ms for sequential copy, sync and destination hash,
+and 1,705–2,514 ms with two workers. Destination hashes matched. The
+diagnostic excludes API admission, backup publication and browser polling.
+The retained slow browser run spent 7.821 s between backup intent and
+payload verification, then 0.042 s from payload verification to terminal
+operation visibility in the operation store. That narrows the first stall
+without attributing it to an individual file operation.
+The sequential implementation stays and the original browser timing
+gate remains open. Evidence: `test-results/backup-copy-timing-4yfrBv/result.json`.
+
+## Worlds & Backups V2 — real repeated restic restoration and process reopen
+
+The current candidate also passed two native restic snapshots and two
+guarded restores in a second fresh isolated Vanilla 26.3 fixture.
+Restic reported the first snapshot as the second's parent, with 203,788
+and 11,699 bytes written. The first snapshot's staged tree matched the
+original fixture bytes. Both guards retained their respective previous
+worlds, and a retired world's snapshot could be restored again under a
+new active identity.
+
+An independent Node process rebuilt Fastify and rejected early Minecraft
+startup with `RECOVERY_REQUIRED`, with zero launch attempts in that
+process. After verifying the full replacement chain, it reopened the
+selected identity and exited with code 0. The owner then loaded, saved and
+normally stopped the restored world. Four owned Java launches, zero still
+live. Source authorization, registry, JAR and EULA matched their originals.
+Evidence: `test-results/restic-world-M1GrdL/result.json` and
+`test-results/restic-world-M1GrdL/restart-result.json`.
+
+This local fixture uses Fastify injection, the pinned Windows restic
+engine and a session password. Independent GPT-6.1 Sol High reviewed
+the retained evidence, recomputed both guards and found no blockers.
+The large-world browser timing gate,
+persistent credentials and online hot backups remain separate.
+
+## Worlds & Backups V2 — real legacy restore on the current candidate
+
+The authorized isolated Vanilla 26.3 fixture passed the Legacy LT backup
+through LT API staging, guarded replacement and explicit
+verification. Staging left the active world unchanged. Replacement restored
+the original world bytes and published a new UUID. The prior and new UUIDs
+each exposed only their own restic snapshot. The restored world started,
+saved and stopped. Three owned Java launches, zero still live, and the
+source JAR, EULA and Manager registration inputs matched their originals.
+
+A separate read-only check verified the committed journal and receipt.
+The pinned guard's payload matched the preserved prior world and the
+approved prior content digest. Results:
+`test-results/restic-world-5EFIcN/result.json` and
+`test-results/restic-world-5EFIcN/protection-check.json`.
+Independent GPT-6.1 Sol High reviewed the bounded evidence with no
+blocking findings. This is real Minecraft acceptance on the ordinary
+isolated fixture through Fastify injection. The separate authenticated API
+and Chrome results are recorded below. The unchanged 515 MiB Chrome
+30 s gate remains open.
+
+## Worlds & Backups V2 — one current-world scan per replacement preflight
+
+Replacement preflight now re-reads its controls and catalog before taking
+one current-world inventory rather than hashing the same tree before and
+after those control reads. Admission still compares the resulting revision
+with the approved content, and queued execution does fresh preflight.
+Independent import keeps its existing path. A fault changes region
+contents during the final catalog read and verifies that admission rejects
+the approval without persisting a receipt or intent.
+
+Legacy backup now reads the synced destination in chunks of at most 1 MiB
+for SHA-256. A read-only 515 MiB backup sample yielded matching checksums
+at 64 KiB and 1 MiB. The samples had 8,240 and 515 chunks respectively,
+with 1,369–1,559 ms and 1,115–1,180 ms observed scan times. This compares
+hash I/O only. API replacement 13/13 and backup/export 59/59 passed.
+API typecheck, scoped ESLint and diff passed. Both changes received
+independent GPT-6.1 Sol High review with no blocking findings.
+
+The strict 515 MiB Chrome/Fastify flow stopped at the original 5 s
+backup-visibility assertion on both the D: preflight run and C: run with
+the backup stream change. The backups completed in 6.030 s and 7.939 s,
+respectively. Neither run invoked replacement. Different volumes prevent
+a performance comparison. The standard-size flow passed in 6.2 s on the
+final candidate. No Minecraft ran. The strict 30 s large-restore gate
+remains open. Evidence: `test-results/replacement-single-preflight-inventory.json`,
+traces `worlds-v2-replacement-browser-42ccf63d-2bf2-4410-bbb6-b3ac8c7b5c27-artifacts`
+and `worlds-v2-replacement-browser-46be6f3c-6323-4afa-9cec-f3f52c4c0ef7-artifacts`
+under `test-results`, and `worlds-v2-replacement-browser-AuO3vY/closed.json`.
+
+## Worlds & Backups V2 — reuse the audited import and installed inventory
+
+Mixed replacement recovery now compares the inactive world's existing
+inventory checksum to the committed import checksum. The preceding birth
+audit already verifies the retained source and its claim against that
+checksum. The final source, journal and live-tree rechecks remain. An
+added case changes a valid inactive world's installed contents and confirms
+recovery rejects it. AGENTS now explicitly prohibits speculative defensive
+code and duplicate checks while keeping the required boundary validation.
+
+Targeted API cases passed 11/11, then the complete mixed recovery group
+and two journal boundary faults passed 19/19 under their original limits.
+On the profiled run, authenticated verification made HTTP 200 visible at
+3,580 ms from test start and closed at 3,601 ms. These results supersede
+the targeted mixed recovery timeouts for this candidate; the prior reports
+remain. API typecheck, scoped ESLint, diff and independent GPT-6.1 Sol High
+review (P1/P2/P3=0/0/0) passed. The test fixtures used a Fake runtime, with
+no real Minecraft launch. The 515 MiB 30 s acceptance remains open.
+Reports: `test-results/mixed-replacement-reuse-inventory.json` and
+`test-results/mixed-replacement-reuse-inventory-group.json`.
+
+## Fastify startup — reuse the shared error serializer
+
+Fastify now compiles the exact shared error-response contract once per
+serializer factory. Other response schemas still use the same default
+compiler, and request validators are unchanged. The direct dependency
+pins the compiler Fastify was already using (5.1.0). A regression
+verifies identical allowlisted error output across statuses and an
+independent route-specific error schema.
+
+A mock-app probe saw 352 compilations of the same error contract, reduced
+to one in the compiler's scope. An alternating startup benchmark on the
+real app measured app-ready time after construction at 503–651 ms with
+the default uncached compiler and 159–203 ms with the candidate (three
+observations each). Each probe returned the expected structured 404.
+Evidence: `test-results/shared-error-serializer-startup.json`.
+
+API application, startup and WebSocket tests 34/34 passed. Chrome/Fastify
+synthetic replacement and explicit verification passed at 360, 768 and
+1440 px. API typecheck, scoped ESLint and diff passed. Independent
+GPT-6.1 Sol High P1/P2/P3=0/0/0.
+
+Both mixed-history recovery cases still timed out under the original 5 s
+limit in the post-change run. The authenticated case reached app-ready
+at 4,546 ms and recorded a 409 only after the test deadline (5,046 ms).
+That response does not establish the verification outcome within the limit.
+The unchanged 515 MiB acceptance remains open, and no Java was attempted.
+Mixed-history report: `test-results/mixed-replacement-shared-error-compiler.json`.
+
+## Worlds & Backups V2 — keep replacement journal checks at receipt boundaries
+
+The operation service removes two journal scans that immediately preceded
+equivalent scans under the operation mutation lock. The locked scans still
+run before the first receipt write and before terminal visibility or
+recovery release. Both full physical checks remain. New faults change the
+journal after each physical pass. Both were rejected; the pre-write fault
+also retained the original receipts. Independent GPT-6.1 Sol High
+P1/P2/P3=0/0/0. API typecheck, scoped ESLint and diff passed.
+
+The authenticated mixed-history case's optional monotonic profile observed
+fixture ready at 834 ms, replacement complete at 2,202 ms, Fastify build
+and ready at 2,758 and 4,048 ms, and Manager recovery ready at 4,092 ms.
+The verification request spanned 4,209–5,045 ms. Measured Manager recovery
+stages totaled about 48 ms, so the test deadline isn't a measurement of
+the HTTP verification alone. On the post-change grouped run, startup
+alone brought the test past its original deadline, with Fastify ready at
+6,434 ms. This variability does not establish a speedup.
+
+Post-change group: 4 PASS (including both new faults), 5 FAIL (all the
+unchanged 5 s test deadline). Failures include the authenticated mixed
+reconstruction, partial group persistence retry, and three final-failure
+paths. The 5 s grouped recovery gate remains open. JSON evidence:
+`test-results/mixed-replacement-startup-stage-profile.json` and
+`test-results/mixed-replacement-journal-boundary.json`.
+
+## Worlds & Backups V2 — reuse the first live-world observation
+
+For one replacement with no generation or import history, the initial
+current-state proof uses the live tree it just inventoried after stopped
+runtime and root checks. It still rechecks the journal, retained protection
+and import source, then freshly verifies live files, controls and identities
+before returning. Subsequent rechecks and complex histories retain their
+existing boundaries. Cancellation now reaches source and tree hash reads.
+The new fault case changes the live world during the second retained-source
+read and verifies that the mutation is retained and recovery remains gated.
+
+The first affected API group ran 52 PASS / 2 FAIL. Both failures were
+existing 5 s deadlines in mixed import/replacement tests. The opening
+runtime read was then limited to the simple path. The focused D: rerun
+passed the two simple-path cases, while both mixed cases timed out again.
+On the default C: temporary volume, reused import idempotency keys passed;
+the authenticated reconstruction of both receipts still exceeded 5 s.
+No deadline or assertion changed. Independent GPT-6.1 Sol High reviewed
+the first change and the narrower condition, both P1/P2/P3=0/0/0.
+API typecheck, scoped ESLint and diff passed.
+
+The 515 MiB Chrome/Fastify diagnostic observed 82.325 s from HTTP 202 to
+replacement success. The explicit verification request was sent at
+114.738 s on its monotonic timeline but no HTTP response was observed
+before the 150 s overall diagnostic deadline. The isolated disk receipt
+reached `replacement-verified-recovery`, which is written before the
+final physical/journal check. It does not establish that recovery was
+released or the browser confirmed the new identity. The unchanged 30 s
+acceptance remains open. Both owned fixture processes exited, the Manager
+closed normally, and no Java was attempted. Evidence:
+`test-results/large-restore-live-closure-diagnostic/timings.json` and
+isolated fixture `worlds-v2-replacement-browser-jgjnPl`.
+
+## Worlds & Backups V2 — construct the publication proof at the catalog boundary
+
+The catalog writer now invokes the installed-file and scoped-journal proof
+factory immediately before the pending-head CAS. It no longer accepts an
+already verified proof and repeats its full scan before publishing. The
+instance and upload leases cover the factory and publication. The catalog
+writer checks that the expected revision and catalog file identity survived
+the outside-lock proof. A fresh post-publication proof and scoped invalidation
+remain. A new pre-publication fault substitutes a byte-identical catalog
+file and verifies that publication is rejected and recovery stays locked.
+
+API replacement protection 62/62 and focused executor/inspection 23/23,
+API typecheck, scoped ESLint and diff passed. Independent GPT-6.1 Sol High
+P1/P2/P3=0/0/0.
+
+The comparable 515 MiB Chrome/Fastify diagnostic measured 91.966 s from
+HTTP 202 to operation success, including 34.901 s in installed-file
+verification. The preceding diagnostic observed 95.068 s and 45.468 s,
+respectively. These are single runs, with slower pre-verification phases
+in the newer run, so they do not establish a repeatable end-to-end gain.
+The catalog committed with the old identity retired and the new one present.
+The explicit verification result was still absent at the separate
+diagnostic's 150 s overall deadline. The original 30 s gate remains
+unpassed and its evidence unchanged. Both owned browser-fixture processes
+closed and the Manager recorded zero Java attempts and no forced cleanup.
+Evidence: `test-results/large-restore-publication-proof-diagnostic/timings.json`
+and isolated fixture `worlds-v2-replacement-browser-INHLwg`.
+
+## Worlds & Backups V2 — avoid rehashing before private approval snapshots
+
+The replacement executor uses a single bound observation for both world
+directory identities. Immediately after the intent checkpoint, it checks
+live controls and identities before writing private approval snapshots.
+It hashes the full world before reserving the catalog head or consuming
+the upload, and keeps the existing checks before both world renames.
+A fault injected after the intent proves that new world contents leave
+the catalog byte-identical, the upload unclaimed and recovery required.
+
+API replacement integration and fault cases 32/32, API typecheck,
+scoped ESLint and diff passed. Independent GPT-6.1 Sol High reviewed the
+delta with P1/P2/P3=0/0/0. Standard-size Chrome/Fastify legacy restore
+passed in 9.3 s. The strict 515 MiB case failed at the unchanged 5 s
+backup visibility assertion; its backup reached a successful receipt
+after 6.360 s. Replacement did not start in that run. Evidence:
+`test-results/worlds-v2-replacement-browser-8458566a-e3bf-41b9-b2f4-08c2f6ab9e40-artifacts`.
+Both isolated Managers closed with zero Java attempts and no forced
+cleanup.
+
+The separate 515 MiB diagnostic reached the committed catalog with the old
+identity retired and the new identity present. Browser observations from
+HTTP 202 to guard preparation, staging, installed-file verification and
+operation success were 10.920 s, 18.621 s, 49.600 s and 95.068 s,
+respectively. The final explicit verification request had no observed
+response when the diagnostic's 150 s overall limit expired. Chrome and
+Manager closed cleanly, with zero Java attempts or forced cleanup. This is
+partial functional evidence. It establishes neither a speedup nor acceptance
+at the unchanged 30 s gate. The longest measured phase was installed-file
+verification (45.468 s), and the pre-verification phases already exceeded
+30 s after admission. Further performance work needs a design review of
+repeated full-tree checks across those phases, with the existing trust
+and recovery boundaries preserved. Evidence:
+`test-results/large-restore-admission-diagnostic-2026-12-01/timings.json`
+and the isolated `worlds-v2-replacement-browser-rEMVhP` fixture.
+
 ## Worlds & Backups V2 — surface completed Legacy LT backups sooner
 
 The Legacy LT backup panel polls at 500 ms while an operation is active,

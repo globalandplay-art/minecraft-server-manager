@@ -102,13 +102,25 @@ export class WorldLibraryImportService {
       serverType: "vanilla", version: "26.3",
       dataVersion: currentMetadata.dataVersion
     });
+    let rootIdentity: string | undefined;
+    if (purpose === "replacement-preflight") {
+      rootIdentity = await backupDirectoryIdentity(binding.rootPath);
+      const latest = await this.properties(adapter);
+      await this.stopped(adapter);
+      if (latest.revision !== props.revision || latest.levelName !== current.levelName ||
+          await backupDirectoryIdentity(binding.rootPath) !== rootIdentity ||
+          JSON.stringify(this.states.snapshot(serverId)) !== JSON.stringify(active) ||
+          JSON.stringify(await this.library.resolve(binding, current.worldId, observed.revision)) !== JSON.stringify(current)) throw conflict();
+    }
+    // Hash after re-reading replacement controls so the returned revision uses
+    // the latest content. Queued dispatch independently repeats preflight.
     const currentFiles = await inventoryRestoreTree(path.join(adapter.plan.rootPath, current.levelName));
     if (compatibility.status !== "compatible" || !supportsVanillaWorldLayout(source.files, sourceMetadata) ||
         !supportsVanillaWorldLayout(currentFiles, currentMetadata)) {
       throw new DomainError(409, "WORLD_COMPATIBILITY_UNVERIFIED", "World compatibility needs inspection", "world-import-profile-unverified");
     }
     return { adapter, binding, active, current, currentFiles, source, propertiesChecksum: props.checksum, propertiesRevision: props.revision,
-      libraryRevision: observed.revision, rootIdentity: await backupDirectoryIdentity(adapter.plan.rootPath) };
+      libraryRevision: observed.revision, rootIdentity: rootIdentity ?? await backupDirectoryIdentity(adapter.plan.rootPath) };
   }
 
   async plan(serverId: string, request: { name: string; uploadId: string }): Promise<InactiveWorldImportRequest> {
@@ -130,17 +142,7 @@ export class WorldLibraryImportService {
    * No identity allocation, claim, mutation or execution authority is returned. */
   async prepareReplacementUnderLease(serverId: string, request: { uploadId: string }, operationId?: string) {
       const checked = await this.check(serverId, request, operationId, "replacement-preflight");
-      const { adapter, binding, current, source } = checked;
-      // The initial inspection hashes both trees under the instance and upload
-      // leases. Execution revalidates the source before claim and copy. Keep
-      // the closing current-world check after re-reading the control files.
-      const props = await this.properties(adapter);
-      await this.stopped(adapter);
-      if (props.revision !== checked.propertiesRevision || props.levelName !== current.levelName ||
-          await backupDirectoryIdentity(binding.rootPath) !== checked.rootIdentity ||
-          JSON.stringify(this.states.snapshot(serverId)) !== JSON.stringify(checked.active) ||
-          JSON.stringify(await this.library.resolve(binding, current.worldId, checked.libraryRevision)) !== JSON.stringify(current)) throw conflict();
-      await verifyRestoreTree(path.join(adapter.plan.rootPath, current.levelName), checked.currentFiles);
+      const { current, source } = checked;
       return { ...checked, plan: { mode: "replace" as const, uploadId: request.uploadId, uploadRevision: source.revision,
         libraryRevision: checked.libraryRevision, currentWorldId: current.worldId, currentWorldName: current.levelName,
         currentWorldRevision: current.worldRevision, currentContentRevision: restoreFilesChecksum(checked.currentFiles),

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { BackupScheduleResponse } from '@mcsm/contracts';
+import type { BackupScheduleResponse, ServerStatus } from '@mcsm/contracts';
 import { api, errorMessage, shouldRetry } from '../api';
 import { formatBytes } from '../format';
 
@@ -17,7 +17,9 @@ const scheduleAdvice: Readonly<Partial<Record<string, string>>> = Object.freeze(
   SCHEDULE_INTERRUPTED: 'backup.schedule.interrupted',
 });
 
-export function BackupSchedule({ serverId, resticSupported = false, historyOnly = false }: { serverId: string; resticSupported?: boolean; historyOnly?: boolean }) {
+export function BackupSchedule({ serverId, resticSupported = false, historyOnly = false, status }: {
+  serverId: string; resticSupported?: boolean; historyOnly?: boolean; status?: ServerStatus;
+}) {
   const { t, i18n } = useTranslation();
   const client = useQueryClient();
   const queryKey = ['backup-schedule', serverId];
@@ -41,7 +43,9 @@ export function BackupSchedule({ serverId, resticSupported = false, historyOnly 
   const interval = value?.settings.intervalMinutes;
   const mode = interval === undefined ? 'daily' : custom || !presets.includes(interval) ? 'custom' : String(interval);
   const restic = value?.settings.restic;
-  const savedRestic = query.data?.data.settings.restic;
+  const saved = query.data?.data.settings;
+  const nextSlot = query.data?.data.nextSlot;
+  const savedRestic = saved?.restic;
   const matchesConnection = Boolean(restic && connection.isSuccess && connection.data?.data.connected &&
     repositoryId === restic.repositoryId && directoryIdentity === restic.directoryIdentity);
   const bindingChanged = Boolean(restic && (restic.worldId !== savedRestic?.worldId ||
@@ -50,6 +54,16 @@ export function BackupSchedule({ serverId, resticSupported = false, historyOnly 
   const retainCount = value?.settings.resticRetainCount;
   const runs = query.data?.data.runs ?? [];
   const activeWorldId = catalog.isSuccess && catalog.data.data.state === 'ready' ? catalog.data.data.activeWorldId : null;
+  let savedWarning: string | undefined;
+  if (saved?.enabled && status?.recoveryRequired) savedWarning = 'backup.schedule.recoveryRequired';
+  else if (saved?.enabled && savedRestic && resticSupported) {
+    if (connection.isSuccess && !connection.data.data.connected) savedWarning = 'backup.schedule.savedDisconnected';
+    else if (connection.isSuccess && (repositoryId !== savedRestic.repositoryId || directoryIdentity !== savedRestic.directoryIdentity)) {
+      savedWarning = 'backup.schedule.savedRepositoryMismatch';
+    } else if (catalog.isSuccess && (!activeWorldId || !worlds.some(item => item.worldId === savedRestic.worldId))) {
+      savedWarning = 'backup.schedule.savedWorldUnavailable';
+    } else if (status && (status.state !== 'stopped' || status.ownership !== 'none')) savedWarning = 'backup.schedule.serverRunning';
+  }
   const comparable = runs.flatMap(run => {
     if (run.state !== 'succeeded') return [];
     const metrics = restic
@@ -81,6 +95,16 @@ export function BackupSchedule({ serverId, resticSupported = false, historyOnly 
   return <section className="resource-card backup-create">
     <h2>{t('worldwork.schedule.title')}</h2>
     <p className="muted">{t('worldwork.schedule.help')}</p>
+    {saved ? <p>{saved.enabled ? t('worldwork.schedule.savedSummary', {
+      engine: savedRestic ? 'restic' : t('backup.schedule.legacy'),
+      timing: saved.intervalMinutes === undefined
+        ? t('worldwork.schedule.dailySummary', { time: saved.localTime, timezone: saved.timezone })
+        : t('worldwork.schedule.intervalSummary', { count: saved.intervalMinutes, minutes: format.format(saved.intervalMinutes) }),
+    }) : t('worldwork.schedule.savedDisabled')}</p> : null}
+    {saved?.enabled && nextSlot ? <p>{t('worldwork.schedule.nextSlot', {
+      date: nextSlot.localDate, time: nextSlot.localTime, timezone: saved.timezone,
+    })}</p> : null}
+    {savedWarning ? <p className="inline-warning">{t(savedWarning)}</p> : null}
     {query.isError ? <p role="alert">{errorMessage(query.error)}</p> : null}
     {value ? <>
       <label className="checkbox-line"><input type="checkbox" checked={value.settings.enabled} disabled={mutation.isPending} onChange={(event) => change({ enabled: event.target.checked })} />{t('backup.interval.enabled')}</label>
@@ -107,7 +131,7 @@ export function BackupSchedule({ serverId, resticSupported = false, historyOnly 
         })}</p> : null}
       {restic ? <>
         {connection.data?.data.connected && !matchesConnection ? <div className="page-stack">
-          <p className="inline-warning">{t('backup.schedule.repositoryMismatch')}</p>
+          {savedWarning !== 'backup.schedule.savedRepositoryMismatch' ? <p className="inline-warning">{t('backup.schedule.repositoryMismatch')}</p> : null}
           <button type="button" className="button button--secondary"
             disabled={!connection.isSuccess || !repositoryId || !directoryIdentity || !knownResticTarget || mutation.isPending || review.isPending}
             onClick={() => {
@@ -172,7 +196,10 @@ export function BackupSchedule({ serverId, resticSupported = false, historyOnly 
         if (value.settings.enabled && value.settings.allowStop && !window.confirm(t('worldwork.schedule.confirmStop'))) return;
         mutation.mutate();
       }}>{t(mutation.isPending ? 'worldwork.schedule.saving' : 'worldwork.schedule.save')}</button>
-      <button className="button button--secondary" disabled={mutation.isPending || query.isFetching} onClick={async () => { const result = await query.refetch(); if (result.data) { setDraft(null); mutation.reset(); } }}>{t('worldwork.schedule.reload')}</button>
+      <button className="button button--secondary" disabled={mutation.isPending || query.isFetching} onClick={async () => {
+        const result = await query.refetch();
+        if (result.isSuccess) { setDraft(null); setCustom(false); mutation.reset(); }
+      }}>{t('worldwork.schedule.reload')}</button>
       {mutation.isError ? <p role="alert">{errorMessage(mutation.error)} {t('worldwork.schedule.retryHelp')}</p> : null}
       {mutation.isSuccess ? <p role="status">{t('worldwork.schedule.saved')}</p> : null}
       <h3>{t('worldwork.schedule.recent')}</h3>

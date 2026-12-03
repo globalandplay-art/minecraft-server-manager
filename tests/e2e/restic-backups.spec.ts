@@ -12,9 +12,17 @@ test('real browser creates, exports and stages a restic snapshot from isolated s
   await page.getByRole('tab', { name: 'Backup settings' }).click();
   await page.getByLabel('Absolute local repository path').fill(repo);
   await page.getByLabel('Repository password').fill(randomBytes(32).toString('hex'));
-  const connection = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/restic' && response.request().method() === 'POST');
+  let confirmedConnection = false;
+  await page.route(url => url.pathname === '/api/v1/restic', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const result = await route.fetch();
+    expect(result.status()).toBe(200);
+    confirmedConnection = true;
+    await route.abort();
+  }, { times: 1 });
   await page.getByRole('button', { name: 'Initialize in an empty directory' }).click();
-  expect((await connection).status()).toBe(200);
+  await page.getByRole('button', { name: 'Check repository connection' }).click();
+  expect(confirmedConnection).toBe(true);
   await expect(page.getByRole('tabpanel', { name: 'Backup settings' }).getByText('Repository connected', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Tasks and history' }).click();
   const create = page.getByRole('button', { name: 'Create restic snapshot' });
@@ -96,9 +104,14 @@ test('real browser creates, exports and stages a restic snapshot from isolated s
   await page.getByRole('button', { name: 'Save backup schedule' }).click();
   const saved = await schedule;
   expect(saved.ok()).toBe(true);
-  expect((await saved.json()).data.settings).toMatchObject({ enabled: true, allowStop: false, intervalMinutes: 30, resticRetainCount: 3,
+  const savedSchedule = (await saved.json()).data;
+  expect(savedSchedule.settings).toMatchObject({ enabled: true, allowStop: false, intervalMinutes: 30, resticRetainCount: 3,
     restic: { worldId: expect.stringMatching(/^worldv2-/u), repositoryId: expect.stringMatching(/^[a-f0-9]{64}$/u),
       directoryIdentity: expect.stringMatching(/^[a-f0-9]{64}$/u) } });
+  await expect(page.getByText('Saved schedule · restic · Every 30 minutes', { exact: true })).toBeVisible();
+  await expect(page.getByText(
+    `Next scheduled time ${savedSchedule.nextSlot.localDate} ${savedSchedule.nextSlot.localTime} (${savedSchedule.settings.timezone})`, { exact: true },
+  )).toBeVisible();
   await page.getByText('Repository maintenance', { exact: true }).click();
   const prune = page.getByRole('button', { name: 'Reclaim unused space' });
   page.once('dialog', dialog => dialog.dismiss());
@@ -115,6 +128,47 @@ test('real browser creates, exports and stages a restic snapshot from isolated s
   await expect(page.getByRole('tab', { name: '自动备份设置' })).toHaveAttribute('aria-selected', 'true');
   await page.getByRole('combobox', { name: '主题', exact: true }).selectOption('light');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+});
+
+test('disconnects a restic repository and opens another in the same Manager session', async ({ page }) => {
+  const first = await mkdtemp(path.resolve('test-results/restic-disconnect-first-'));
+  const second = await mkdtemp(path.resolve('test-results/restic-disconnect-second-'));
+  const password = randomBytes(32).toString('hex');
+  await page.addInitScript(() => localStorage.setItem('lt.interface-language.v1', 'en'));
+  await page.goto('/backups?server=replace-360&tab=schedule');
+  const connect = async (directory: string, button: string) => {
+    await page.getByLabel('Absolute local repository path').fill(directory);
+    await page.getByLabel('Repository password').fill(password);
+    const response = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/restic' && response.request().method() === 'POST');
+    await page.getByRole('button', { name: button, exact: true }).click();
+    expect((await response).status()).toBe(200);
+    await expect(page.getByRole('button', { name: 'Disconnect repository' })).toBeVisible();
+    return (await (await page.request.get('/api/v1/restic')).json()).data;
+  };
+  const disconnect = async () => {
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Disconnect repository' }).click();
+    await expect(page.getByLabel('Repository password')).toBeVisible();
+  };
+  const old = await connect(first, 'Initialize in an empty directory');
+  const originalConfig = await readFile(path.join(first, 'config'));
+  await disconnect();
+  const replacement = await connect(second, 'Initialize in an empty directory');
+  expect(replacement.repositoryId).not.toBe(old.repositoryId);
+  const denied = await page.request.post('/api/v1/restic/disconnect', {
+    headers: { Origin: 'https://untrusted.invalid', 'X-Manager-Intent': 'local-ui' },
+    data: { confirm: true, repositoryId: replacement.repositoryId, directoryIdentity: replacement.directoryIdentity },
+  });
+  expect(denied.status()).toBe(403);
+  const stale = await page.request.post('/api/v1/restic/disconnect', {
+    headers: { Origin: 'http://127.0.0.1:3000', 'X-Manager-Intent': 'local-ui' },
+    data: { confirm: true, repositoryId: old.repositoryId, directoryIdentity: old.directoryIdentity },
+  });
+  expect(stale.status()).toBe(409);
+  expect((await (await page.request.get('/api/v1/restic')).json()).data).toEqual(replacement);
+  await disconnect();
+  expect(await connect(first, 'Connect existing repository')).toEqual(old);
+  expect(await readFile(path.join(first, 'config'))).toEqual(originalConfig);
 });
 
 test('lost restic acceptance is confirmed after reload without creating a second snapshot', async ({ page }) => {
@@ -194,15 +248,19 @@ test('lost restic acceptance is confirmed after reload without creating a second
       headers: { Origin: 'http://127.0.0.1:3000', 'X-Manager-Intent': 'local-ui' } });
     expect(old.status()).toBe(200);
     await page.getByRole('tab', { name: 'Backup settings' }).click();
+    const mismatch = page.getByText('The connected repository differs from the saved schedule’s repository.', { exact: true });
+    await expect(mismatch).toBeVisible();
     const rebind = page.getByRole('button', { name: 'Use the connected repository for this schedule' });
     await expect(rebind).toBeEnabled();
     page.once('dialog', dialog => dialog.accept());
     await rebind.click();
+    await expect(mismatch).toBeVisible();
     expect((await (await page.request.get(scheduleEndpoint)).json()).data.settings).toEqual(settings);
     const saved = page.waitForResponse(res => new URL(res.url()).pathname === scheduleEndpoint && res.request().method() === 'POST');
     await page.getByRole('button', { name: 'Save backup schedule' }).click();
     const response = await saved;
     expect(response.status()).toBe(200);
     expect((await response.json()).data.settings).toEqual({ ...settings, restic: { worldId, repositoryId, directoryIdentity } });
+    await expect(mismatch).toHaveCount(0);
   });
 });

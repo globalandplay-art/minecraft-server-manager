@@ -61,9 +61,17 @@ export class ResticBackupProvider {
 
   clearCredential(): void { this.password = ""; }
 
+  disconnect(): void {
+    if (this.#maintenance || this.#workers) throw busy();
+    this.clearCredential();
+  }
+
   async waitForMaintenance(): Promise<void> { await this.#maintenanceTask; }
 
-  assertWorkAvailable(): void { if (this.#maintenance) throw busy(); }
+  assertWorkAvailable(): void {
+    if (!this.password) throw new DomainError(409, "BACKUP_CREDENTIAL_UNAVAILABLE", "Connect the restic repository for this Manager session.");
+    if (this.#maintenance) throw busy();
+  }
 
   async maintenanceStatus(): Promise<MaintenanceStatus> {
     return this.#maintenance ? { state: this.#maintenance } : this.requireMaintenanceStore().read();
@@ -75,7 +83,8 @@ export class ResticBackupProvider {
   }
 
   async startMaintenance(action: "prune" | "verify", admit: () => void): Promise<MaintenanceState> {
-    if (this.#maintenance || this.#workers) throw busy();
+    this.assertWorkAvailable();
+    if (this.#workers) throw busy();
     const store = this.requireMaintenanceStore();
     const running = action === "prune" ? "pruning" : "checking";
     this.#maintenance = running;

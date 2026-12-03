@@ -22,7 +22,7 @@ import {
   resticExportResponseSchema, type ResticExportResponse, resticExportQuarantineResponseSchema, type ResticExportQuarantineResponse,
   worldOperationQueueResponseSchema, type WorldOperationQueueResponse,
   resticMaintenanceResponseSchema, type ResticMaintenanceRequest, type ResticMaintenanceResponse,
-  type ResticStatusResponse, type ResticSnapshotsResponse, type ResticBackupRequest, type ResticConnectRequest, type ResticQueueResponse,
+  type ResticStatusResponse, type ResticSnapshotsResponse, type ResticBackupRequest, type ResticConnectRequest, type ResticDisconnectRequest, type ResticQueueResponse,
   worldImportUploadResponseSchema,
   type WorldImportUploadResponse,
   worldImportUploadsResponseSchema, worldImportDiscardResponseSchema,
@@ -34,6 +34,7 @@ import {
   worldReplacementPlanResponseSchema, type WorldReplacementPlanResponse, type WorldReplacementApproval,
   worldReplacementInspectionResponseSchema, type WorldReplacementInspectionResponse,
   type WorldReplacementRollbackRequest,
+  pendingReplacementInspectionResponseSchema, type PendingReplacementInspectionResponse,
   pendingRollbackPredecessorResponseSchema, type PendingRollbackPredecessorResponse,
   type WorldLibraryResponse, type WorldLibraryImportPlanResponse, type WorldLibraryImportRequest,
   healthResponseSchema,
@@ -294,6 +295,9 @@ export const api = {
   pendingRollbackPredecessor: (serverId: string, signal?: AbortSignal) =>
     requestJson<PendingRollbackPredecessorResponse>(`/servers/${encodeURIComponent(serverId)}/world-library/pending-rollback-predecessor`,
       pendingRollbackPredecessorResponseSchema, { signal }),
+  pendingReplacementInspection: (serverId: string, signal?: AbortSignal) =>
+    getJson<PendingReplacementInspectionResponse>(`/servers/${encodeURIComponent(serverId)}/world-library/pending-replacement-inspection`,
+      pendingReplacementInspectionResponseSchema, signal),
   worldLibraryImportPlan: (serverId: string, body: { uploadId: string; name: string }, signal?: AbortSignal) =>
     requestJson<WorldLibraryImportPlanResponse>(`/servers/${encodeURIComponent(serverId)}/world-library/import-plan`, worldLibraryImportPlanResponseSchema,
       { method: 'POST', body, signal, headers: { 'X-Manager-Intent': 'local-ui' }, expectedStatus: 200, timeoutMs: 120_000 }),
@@ -502,6 +506,9 @@ export const api = {
   connectRestic: (body: ResticConnectRequest) =>
     requestJson<ResticStatusResponse>('/restic', resticStatusResponseSchema,
       { method: 'POST', body, headers: { 'X-Manager-Intent': 'local-ui' }, timeoutMs: 60_000 }),
+  disconnectRestic: (body: ResticDisconnectRequest) =>
+    requestJson<ResticStatusResponse>('/restic/disconnect', resticStatusResponseSchema,
+      { method: 'POST', body, headers: { 'X-Manager-Intent': 'local-ui' } }),
   resticSnapshots: (serverId: string, worldId: string, signal?: AbortSignal) =>
     requestJson<ResticSnapshotsResponse>(`/servers/${encodeURIComponent(serverId)}/restic/snapshots?worldId=${encodeURIComponent(worldId)}`,
       resticSnapshotsResponseSchema, { signal }),

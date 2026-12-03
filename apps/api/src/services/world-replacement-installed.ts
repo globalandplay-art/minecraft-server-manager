@@ -86,25 +86,27 @@ export async function verifyReplacementInstalledFiles(original: TransactionJourn
       await retained.recheckClaim();
     };
     await runtime(); await unchangedControls();
-    // Both proof factories already verify their inputs. Use those fresh reads
-    // for the opening of the first pass under the same instance/upload leases.
-    const protection = await verifyReplacementProtection(record, adapter, managerRoot, backups, check);
+    await readReplacementSource(record, managerRoot, uploads, check);
+    // The factories verify their inputs. Capture them in verification order
+    // so the opening pass needs no second read of the protected trees.
     const snapshots = await verifyReplacementApprovalSnapshots(record, root, prefix, check, generation);
+    const protection = await verifyReplacementProtection(record, adapter, managerRoot, backups, check);
     if (protection.recordDigest !== snapshots.recordDigest) throw fail();
-    const verifyAndClose = async () => {
-      await verifySourceAndTarget();
-      await snapshots.recheck(); await protection.recheck(); await runtime();
+    const verifyInstalled = async () => {
+      await runtime();
       // Final bounded pass follows the last awaited guard/snapshot/status
       // phase: a directory identity alone cannot certify world contents.
       await verifySourceAndTarget(); await installedIdentities(); check();
     };
     const recheck = async () => {
       try {
-        await runtime(); await unchangedControls(); await protection.recheck(); await snapshots.recheck();
-        await verifyAndClose();
+        await runtime(); await unchangedControls();
+        await readReplacementSource(record, managerRoot, uploads, check);
+        await snapshots.recheck(); await protection.recheck();
+        await verifyInstalled();
       } catch { throw fail(); }
     };
-    await verifyAndClose();
+    await verifyInstalled();
     return { recheck, recordDigest: protection.recordDigest, phase: "installed-files" as const };
   } catch { throw fail(); }
 }

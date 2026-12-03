@@ -562,6 +562,9 @@ export const backupScheduleRunSchema = strictObject({
 export type BackupScheduleRun = Static<typeof backupScheduleRunSchema>;
 export const backupScheduleResponseSchema = strictObject({
   data: strictObject({ revision: Type.String({ pattern: "^[a-f0-9]{64}$" }), settings: backupScheduleSettingsSchema,
+    nextSlot: Type.Optional(strictObject({
+      localDate: backupScheduleRunSchema.properties.localDate, localTime: backupScheduleRunSchema.properties.localTime,
+    })),
     resticRetentionReviewRequired: Type.Optional(Type.Literal(true)),
     runs: Type.Array(backupScheduleRunSchema, { maxItems: 30 }) }),
   meta: responseMetaSchema
@@ -647,6 +650,8 @@ const resticRepositoryIdentitySchema = strictObject({
   repositoryId: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   directoryIdentity: Type.String({ pattern: "^[a-f0-9]{64}$" }),
 });
+export const resticDisconnectSchema = strictObject({ ...resticRepositoryIdentitySchema.properties, confirm: Type.Literal(true) });
+export type ResticDisconnectRequest = Static<typeof resticDisconnectSchema>;
 export const resticBackupRequestSchema = strictObject({ ...resticWorldRequestSchema.properties,
   expectedRepository: Type.Optional(resticRepositoryIdentitySchema) });
 export type ResticBackupRequest = Static<typeof resticBackupRequestSchema>;
@@ -1080,6 +1085,13 @@ export const pendingRollbackPredecessorResponseSchema = strictObject({
   meta: responseMetaSchema
 });
 export type PendingRollbackPredecessorResponse = Static<typeof pendingRollbackPredecessorResponseSchema>;
+export const pendingReplacementInspectionResponseSchema = strictObject({
+  data: Type.Union([strictObject({ operationId: uploadIdSchema, completion: Type.Optional(strictObject({
+    worldId: worldLibraryEntrySchema.properties.worldId, previousWorldId: worldLibraryEntrySchema.properties.worldId,
+    worldName: Type.String({ minLength: 1, maxLength: 128 }),
+  })) }), Type.Null()]), meta: responseMetaSchema,
+});
+export type PendingReplacementInspectionResponse = Static<typeof pendingReplacementInspectionResponseSchema>;
 export const worldReplacementInspectionRequestSchema = strictObject({ operationId: uploadIdSchema });
 export const worldReplacementRollbackRequestSchema = strictObject({
   operationId: uploadIdSchema, originalWorldId: worldLibraryEntrySchema.properties.worldId,
@@ -1087,7 +1099,7 @@ export const worldReplacementRollbackRequestSchema = strictObject({
 });
 export type WorldReplacementRollbackRequest = Static<typeof worldReplacementRollbackRequestSchema>;
 export const worldReplacementInspectionResponseSchema = strictObject({
-  data: strictObject({ operationId: uploadIdSchema, state: Type.Literal("preserved-before-install"),
+  data: strictObject({ operationId: uploadIdSchema, state: Type.Union([Type.Literal("preserved-before-install"), Type.Literal("original-in-place")]),
     originalWorldId: worldLibraryEntrySchema.properties.worldId, worldName: Type.String({ minLength: 1, maxLength: 128 }),
     guardBackupId: uploadIdSchema }), meta: responseMetaSchema,
 });

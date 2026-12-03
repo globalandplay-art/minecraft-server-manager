@@ -15,6 +15,7 @@ import { registerCrashAnalysisRoutes } from "./routes/crash-analysis.js";
 import type { ApiErrorResponse } from "@mcsm/contracts";
 import { authStatusResponseSchema, apiErrorResponseSchema, type Mode } from "@mcsm/contracts";
 import { EVENTS_PROTOCOL } from "./auth/ws-auth.js";
+import { SerializerSelector } from "@fastify/fast-json-stringify-compiler";
 import websocket from "@fastify/websocket";
 import fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 
@@ -148,7 +149,18 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     logger,
     trustProxy: false,
     bodyLimit: JSON_BODY_LIMIT_BYTES,
-    genReqId: () => randomUUID()
+    genReqId: () => randomUUID(),
+    schemaController: { compilersFactory: {
+      buildSerializer(externalSchemas, options) {
+        const compile = SerializerSelector()(externalSchemas, options);
+        let sharedErrorSerializer: ReturnType<typeof compile> | undefined;
+        return definition => {
+          // Reuse only this exact shared contract within the compiler's scope.
+          if (definition.schema !== apiErrorResponseSchema) return compile(definition);
+          return sharedErrorSerializer ??= compile(definition);
+        };
+      }
+    } }
   });
   void app.register(websocket, {
     options: { maxPayload: 4 * 1024, perMessageDeflate: false, clientTracking: true,
