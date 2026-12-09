@@ -1,0 +1,40 @@
+name: Build and test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - if: runner.os == 'Linux'
+        run: ./gradlew --no-daemon clean build
+      - if: runner.os == 'Windows'
+        run: .\gradlew.bat --no-daemon clean build
+      - name: Verify packaged CLI and local daemon
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP ("MSL 测试 " + [Guid]::NewGuid())
+          java -jar app/build/libs/MSL.jar --help
+          if ($LASTEXITCODE -ne 0) { throw "CLI help failed" }
+          try {
+            $result = java -jar app/build/libs/MSL.jar --data $data list
+            if ($LASTEXITCODE -ne 0) { throw "Local daemon list failed" }
+            if (($result -join '') -notmatch '^\s*\[\s*\]\s*$') { throw "Expected an empty instance list" }
+          } finally {
+            java -jar app/build/libs/MSL.jar --data $data shutdown
+            if ($LASTEXITCODE -ne 0) { throw "Local daemon shutdown failed" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MSL-${{ matrix.os }}
+          path: app/build/libs/MSL.jar

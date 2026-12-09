@@ -1,0 +1,14 @@
+[Unit]
+Description=MSL Minecraft Server Launcher daemon
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/java -jar %h/.local/lib/msl/MSL.jar daemon
+ExecStop=/usr/bin/java -jar %h/.local/lib/msl/MSL.jar shutdown
+KillMode=process
+TimeoutStopSec=30min
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
