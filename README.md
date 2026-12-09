@@ -3,6 +3,7 @@
 独立 Java 项目。当前开发版可在 Linux 上从官方源安装并管理 Vanilla 和 Fabric 测试服。Paper 适配器需要项目联系人配置。详见 [验收记录](docs/TEST-REPORT.md)。
 
 ## 构建与运行
+从 GitHub 迁移到自己的电脑可参照[本地开发指南](docs/LOCAL-DEVELOPMENT.md)。
 
 需要 Java 21。服务端 JVM 独立选择，使用 `auto` 时按 Minecraft 元数据下载 Temurin。
 
