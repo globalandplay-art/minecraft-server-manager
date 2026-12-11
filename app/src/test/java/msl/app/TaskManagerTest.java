@@ -8,6 +8,43 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TaskManagerTest {
+    @Test void p2_trimHistorySkipsActiveTasksAndBoundsTerminalHistory() throws Exception {
+        try (var manager = new TaskManager()) {
+            var activeStarted = new CountDownLatch(1);
+            var releaseActive = new CountDownLatch(1);
+            var activeTask = manager.submit("SLEEP", "Longest running task", reporter -> {
+                activeStarted.countDown();
+                releaseActive.await(15, TimeUnit.SECONDS);
+                return "done";
+            });
+            assertTrue(activeStarted.await(5, TimeUnit.SECONDS));
+
+            // Submit and wait for 60 subsequent short tasks to finish while oldest task keeps running
+            for (int i = 0; i < 60; i++) {
+                final int idx = i;
+                var shortTask = manager.submit("SHORT", "Short task #" + idx, reporter -> idx);
+                for (int w = 0; w < 200; w++) {
+                    if ("SUCCEEDED".equals(manager.get(shortTask.id()).state())) break;
+                    Thread.sleep(10);
+                }
+                assertEquals("SUCCEEDED", manager.get(shortTask.id()).state());
+            }
+
+            try {
+                var visible = manager.list();
+                boolean activeVisible = visible.stream().anyMatch(s -> s.id().equals(activeTask.id()));
+                long terminalCount = visible.stream()
+                        .filter(s -> Set.of("SUCCEEDED", "FAILED", "CANCELLED").contains(s.state()))
+                        .count();
+                assertTrue(activeVisible, "Long-running active task must always remain visible");
+                assertTrue(terminalCount <= 50, "Terminal history must respect MAX_TASKS (50), got terminal=" + terminalCount + ", total=" + visible.size());
+                assertTrue(visible.size() <= 50, "Task list size should not grow unbounded to 61, got " + visible.size());
+            } finally {
+                releaseActive.countDown();
+            }
+        }
+    }
+
     @Test void p1_completedWorkOnDiskReportsSucceededEvenIfCancelRequestedLate() throws Exception {
         try (var manager = new TaskManager()) {
             var insideWork = new CountDownLatch(1);

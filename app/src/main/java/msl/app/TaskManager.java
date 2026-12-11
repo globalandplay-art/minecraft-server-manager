@@ -120,6 +120,7 @@ final class TaskManager implements AutoCloseable {
                     if (dedupKey != null) {
                         activeByKey.remove(dedupKey, entry);
                     }
+                    trimHistory();
                 }
             });
             return entry.snapshot;
@@ -171,13 +172,17 @@ final class TaskManager implements AutoCloseable {
     }
 
     private void trimHistory() {
-        while (order.size() > MAX_TASKS) {
-            String oldest = order.peekLast();
-            if (oldest == null) break;
-            var entry = tasks.get(oldest);
-            if (entry != null && Set.of("QUEUED", "RUNNING", "CANCELLING").contains(entry.snapshot.state())) break;
-            order.pollLast();
-            tasks.remove(oldest);
+        synchronized (order) {
+            var it = order.descendingIterator();
+            while (order.size() > MAX_TASKS && it.hasNext()) {
+                String candidate = it.next();
+                var entry = tasks.get(candidate);
+                boolean active = entry != null
+                        && Set.of("QUEUED", "RUNNING", "CANCELLING").contains(entry.snapshot.state());
+                if (active) continue;
+                it.remove();
+                tasks.remove(candidate);
+            }
         }
     }
 
