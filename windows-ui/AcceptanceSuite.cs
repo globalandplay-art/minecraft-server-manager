@@ -1443,6 +1443,79 @@ public static class AcceptanceSuite
                     $"savingProgress={showedSavingProgress}, closed={closedAfterSaving}, unreachableWarn={unreachableExplained}, desktopClose={desktopClosedExplicitly}",
                     $"progress={showedSavingProgress} ({progressTxt}), unreachable={unreachableExplained} ({unreachableTxt}), closed={desktopClosedExplicitly}");
             }).Task.Unwrap();
+
+            // 16. Custom MSL Launcher ICO (Window/Taskbar + Tray) & 4 Uploaded Minecraft Block Icons (Download Cores + Home Instance List)
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(async () =>
+            {
+                var mock = new MockRpcClient();
+                mock.Handler = args =>
+                {
+                    if (args.Length > 0 && args[0] == "list")
+                    {
+                        return Task.FromResult<JsonNode?>(JsonNode.Parse("""
+                        [
+                          {"instance":{"id":"ic-rel","name":"正式服","provider":"paper","version":"1.21.4@12","javaMajor":21,"port":25565,"memoryMiB":2048},"status":{"state":"STOPPED"},"eula":true,"serverIp":"127.0.0.1"},
+                          {"instance":{"id":"ic-snap","name":"快照服","provider":"vanilla","version":"25w10a","javaMajor":21,"port":25566,"memoryMiB":2048},"status":{"state":"STOPPED"},"eula":true,"serverIp":"127.0.0.1"},
+                          {"instance":{"id":"ic-old","name":"远古服","provider":"vanilla","version":"b1.8.1","javaMajor":8,"port":25567,"memoryMiB":2048},"status":{"state":"STOPPED"},"eula":true,"serverIp":"127.0.0.1"},
+                          {"instance":{"id":"ic-april","name":"愚人节服","provider":"vanilla","version":"24w14potato","javaMajor":21,"port":25568,"memoryMiB":2048},"status":{"state":"STOPPED"},"eula":true,"serverIp":"127.0.0.1"}
+                        ]
+                        """));
+                    }
+                    if (args.Length > 0 && args[0] == "vanilla-catalog")
+                    {
+                        return Task.FromResult<JsonNode?>(JsonNode.Parse("""
+                        [
+                          {"id":"1.21.4","type":"release","releaseTime":"2024-12-03T12:00:00+00:00"},
+                          {"id":"25w10a","type":"snapshot","releaseTime":"2025-03-05T12:00:00+00:00"},
+                          {"id":"b1.8.1","type":"old_beta","releaseTime":"2011-09-19T12:00:00+00:00"},
+                          {"id":"24w14potato","type":"snapshot","releaseTime":"2024-04-01T12:00:00+00:00"}
+                        ]
+                        """));
+                    }
+                    if (args.Length > 0 && args[0] == "versions") return Task.FromResult<JsonNode?>(new JsonArray("1.21.4", "25w10a"));
+                    if (args.Length > 0 && args[0] == "task-list") return Task.FromResult<JsonNode?>(new JsonArray());
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                };
+
+                var w = new MainWindow(mock, new UiSettings(), enableTray: true);
+                w.Show();
+                await Task.Delay(180);
+                await FlushUiAsync();
+
+                bool windowIconOk = w.Icon != null && w.HasTrayIcon;
+                bool catClassifyOk = StatusBadgeHelper.ClassifyVersionCategory("1.21.4@12", "paper") == "release"
+                    && StatusBadgeHelper.ClassifyVersionCategory("25w10a", "vanilla") == "snapshot"
+                    && StatusBadgeHelper.ClassifyVersionCategory("26.4-rc-2", "vanilla") == "snapshot"
+                    && StatusBadgeHelper.ClassifyVersionCategory("b1.8.1", "vanilla") == "old"
+                    && StatusBadgeHelper.ClassifyVersionCategory("24w14potato", "vanilla") == "april_fools"
+                    && StatusBadgeHelper.ClassifyVersionCategory("21.1.172", "neoforge") == "release";
+
+                var homeBlockImages = FindAll<System.Windows.Controls.Image>(FindByName<StackPanel>(w, "LeftNavPanel")!).ToList();
+                var homeTags = homeBlockImages.Select(im => im.Tag?.ToString() ?? "").ToList();
+                bool homeIconsMatch = homeTags.Contains("release") && homeTags.Contains("snapshot")
+                    && homeTags.Contains("old") && homeTags.Contains("april_fools")
+                    && homeBlockImages.All(im => im.Source is System.Windows.Media.Imaging.BitmapSource b && b.PixelWidth == 128);
+
+                w.RunSelfTestStep("wizard");
+                await Task.Delay(350);
+                await FlushUiAsync();
+                w.WizardPageView.OpenVersionStep2ById("25w10a");
+                await Task.Delay(260);
+                await FlushUiAsync();
+
+                var corePanel = FindByName<StackPanel>(w.WizardPageView, "CoreCardsPanel")!;
+                var coreImgs = FindAll<System.Windows.Controls.Image>(corePanel).ToList();
+                bool coreCardsHaveSnapshotIcon = coreImgs.Count >= 5
+                    && coreImgs.All(im => (im.Tag?.ToString() ?? "") == "snapshot"
+                        && im.Source is System.Windows.Media.Imaging.BitmapSource b && b.PixelWidth == 128);
+
+                bool trayBeforeClose = w.HasTrayIcon;
+                await w.CloseCleanlyForTestAsync(mock);
+                Assert(windowIconOk && catClassifyOk && homeIconsMatch && coreCardsHaveSnapshotIcon,
+                    "Mock-16. 启动器 ICO (任务栏/后台托盘) 与 4 种 Minecraft 方块图标匹配下载核心及首页各版本实例",
+                    $"winIcon={windowIconOk}, tray={trayBeforeClose}, classify={catClassifyOk}, homeTags=[{string.Join(",", homeTags)}], coreImgs={coreImgs.Count}",
+                    $"winIcon={windowIconOk}, tray={trayBeforeClose}, classify={catClassifyOk}, homeTags=[{string.Join(",", homeTags)}], coreImgs={coreImgs.Count}");
+            }).Task.Unwrap();
         }
         finally
         {

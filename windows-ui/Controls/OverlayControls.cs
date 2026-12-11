@@ -139,16 +139,69 @@ public static class StatusBadgeHelper
 
     private static readonly Dictionary<string, BitmapSource> _blockIconCache = new();
 
+    private static readonly HashSet<string> AprilFoolsVersionIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "24w14potato", "23w13a_or_b", "22w13oneblockatatime", "20w14infinite", "20w14∞",
+        "3D Shareware v1.34", "1.RV-Pre1", "15w14a", "25w14craftmine", "26w14a"
+    };
+
     /// <summary>
-    /// Creates crisp PCL2-style 16x16 isometric pixel-art Minecraft block icons for version categories:
+    /// Classifies an instance or catalog version into release, snapshot, old, or april_fools.
+    /// </summary>
+    public static string ClassifyVersionCategory(string? version, string? provider = null)
+    {
+        if (string.IsNullOrWhiteSpace(version)) return "release";
+        string v = version.Trim();
+        int at = v.IndexOf('@');
+        if (at > 0) v = v[..at];
+
+        if (string.Equals(provider, "neoforge", StringComparison.OrdinalIgnoreCase))
+        {
+            // NeoForge versions track modern Minecraft releases (e.g. 21.1.172 -> 1.21.1)
+            return "release";
+        }
+        if (string.Equals(provider, "forge", StringComparison.OrdinalIgnoreCase))
+        {
+            int dash = v.IndexOf('-');
+            if (dash > 0) v = v[..dash];
+        }
+
+        if (AprilFoolsVersionIds.Contains(v)) return "april_fools";
+        if (v.StartsWith("b1.", StringComparison.OrdinalIgnoreCase)
+            || v.StartsWith("a1.", StringComparison.OrdinalIgnoreCase)
+            || v.StartsWith("c0.", StringComparison.OrdinalIgnoreCase)
+            || v.StartsWith("rd-", StringComparison.OrdinalIgnoreCase)
+            || v.StartsWith("in-", StringComparison.OrdinalIgnoreCase)
+            || v.StartsWith("inf-", StringComparison.OrdinalIgnoreCase))
+        {
+            return "old";
+        }
+        if (System.Text.RegularExpressions.Regex.IsMatch(v, @"^\d{2}w\d{2}[a-z]$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            || v.Contains("-pre", StringComparison.OrdinalIgnoreCase)
+            || v.Contains("-rc", StringComparison.OrdinalIgnoreCase)
+            || v.Contains("-snapshot", StringComparison.OrdinalIgnoreCase))
+        {
+            return "snapshot";
+        }
+        return "release";
+    }
+
+    public static FrameworkElement CreateVersionBlockIconForInstance(string? version, string? provider = null, double size = 34)
+    {
+        return CreateVersionBlockIcon(ClassifyVersionCategory(version, provider), size);
+    }
+
+    /// <summary>
+    /// Creates crisp Minecraft block icons from uploaded artwork assets:
     /// release=Grass Block, snapshot=Command Block, old=Cobblestone, april_fools=Gold Block.
     /// </summary>
     public static FrameworkElement CreateVersionBlockIcon(string categoryKey, double size = 28)
     {
         if (!_blockIconCache.TryGetValue(categoryKey, out var bmp))
         {
-            bmp = RenderIsometricBlockBitmap(categoryKey);
-            bmp.Freeze();
+            bmp = LoadEmbeddedBlockBitmap(categoryKey) ?? RenderIsometricBlockBitmap(categoryKey);
+            if (!bmp.IsFrozen) bmp.Freeze();
             _blockIconCache[categoryKey] = bmp;
         }
 
@@ -158,10 +211,36 @@ public static class StatusBadgeHelper
             Width = size,
             Height = size,
             Stretch = Stretch.Uniform,
-            VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center,
+            Tag = categoryKey
         };
-        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.NearestNeighbor);
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
         return img;
+    }
+
+    private static BitmapSource? LoadEmbeddedBlockBitmap(string categoryKey)
+    {
+        string file = categoryKey switch
+        {
+            "release" => "block-release.png",
+            "snapshot" => "block-snapshot.png",
+            "april_fools" => "block-april-fools.png",
+            _ => "block-old.png"
+        };
+        try
+        {
+            var bi = new BitmapImage();
+            bi.BeginInit();
+            bi.UriSource = new Uri($"pack://application:,,,/Assets/{file}", UriKind.Absolute);
+            bi.CacheOption = BitmapCacheOption.OnLoad;
+            bi.EndInit();
+            bi.Freeze();
+            return bi;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static BitmapSource RenderIsometricBlockBitmap(string categoryKey)

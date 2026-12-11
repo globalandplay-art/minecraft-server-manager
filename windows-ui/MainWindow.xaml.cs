@@ -79,6 +79,12 @@ public partial class MainWindow : Window
         InitializeComponent();
         _rpc = rpc;
         _settings = settings;
+        try
+        {
+            Icon = System.Windows.Media.Imaging.BitmapFrame.Create(
+                new Uri("pack://application:,,,/Assets/msl-launcher.ico", UriKind.Absolute));
+        }
+        catch { }
 
         _instancesPage = new InstancesPage(
             openWorkspace: OpenWorkspaceFor,
@@ -1361,15 +1367,30 @@ public partial class MainWindow : Window
     {
         try
         {
-            using var bmp = new Bitmap(16, 16);
-            using (var g = Graphics.FromImage(bmp))
+            System.Drawing.Icon? icon = null;
+            try
             {
-                g.Clear(DrawingColor.FromArgb(0x13, 0x70, 0xF3));
-                using var ice = new SolidBrush(DrawingColor.FromArgb(0xEA, 0xF2, 0xFE));
-                g.FillRectangle(ice, 3, 4, 3, 8);
-                g.FillRectangle(ice, 10, 4, 3, 8);
+                var res = Application.GetResourceStream(new Uri("pack://application:,,,/Assets/msl-launcher.ico", UriKind.Absolute));
+                if (res != null)
+                {
+                    using var stream = res.Stream;
+                    icon = new System.Drawing.Icon(stream, new System.Drawing.Size(32, 32));
+                }
             }
-            var icon = System.Drawing.Icon.FromHandle(bmp.GetHicon());
+            catch { }
+
+            if (icon == null)
+            {
+                using var bmp = new Bitmap(16, 16);
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(DrawingColor.FromArgb(0x0B, 0x5B, 0xCB));
+                    using var ice = new SolidBrush(DrawingColor.FromArgb(0xEA, 0xF2, 0xFE));
+                    g.FillRectangle(ice, 3, 4, 3, 8);
+                    g.FillRectangle(ice, 10, 4, 3, 8);
+                }
+                icon = System.Drawing.Icon.FromHandle(bmp.GetHicon());
+            }
             var menu = new WinForms.ContextMenuStrip();
             menu.Items.Add("打开 MSL", null, (_, _) => Dispatcher.Invoke(RestoreFromTray));
             menu.Items.Add("安全退出 MSL", null, (_, _) => Dispatcher.Invoke(RequestSafeExit));
@@ -1394,7 +1415,9 @@ public partial class MainWindow : Window
         if (_trayIcon != null)
         {
             _trayIcon.Visible = false;
+            var oldIcon = _trayIcon.Icon;
             _trayIcon.Dispose();
+            oldIcon?.Dispose();
             _trayIcon = null;
         }
     }

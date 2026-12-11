@@ -176,7 +176,7 @@ public partial class WorkspacePage : UserControl
             _updatingSwitcher = false;
         }
 
-        CoreIconHost.Content = StatusBadgeHelper.CreateCoreIcon(item.Provider, 28, 15);
+        CoreIconHost.Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, 28);
         CoreBadgeHost.Content = StatusBadgeHelper.CreateBadge(
             $"{item.ProviderLabel} {item.Version}", null, "Msl.NeutralBadgeBg", "Msl.NeutralBadgeFg");
         var st = StatusBadgeHelper.DescribeState(item.State);
