@@ -2,13 +2,31 @@ package msl.app;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LocalRpcTest {
     @TempDir Path temp;
+
+    @Test void stripsUtf8BomFromDataDirPointerAndCliArgs() throws Exception {
+        Path pointer = temp.resolve("data-dir.txt");
+        byte[] bomBytes = new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+        byte[] pathBytes = "D:\\MSL\\MSL-Data\r\n".getBytes(StandardCharsets.UTF_8);
+        byte[] all = new byte[bomBytes.length + pathBytes.length];
+        System.arraycopy(bomBytes, 0, all, 0, bomBytes.length);
+        System.arraycopy(pathBytes, 0, all, bomBytes.length, pathBytes.length);
+        Files.write(pointer, all);
+
+        assertEquals(Path.of("D:\\MSL\\MSL-Data"), Main.parsePointerDataDirectory(pointer));
+        var args = new ArrayList<>(List.of("--data", "\uFEFFD:\\Custom\\Data", "list"));
+        assertEquals(Path.of("D:\\Custom\\Data"), Main.resolveDataDirectory(args));
+        assertEquals(List.of("list"), args);
+    }
 
     @Test void requiresMatchingKeyAndIdentity() throws Exception {
         var calls = new AtomicInteger();

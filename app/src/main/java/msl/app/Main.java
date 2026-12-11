@@ -13,11 +13,7 @@ public final class Main {
     public static void main(String[] arguments) {
         try {
             var args = new ArrayList<>(List.of(arguments));
-            Path home = Path.of(System.getProperty("user.home"), "MSL-Data");
-            if (args.size() >= 2 && "--data".equals(args.getFirst())) {
-                args.removeFirst();
-                home = Path.of(args.removeFirst());
-            }
+            Path home = resolveDataDirectory(args);
             if (args.equals(List.of("help")) || args.equals(List.of("--help"))) {
                 System.out.println("""
                         MSL [--data DIRECTORY] [desktop|daemon|list|versions|shutdown]
@@ -78,9 +74,50 @@ public final class Main {
                 }
             }
         } catch (Exception e) {
+            Throwable root = e;
+            while (root.getCause() != null && root.getCause() != root) root = root.getCause();
             System.err.println(Objects.toString(e.getMessage(), e.getClass().getSimpleName()));
+            if (root != e) root.printStackTrace(System.err);
             System.exit(1);
         }
+    }
+
+    static Path resolveDataDirectory(List<String> args) {
+        if (args.size() >= 2 && "--data".equals(args.getFirst())) {
+            args.removeFirst();
+            return Path.of(stripLeadingBom(args.removeFirst()).trim());
+        }
+        return defaultDataDirectory();
+    }
+
+    static Path parsePointerDataDirectory(Path configFile) {
+        if (Files.isRegularFile(configFile, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                String saved = stripLeadingBom(Files.readString(configFile, java.nio.charset.StandardCharsets.UTF_8)).trim();
+                if (!saved.isEmpty()) return Path.of(saved);
+            } catch (IOException | InvalidPathException ignored) {}
+        }
+        return null;
+    }
+
+    private static String stripLeadingBom(String value) {
+        if (value == null) return "";
+        int i = 0;
+        while (i < value.length() && (value.charAt(i) == '\uFEFF' || Character.isWhitespace(value.charAt(i)))) {
+            i++;
+        }
+        return i > 0 ? value.substring(i) : value;
+    }
+
+    private static Path defaultDataDirectory() {
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (localAppData != null && !localAppData.isBlank()) {
+            Path configFile = Path.of(localAppData, "MSL", "data-dir.txt");
+            Path parsed = parsePointerDataDirectory(configFile);
+            if (parsed != null) return parsed;
+            return Path.of(localAppData, "MSL-Data");
+        }
+        return Path.of(System.getProperty("user.home"), "MSL-Data");
     }
 
     static Process spawn(Data data, Path log, String... command) throws Exception {

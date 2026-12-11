@@ -197,12 +197,12 @@ public partial class WizardPage : UserControl
             JsonNode? res = null;
             try
             {
-                res = await _rpc.CallAsync(["vanilla-catalog"]);
+                res = await _rpc.CallAsync(["vanilla-catalog"], 25_000);
             }
-            catch
+            catch (Exception ex) when (ex.Message.Contains("Unknown", StringComparison.OrdinalIgnoreCase))
             {
-                // Fallback for minimal mock or legacy endpoints
-                res = await _rpc.CallAsync(["versions", "vanilla"]);
+                // Fallback only for minimal mocks/legacy endpoints lacking vanilla-catalog
+                res = await _rpc.CallAsync(["versions", "vanilla"], 25_000);
             }
             if (seq != _catalogLoadSeq) return;
 
