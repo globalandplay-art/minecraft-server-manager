@@ -11,6 +11,44 @@ import java.util.*;
 import java.util.jar.JarFile;
 
 final class Resources {
+    interface ModrinthClient {
+        com.fasterxml.jackson.databind.JsonNode detail(String project) throws IOException, InterruptedException;
+        com.fasterxml.jackson.databind.JsonNode version(String version) throws IOException, InterruptedException;
+        com.fasterxml.jackson.databind.JsonNode versions(String project, String gameVersion, Set<String> loaders)
+                throws IOException, InterruptedException;
+        Path download(Modrinth.Selection selection) throws IOException, InterruptedException;
+    }
+
+    @FunctionalInterface
+    interface TestCall {
+        Object run() throws IOException, InterruptedException;
+    }
+
+    private static final ThreadLocal<ModrinthClient> TEST_MODRINTH = new ThreadLocal<>();
+
+    static Object withModrinth(ModrinthClient client, TestCall action) throws IOException, InterruptedException {
+        ModrinthClient previous = TEST_MODRINTH.get();
+        TEST_MODRINTH.set(client);
+        try {
+            return action.run();
+        } finally {
+            if (previous == null) TEST_MODRINTH.remove();
+            else TEST_MODRINTH.set(previous);
+        }
+    }
+
+    private static ModrinthClient modrinth(Data data) throws IOException {
+        ModrinthClient override = TEST_MODRINTH.get();
+        if (override != null) return override;
+        var live = new Modrinth(new Downloads(data.root.resolve("cache")));
+        return new ModrinthClient() {
+            @Override public com.fasterxml.jackson.databind.JsonNode detail(String p) throws IOException, InterruptedException { return live.detail(p); }
+            @Override public com.fasterxml.jackson.databind.JsonNode version(String v) throws IOException, InterruptedException { return live.version(v); }
+            @Override public com.fasterxml.jackson.databind.JsonNode versions(String p, String g, Set<String> l) throws IOException, InterruptedException { return live.versions(p, g, l); }
+            @Override public Path download(Modrinth.Selection s) throws IOException, InterruptedException { return live.download(s); }
+        };
+    }
+
     private static final String META_FILE = "modrinth-meta.json";
 
     private Resources() {}
@@ -88,12 +126,36 @@ final class Resources {
                     if ((args.size() != 6 && !withDeps) || !Set.of("--confirm", "--confirm-unknown").contains(args.get(5)))
                         throw new IOException("Review version metadata and confirm installation");
                     var match = matchFor(instance);
-                    var modrinth = new Modrinth(new Downloads(data.root.resolve("cache")));
+                    var modrinth = modrinth(data);
                     boolean allowUnknown = args.get(5).equals("--confirm-unknown");
                     var installed = new ArrayList<Map<String, Object>>();
                     var visited = new HashSet<String>();
-                    installRecursive(dir, resources, instance, match, modrinth, args.get(3), args.get(4),
-                            allowUnknown, withDeps, 0, visited, installed);
+                    Path stageDir = Files.createTempDirectory(dir, ".res-stage-");
+                    var plan = new ArrayList<StagedInstall>();
+                    var placed = new ArrayList<Path>();
+                    try {
+                        stageRecursive(dir, resources, stageDir, instance, match, modrinth, args.get(3), args.get(4),
+                                allowUnknown, withDeps, 0, visited, plan);
+                        for (var item : plan) {
+                            Files.move(item.stagedJar(), item.target(), StandardCopyOption.REPLACE_EXISTING);
+                            placed.add(item.target());
+                        }
+                        for (var item : plan) {
+                            recordMeta(dir, item.selection().project(), item.title(),
+                                    item.selection().version(), item.selection().versionNumber(),
+                                    item.target().getFileName().toString());
+                            installed.add(Map.of("project", item.selection().project(), "title", item.title(),
+                                    "version", item.selection().version(), "versionNumber", item.selection().versionNumber(),
+                                    "file", item.target().getFileName().toString()));
+                        }
+                    } catch (IOException | InterruptedException | RuntimeException | Error e) {
+                        for (Path p : placed) {
+                            try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+                        }
+                        throw e;
+                    } finally {
+                        if (Files.exists(stageDir)) Data.discardStage(stageDir);
+                    }
                     yield installed.size() == 1 ? installed.getFirst()
                             : Map.of("primary", installed.getFirst(), "installed", installed);
                 }
@@ -101,7 +163,7 @@ final class Resources {
                     if (args.size() != 6 || !Set.of("--confirm", "--confirm-unknown").contains(args.get(5)))
                         throw new IOException("Usage: resources-update UUID plugins|mods PROJECT VERSION_ID --confirm");
                     var match = matchFor(instance);
-                    var modrinth = new Modrinth(new Downloads(data.root.resolve("cache")));
+                    var modrinth = modrinth(data);
                     String projectId = args.get(3);
                     String versionId = args.get(4);
                     var detail = modrinth.detail(projectId);
@@ -110,21 +172,30 @@ final class Resources {
                             args.get(5).equals("--confirm-unknown"), true);
                     Path target = jar(resources, "modrinth-" + selection.project() + ".jar");
                     Path disabled = target.resolveSibling(target.getFileName() + ".disabled");
+                    boolean wasDisabled = Files.exists(disabled, LinkOption.NOFOLLOW_LINKS)
+                            && !Files.exists(target, LinkOption.NOFOLLOW_LINKS);
                     Path existing = Files.exists(target, LinkOption.NOFOLLOW_LINKS) ? target
                             : (Files.exists(disabled, LinkOption.NOFOLLOW_LINKS) ? disabled : null);
                     if (existing == null) throw new IOException("Project is not currently installed: " + projectId);
-                    // Save rollback snapshot before replacing
-                    Path rollbackDir = dir.resolve("resource-rollback");
-                    Data.privateDirectory(rollbackDir);
-                    String stamp = Long.toString(Instant.now().toEpochMilli());
-                    Files.copy(existing, rollbackDir.resolve(selection.project() + "-" + stamp + ".jar"),
-                            StandardCopyOption.REPLACE_EXISTING);
-                    downloadAndPlace(modrinth, selection, instance, resources, target);
-                    if (!existing.equals(target)) Files.deleteIfExists(existing);
+                    Path finalTarget = wasDisabled ? disabled : target;
+                    Path stageDir = Files.createTempDirectory(dir, ".res-update-stage-");
+                    try {
+                        Path stagedNew = stageValidatedJar(modrinth, selection, instance, stageDir);
+                        // Save rollback snapshot only after staged JAR is downloaded and validated
+                        Path rollbackDir = dir.resolve("resource-rollback");
+                        Data.privateDirectory(rollbackDir);
+                        String stamp = Long.toString(Instant.now().toEpochMilli());
+                        Files.copy(existing, rollbackDir.resolve(selection.project() + "-" + stamp + ".jar"),
+                                StandardCopyOption.REPLACE_EXISTING);
+                        Files.move(stagedNew, finalTarget, StandardCopyOption.REPLACE_EXISTING);
+                        if (!existing.equals(finalTarget)) Files.deleteIfExists(existing);
+                    } finally {
+                        if (Files.exists(stageDir)) Data.discardStage(stageDir);
+                    }
                     recordMeta(dir, selection.project(), detail.path("title").asText(selection.project()),
-                            selection.version(), selection.versionNumber(), target.getFileName().toString());
+                            selection.version(), selection.versionNumber(), finalTarget.getFileName().toString());
                     yield Map.of("project", selection.project(), "version", selection.version(),
-                            "versionNumber", selection.versionNumber(), "file", target.getFileName().toString());
+                            "versionNumber", selection.versionNumber(), "file", finalTarget.getFileName().toString());
                 }
                 case "resources-rollback" -> {
                     if (args.size() != 4) throw new IOException("Usage: resources-rollback UUID plugins|mods PROJECT");
@@ -134,16 +205,31 @@ final class Resources {
                     if (snapshot == null) throw new IOException("没有可用的历史版本快照可供回滚");
                     Path target = jar(resources, "modrinth-" + projectId + ".jar");
                     Path disabled = target.resolveSibling(target.getFileName() + ".disabled");
-                    if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    boolean wasDisabled = Files.exists(disabled, LinkOption.NOFOLLOW_LINKS)
+                            && !Files.exists(target, LinkOption.NOFOLLOW_LINKS);
+                    Path dest = wasDisabled ? disabled : target;
+                    Path existing = Files.exists(target, LinkOption.NOFOLLOW_LINKS) ? target
+                            : (Files.exists(disabled, LinkOption.NOFOLLOW_LINKS) ? disabled : null);
+                    Path trashed = null;
+                    if (existing != null) {
                         Path trash = dir.resolve("resource-trash");
                         Data.privateDirectory(trash);
-                        Files.move(target, trash.resolve(UUID.randomUUID() + "-" + target.getFileName()));
+                        trashed = trash.resolve(UUID.randomUUID() + "-" + existing.getFileName());
+                        Files.move(existing, trashed);
                     }
-                    Files.deleteIfExists(disabled);
-                    Files.move(snapshot, target);
+                    try {
+                        Files.move(snapshot, dest, StandardCopyOption.REPLACE_EXISTING);
+                    } catch (IOException | RuntimeException | Error e) {
+                        if (trashed != null && Files.exists(trashed)) {
+                            try { Files.move(trashed, existing, StandardCopyOption.REPLACE_EXISTING); } catch (IOException ignored) {}
+                        }
+                        throw e;
+                    }
+                    if (!dest.equals(disabled)) Files.deleteIfExists(disabled);
+                    if (!dest.equals(target)) Files.deleteIfExists(target);
                     recordMeta(dir, projectId, readMeta(dir).path(projectId).path("title").asText(projectId),
-                            "rolled-back", "已回滚版本", target.getFileName().toString());
-                    yield Map.of("project", projectId, "file", target.getFileName().toString(), "status", "rolled-back");
+                            "rolled-back", "已回滚版本", dest.getFileName().toString());
+                    yield Map.of("project", projectId, "file", dest.getFileName().toString(), "status", "rolled-back");
                 }
                 case "resources-import" -> {
                     if (args.size() != 5 || !args.get(4).equals("--trusted-jar"))
@@ -193,10 +279,12 @@ final class Resources {
         }
     }
 
-    private static void installRecursive(Path dir, Path resources, Data.Instance instance, Match match,
-                                         Modrinth modrinth, String projectId, String versionId,
-                                         boolean allowUnknown, boolean withDeps, int depth,
-                                         Set<String> visited, List<Map<String, Object>> installed)
+    private record StagedInstall(Modrinth.Selection selection, String title, Path stagedJar, Path target) {}
+
+    private static void stageRecursive(Path dir, Path resources, Path stageDir, Data.Instance instance, Match match,
+                                       ModrinthClient modrinth, String projectId, String versionId,
+                                       boolean allowUnknown, boolean withDeps, int depth,
+                                       Set<String> visited, List<StagedInstall> plan)
             throws IOException, InterruptedException {
         if (depth > 5) throw new IOException("Dependency chain exceeds maximum depth");
         var detail = modrinth.detail(projectId);
@@ -221,12 +309,8 @@ final class Resources {
             if (depth == 0) throw new IOException("A version of this Modrinth project is already installed");
             return;
         }
-        downloadAndPlace(modrinth, selection, instance, resources, target);
-        recordMeta(dir, selection.project(), detail.path("title").asText(selection.project()),
-                selection.version(), selection.versionNumber(), target.getFileName().toString());
-        installed.add(Map.of("project", selection.project(), "title", detail.path("title").asText(selection.project()),
-                "version", selection.version(), "versionNumber", selection.versionNumber(),
-                "file", target.getFileName().toString()));
+        Path stagedJar = stageValidatedJar(modrinth, selection, instance, stageDir);
+        plan.add(new StagedInstall(selection, detail.path("title").asText(selection.project()), stagedJar, target));
         if (withDeps) {
             for (var dep : selection.requiredDependencies()) {
                 if (dep.projectId().isBlank() && dep.versionId().isBlank()) continue;
@@ -235,27 +319,24 @@ final class Resources {
                     depProj = modrinth.version(dep.versionId()).path("project_id").asText("");
                 }
                 if (!depProj.isBlank()) {
-                    installRecursive(dir, resources, instance, match, modrinth, depProj, dep.versionId(),
-                            true, true, depth + 1, visited, installed);
+                    stageRecursive(dir, resources, stageDir, instance, match, modrinth, depProj, dep.versionId(),
+                            true, true, depth + 1, visited, plan);
                 }
             }
         }
     }
 
-    private static void downloadAndPlace(Modrinth modrinth, Modrinth.Selection selection, Data.Instance instance,
-                                         Path resources, Path target) throws IOException, InterruptedException {
+    private static Path stageValidatedJar(ModrinthClient modrinth, Modrinth.Selection selection,
+                                          Data.Instance instance, Path stageDir)
+            throws IOException, InterruptedException {
         Path source = modrinth.download(selection);
-        Path stage = Files.createTempFile(resources, ".resource-", ".tmp");
-        try {
-            try (var archive = new JarFile(source.toFile())) {
-                if (archive.size() == 0) throw new IOException("Empty JAR");
-                if (instance.provider().equals("neoforge")) checkNeoForge(archive, instance.version());
-            }
-            Files.copy(source, stage, StandardCopyOption.REPLACE_EXISTING);
-            Files.move(stage, target, StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(stage);
+        try (var archive = new JarFile(source.toFile())) {
+            if (archive.size() == 0) throw new IOException("Empty JAR");
+            if (instance.provider().equals("neoforge")) checkNeoForge(archive, instance.version());
         }
+        Path staged = stageDir.resolve(selection.project() + "-" + UUID.randomUUID() + ".jar");
+        Files.copy(source, staged, StandardCopyOption.REPLACE_EXISTING);
+        return staged;
     }
 
     private static List<Map<String, Object>> checkUpdates(Data data, Path dir, Data.Instance instance)
@@ -263,7 +344,7 @@ final class Resources {
         var meta = readMeta(dir);
         if (meta.isEmpty()) return List.of();
         var match = matchFor(instance);
-        var modrinth = new Modrinth(new Downloads(data.root.resolve("cache")));
+        var modrinth = modrinth(data);
         var updates = new ArrayList<Map<String, Object>>();
         for (var entry : meta.properties()) {
             String projId = entry.getKey();

@@ -371,19 +371,40 @@ final class Daemon {
             case "start-all" -> batch(true);
             case "stop-all" -> batch(false);
             case "shutdown" -> shutdown();
+            case "shutdown-status" -> shutdownStatus;
             default -> throw new IOException("Unknown operation");
         };
     }
 
+    private volatile Map<String, Object> shutdownStatus =
+            Map.of("phase", "IDLE", "detail", "", "done", 0, "total", 0, "error", "");
+
     private String batch(boolean launch) throws Exception {
         List<String> failures = new ArrayList<>();
-        for (var instance : data.list()) {
+        List<Data.Instance> instances = data.list();
+        List<Data.Instance> targets = launch ? instances : instances.stream()
+                .filter(inst -> Files.exists(data.instance(inst.id()).resolve("active.json"), LinkOption.NOFOLLOW_LINKS))
+                .toList();
+        int total = targets.size();
+        int done = 0;
+        for (var instance : targets) {
+            if (!launch && shuttingDown) {
+                shutdownStatus = Map.of("phase", "SAVING",
+                        "detail", "正在保存并停止 " + instance.name() + " (" + (done + 1) + "/" + Math.max(1, total) + ")…",
+                        "done", done, "total", total, "error", "");
+            }
             try {
                 if (launch) {
                     var current = Data.JSON.valueToTree(status(instance.id())).path("state").asText();
                     if (!Set.of("RUNNING", "STARTING").contains(current)) start(instance.id());
                 } else {
                     stop(instance.id());
+                    done++;
+                    if (shuttingDown) {
+                        shutdownStatus = Map.of("phase", "SAVING",
+                                "detail", "已安全停止 " + instance.name() + " (" + done + "/" + Math.max(1, total) + ")",
+                                "done", done, "total", total, "error", "");
+                    }
                 }
             } catch (IOException e) {
                 failures.add(instance.name() + ": " + e.getMessage());
@@ -395,12 +416,18 @@ final class Daemon {
 
     private Object shutdown() throws Exception {
         shuttingDown = true;
+        shutdownStatus = Map.of("phase", "SAVING", "detail", "正在检查运行中的服务端…",
+                "done", 0, "total", 0, "error", "");
         try {
             batch(false);
+            shutdownStatus = Map.of("phase", "DONE", "detail", "所有服务端已保存并停止",
+                    "done", 0, "total", 0, "error", "");
             exit.countDown();
             return "MSL stopped";
         } catch (Exception e) {
             shuttingDown = false;
+            shutdownStatus = Map.of("phase", "FAILED", "detail", "停服失败",
+                    "done", 0, "total", 0, "error", Objects.toString(e.getMessage(), "停服失败"));
             throw e;
         }
     }

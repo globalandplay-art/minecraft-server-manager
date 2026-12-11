@@ -11,6 +11,87 @@ public final class Installation {
     private final Vanilla vanilla;
     private final Downloads downloads;
     private final JavaRuntime runtime;
+    private final java.util.Map<String, ServerProvider> testProviders = new java.util.concurrent.ConcurrentHashMap<>();
+    private SwitchCopyHook switchCopyHook;
+
+    @FunctionalInterface
+    public interface PortLockedAction<T> {
+        T run() throws IOException;
+    }
+
+    @FunctionalInterface
+    interface SwitchCopyHook {
+        void copy(Path source, Path target) throws IOException;
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Path, Object> PORT_MONITORS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Path, Object> INSTANCE_MONITORS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static <T> T withPortLock(Data data, PortLockedAction<T> action) throws IOException {
+        Path root = data.root.toAbsolutePath().normalize();
+        Object monitor = PORT_MONITORS.computeIfAbsent(root, k -> new Object());
+        synchronized (monitor) {
+            Path lockFile = root.resolve("instances").resolve(".ports.lock");
+            try (var ch = java.nio.channels.FileChannel.open(lockFile,
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 var ignored = ch.lock()) {
+                return action.run();
+            }
+        }
+    }
+
+    public static void checkPortExcluding(Data data, UUID excludeId, int port) throws IOException {
+        for (Data.Instance inst : data.list()) {
+            if (excludeId != null && excludeId.equals(inst.id())) continue;
+            if (inst.port() == port) {
+                throw new IOException("Port " + port + " is already used by " + inst.name());
+            }
+        }
+    }
+
+    Installation withProvider(String kind, ServerProvider provider) {
+        testProviders.put(kind, provider);
+        return this;
+    }
+
+    Installation withSwitchCopyHook(SwitchCopyHook hook) {
+        this.switchCopyHook = hook;
+        return this;
+    }
+
+    Data.Instance publishStagedInstance(Path stage, UUID id, int port) throws IOException {
+        return withPortLock(data, () -> {
+            checkPort(port);
+            Data.Instance instance = Data.read(stage.resolve("instance.json"), Data.Instance.class);
+            Files.move(stage, data.instance(id), StandardCopyOption.ATOMIC_MOVE);
+            return instance;
+        });
+    }
+
+    private <T> T withInstanceLock(Path dir, PortLockedAction<T> action) throws IOException {
+        Path norm = dir.toAbsolutePath().normalize();
+        Object monitor = INSTANCE_MONITORS.computeIfAbsent(norm, k -> new Object());
+        synchronized (monitor) {
+            Path lockFile = norm.resolve("supervisor.lock");
+            try (var channel = java.nio.channels.FileChannel.open(lockFile,
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+                java.nio.channels.FileLock lock;
+                try {
+                    lock = channel.tryLock();
+                } catch (java.nio.channels.OverlappingFileLockException e) {
+                    throw new IOException("Instance is currently running or locked by supervisor", e);
+                }
+                if (lock == null) {
+                    throw new IOException("Instance is currently running or locked by supervisor");
+                }
+                try (lock) {
+                    return action.run();
+                }
+            }
+        }
+    }
 
     public Installation(Data data) throws IOException {
         this.data = data;
@@ -19,7 +100,13 @@ public final class Installation {
         runtime = new JavaRuntime(data.root.resolve("runtimes"), downloads);
     }
 
+    public java.util.List<java.util.Map<String, String>> vanillaCatalog() throws IOException, InterruptedException {
+        return vanilla.versionCatalog();
+    }
+
     public ServerProvider provider(String kind) throws IOException {
+        ServerProvider override = testProviders.get(kind);
+        if (override != null) return override;
         return switch (kind) {
             case "vanilla" -> vanilla;
             case "paper" -> new Paper(data.root.resolve("cache"), vanilla);
@@ -112,7 +199,7 @@ public final class Installation {
             instance = new Data.Instance(id, instance.name(), instance.provider(), instance.version(), javaMajor,
                     data.root.relativize(java).toString(), port, memoryMiB);
             Data.write(stage.resolve("instance.json"), instance);
-            Files.move(stage, data.instance(id), StandardCopyOption.ATOMIC_MOVE);
+            instance = publishStagedInstance(stage, id, port);
             return instance;
         } finally {
             try {
@@ -131,6 +218,18 @@ public final class Installation {
     public Data.Instance install(String kind, String name, String version, int port, int memoryMiB, String java,
                                  boolean eula, Progress progress) throws IOException, InterruptedException {
         UUID id = UUID.randomUUID();
+        Path stage = prepareInstallStage(id, kind, name, version, port, memoryMiB, java, eula, progress);
+        try {
+            Data.Instance instance = publishStagedInstance(stage, id, port);
+            if (progress != null) progress.update(1.0, "安装完成");
+            return instance;
+        } finally {
+            if (Files.exists(stage)) Data.discardStage(stage);
+        }
+    }
+
+    Path prepareInstallStage(UUID id, String kind, String name, String version, int port, int memoryMiB, String java,
+                             boolean eula, Progress progress) throws IOException, InterruptedException {
         var candidate = new Data.Instance(id, name, kind, version, 0, java, port, memoryMiB);
         checkPort(port);
         if (progress != null) progress.update(0.05, "正在获取 " + kind + " " + version + " 官方元数据…");
@@ -162,11 +261,134 @@ public final class Installation {
                     enable-status=true
                     """.formatted(port), StandardCharsets.US_ASCII);
             Data.write(stage.resolve("instance.json"), instance);
-            Files.move(stage, data.instance(id), StandardCopyOption.ATOMIC_MOVE);
-            if (progress != null) progress.update(1.0, "安装完成");
+            return stage;
+        } catch (IOException | InterruptedException | RuntimeException | Error e) {
+            if (Files.exists(stage)) Data.discardStage(stage);
+            throw e;
+        }
+    }
+
+    public Data.Instance switchVersion(UUID id, String kind, String version, String java, Progress progress)
+            throws IOException, InterruptedException {
+        Path instanceDir = data.instance(id);
+        var existing = data.require(id);
+        if (Files.exists(instanceDir.resolve("active.json"), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Cannot switch version while server is running");
+        }
+        if (Files.exists(instanceDir.resolve("restore-journal.json"), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Cannot switch version while a backup restore is pending");
+        }
+        if (progress != null) progress.update(0.05, "正在获取 " + kind + " " + version + " 官方元数据…");
+        var provider = provider(kind);
+        if (progress != null) progress.update(0.20, "正在下载并校验目标服务端核心…");
+        var release = provider.download(version);
+        if (progress != null) progress.update(0.45, "正在准备 Java " + release.javaMajor() + " 运行时…");
+        Path executable = runtime.resolve(release.javaMajor(), java, (done, total, detail) -> {
+            if (progress != null) {
+                double frac = total > 0 ? 0.45 + 0.25 * Math.min(1.0, (double) done / total) : 0.55;
+                progress.update(frac, "Java " + release.javaMajor() + " · " + detail);
+            }
+        });
+        String javaPath = executable.startsWith(data.root) ? data.root.relativize(executable).toString() : executable.toString();
+
+        Path stage = Files.createTempDirectory(data.root.resolve("instances"), ".switch-");
+        try {
+            if (progress != null) progress.update(0.75, "正在准备新核心与加载器文件…");
+            Path stagedServer = Files.createDirectory(stage.resolve("server"));
+            provider.prepare(release, stagedServer, executable);
+
+            return withInstanceLock(instanceDir, () -> {
+                var current = data.require(id);
+                if (Files.exists(instanceDir.resolve("active.json"), LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("Cannot switch version while server is running");
+                }
+                if (Files.exists(instanceDir.resolve("restore-journal.json"), LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("Cannot switch version while a backup restore is pending");
+                }
+
+                Path serverDir = instanceDir.resolve("server");
+                Files.createDirectories(serverDir);
+                Path instanceJsonPath = instanceDir.resolve("instance.json");
+                byte[] originalInstanceBytes = Files.readAllBytes(instanceJsonPath);
+
+                Path holdDir = Files.createTempDirectory(instanceDir, ".switch-hold-");
+                var placedEntries = new java.util.ArrayList<Path>();
+                try {
+                    for (String coreName : new String[]{
+                            "server.jar", "fabric-server-launch.jar", "fabric-server-launch.properties",
+                            "libraries", ".fabric"}) {
+                        Path existingItem = serverDir.resolve(coreName);
+                        if (Files.exists(existingItem, LinkOption.NOFOLLOW_LINKS)) {
+                            Files.move(existingItem, holdDir.resolve(coreName), StandardCopyOption.REPLACE_EXISTING);
+                        }
+                    }
+
+                    try (var walk = Files.walk(stagedServer)) {
+                        for (Path src : walk.sorted().toList()) {
+                            if (src.equals(stagedServer)) continue;
+                            Path rel = stagedServer.relativize(src);
+                            Path dst = serverDir.resolve(rel);
+                            if (Files.isDirectory(src)) {
+                                if (!Files.exists(dst, LinkOption.NOFOLLOW_LINKS)) {
+                                    Files.createDirectories(dst);
+                                    placedEntries.add(dst);
+                                }
+                            } else {
+                                if (dst.getParent() != null && !Files.exists(dst.getParent(), LinkOption.NOFOLLOW_LINKS)) {
+                                    Files.createDirectories(dst.getParent());
+                                }
+                                if (switchCopyHook != null) {
+                                    switchCopyHook.copy(src, dst);
+                                } else {
+                                    Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING);
+                                }
+                                placedEntries.add(dst);
+                            }
+                        }
+                    }
+
+                    var updated = new Data.Instance(current.id(), current.name(), kind, release.version(),
+                            release.javaMajor(), javaPath, current.port(), current.memoryMiB());
+                    Data.write(instanceJsonPath, updated);
+                    if (progress != null) progress.update(1.0, "版本更换完成");
+                    return updated;
+                } catch (IOException | RuntimeException | Error e) {
+                    // Roll back partially written files and restore held core + metadata
+                    for (int i = placedEntries.size() - 1; i >= 0; i--) {
+                        Path p = placedEntries.get(i);
+                        try {
+                            if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
+                                Data.discardStage(p);
+                            } else {
+                                Files.deleteIfExists(p);
+                            }
+                        } catch (IOException ignored) {}
+                    }
+                    try (var held = Files.list(holdDir)) {
+                        for (Path item : held.toList()) {
+                            Path target = serverDir.resolve(item.getFileName());
+                            if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+                                Data.discardStage(target);
+                            }
+                            Files.move(item, target, StandardCopyOption.REPLACE_EXISTING);
+                        }
+                    } catch (IOException suppressed) {
+                        e.addSuppressed(suppressed);
+                    }
+                    try {
+                        Data.atomic(instanceJsonPath, originalInstanceBytes);
+                    } catch (IOException suppressed) {
+                        e.addSuppressed(suppressed);
+                    }
+                    throw e;
+                } finally {
+                    if (Files.exists(holdDir)) {
+                        try { Data.discardStage(holdDir); } catch (IOException ignored) {}
+                    }
+                }
+            });
         } finally {
             if (Files.exists(stage)) Data.discardStage(stage);
         }
-        return instance;
     }
 }

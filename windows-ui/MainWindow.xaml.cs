@@ -1,0 +1,1462 @@
+using System.Drawing;
+using System.IO;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+using Msl.Desktop.Controls;
+using Msl.Desktop.Models;
+using Msl.Desktop.Pages;
+using Msl.Desktop.Services;
+using WinForms = System.Windows.Forms;
+using DrawingColor = System.Drawing.Color;
+using MediaColor = System.Windows.Media.Color;
+
+namespace Msl.Desktop;
+
+public partial class MainWindow : Window
+{
+    private readonly IRpcClient _rpc;
+    private readonly UiSettings _settings;
+    private readonly DispatcherTimer _poller;
+
+    private readonly InstancesPage _instancesPage;
+    private readonly WizardPage _wizardPage;
+    private readonly SettingsPage _settingsPage;
+    private readonly WorkspacePage _workspacePage;
+
+    private WinForms.NotifyIcon? _trayIcon;
+    private bool _allowClose;
+    private bool _pollingInstances;
+    private bool _suppressPrimaryNav;
+    private bool _suppressSideNavSwitch;
+    private string _activePrimary = "";
+    private string _displayedPrimary = "";
+    private double _sidebarWidth;
+    private long _navGeneration;
+    private bool _isPrimaryExiting;
+    private bool _isSidebarEntering;
+    private bool _deferredInstanceSidebarSync;
+    private PrimaryTarget? _pendingPrimaryTarget;
+    private UiMotion.TransitionHandle? _primaryTransition;
+    private UiMotion.TransitionHandle? _sidebarExitTransition;
+    private UiMotion.TransitionHandle? _sidebarEnterTransition;
+
+    private sealed record PrimaryTarget(
+        string Key,
+        double SidebarWidth,
+        Func<IEnumerable<UIElement>>? SideItemsFactory,
+        Action PrepareIncoming,
+        Action? AfterLayout);
+    private string _activeWorkspaceTab = "console";
+    private string _activeWizardTab = "official";
+    private string _activeSettingsTab = "personalization";
+    private readonly HashSet<string> _completedTasks = [];
+    private readonly HashSet<string> _knownTasks = [];
+    private readonly HashSet<string> _cancellingTasks = [];
+    private readonly Dictionary<string, DateTime> _taskTimestamps = new();
+    private readonly List<FeedMessage> _messages = [];
+    private List<TaskItem> _latestTasks = [];
+    private IReadOnlyList<InstanceItem> _latestInstances = [];
+    private string _daemonStatusMessage = "已就绪 · 正在连接本地后台守护进程…";
+    private bool _taskFeedOpen;
+    private bool _hasUnreadActivity;
+
+    private ModalDialogSession? _exitModalSession;
+    private bool _shutdownInProgress;
+
+    private readonly Dictionary<string, RadioButton> _workspaceNavs = new();
+    private readonly Dictionary<string, RadioButton> _wizardNavs = new();
+    private readonly Dictionary<string, RadioButton> _settingsNavs = new();
+
+    private sealed record FeedMessage(DateTime OccurredAt, string Message, bool IsError);
+
+    public MainWindow(IRpcClient rpc, UiSettings settings, bool enableTray = true)
+    {
+        InitializeComponent();
+        _rpc = rpc;
+        _settings = settings;
+
+        _instancesPage = new InstancesPage(
+            openWorkspace: OpenWorkspaceFor,
+            openWizard: mode =>
+            {
+                _activeWizardTab = mode switch
+                {
+                    1 => "mrpack",
+                    2 => "copy",
+                    _ => "official"
+                };
+                if (_wizardNavs.TryGetValue(_activeWizardTab, out var wzRb)) wzRb.IsChecked = true;
+                if (_activePrimary == "wizard") _wizardPage?.SwitchSection(_activeWizardTab);
+                else NavWizard.IsChecked = true;
+            },
+            runInstanceAction: RunInstanceAction,
+            acceptEula: PromptAcceptEula,
+            refresh: RefreshAllAsync
+        );
+
+        _wizardPage = new WizardPage(_rpc, NotifyStatus, () =>
+        {
+            FlashTaskTrigger(markUnread: true);
+            _ = PollTasksAsync();
+            NavInstances.IsChecked = true;
+        });
+
+        _settingsPage = new SettingsPage(
+            _rpc,
+            _settings,
+            onAppearanceChanged: (mode, scheme, designStyle) =>
+            {
+                _settings.ThemeMode = mode;
+                _settings.AccentScheme = scheme;
+                _settings.DesignStyle = designStyle;
+                _settings.Save(_rpc.DataDirectory);
+                ThemeManager.Apply(System.Windows.Application.Current.Resources, mode, scheme, designStyle);
+                NotifyStatus($"已应用：{ThemeManager.GetDesignStyleName(designStyle)} · {ThemeManager.GetPalette(scheme).Name}", false);
+            },
+            notify: NotifyStatus,
+            onSafeExit: RequestSafeExit,
+            onRequestChangeDataDir: PromptChangeDataDir
+        );
+
+        _workspacePage = new WorkspacePage(
+            _rpc,
+            runInstanceAction: RunInstanceAction,
+            sendServerCommand: SendServerCommandAsync,
+            acceptEula: PromptAcceptEula,
+            notify: NotifyStatus,
+            refreshInstances: RefreshAllAsync,
+            onTaskSubmitted: () =>
+            {
+                FlashTaskTrigger(markUnread: true);
+                _ = PollTasksAsync();
+            },
+            overlayHost: OverlayHost,
+            onBackToList: () => NavInstances.IsChecked = true,
+            onCurrentInstanceChanged: SyncWorkspaceResourcesAvailability
+        );
+
+        BuildSecondaryNavItems();
+        if (enableTray) SetupTray();
+
+        WindowBorder.SizeChanged += (_, _) => UpdateWindowCornerClip();
+        StateChanged += (_, _) =>
+        {
+            bool max = WindowState == WindowState.Maximized;
+            WindowFrame.Margin = max ? new Thickness(7) : new Thickness(16);
+            WindowShadow.Visibility = max ? Visibility.Collapsed : Visibility.Visible;
+            WindowBorder.CornerRadius = max ? new CornerRadius(0) : new CornerRadius(8);
+            TitleBarBorder.CornerRadius = max ? new CornerRadius(0) : new CornerRadius(8, 8, 0, 0);
+            LeftSidebar.CornerRadius = max ? new CornerRadius(0) : new CornerRadius(0, 0, 0, 8);
+            UpdateWindowCornerClip();
+        };
+        Closing += (_, e) =>
+        {
+            if (!_allowClose)
+            {
+                e.Cancel = true;
+                Dispatcher.BeginInvoke(RequestSafeExit);
+            }
+        };
+        PreviewKeyDown += (_, e) =>
+        {
+            if (_taskFeedOpen && e.Key == Key.Escape && OverlayHost.Children.Count == 0)
+            {
+                e.Handled = true;
+                CloseTaskFeedOverlay();
+            }
+        };
+
+        NavInstances.IsChecked = true;
+
+        _poller = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
+        _poller.Tick += async (_, _) => await PollTickAsync();
+        _poller.Start();
+        _ = PollTickAsync();
+    }
+
+    private void UpdateWindowCornerClip()
+    {
+        if (WindowBorder.ActualWidth <= 0 || WindowBorder.ActualHeight <= 0) return;
+        double r = WindowState == WindowState.Maximized ? 0 : 8;
+        var clip = new RectangleGeometry(new Rect(0, 0, WindowBorder.ActualWidth, WindowBorder.ActualHeight), r, r);
+        clip.Freeze();
+        WindowBorder.Clip = clip;
+        OverlayHost.Clip = clip;
+    }
+
+    private void BuildSecondaryNavItems()
+    {
+        // Req #3: Removed "更换版本" from workspace secondary menu
+        var wsItems = new (string Key, string Label)[]
+        {
+            ("console", "控制台"),
+            ("network", "联机"),
+            ("resources", "模组与插件"),
+            ("backups", "世界与备份"),
+            ("config", "配置与玩家")
+        };
+        foreach (var (key, label) in wsItems)
+        {
+            var rb = new RadioButton
+            {
+                Content = label,
+                GroupName = "WorkspaceSideNav",
+                Style = (Style)FindResource("SideNavItemStyle")
+            };
+            rb.Checked += (_, _) =>
+            {
+                if (_suppressSideNavSwitch || _activePrimary != "workspace" || _activeWorkspaceTab == key) return;
+                _activeWorkspaceTab = key;
+                _workspacePage.SwitchTab(key);
+            };
+            _workspaceNavs[key] = rb;
+        }
+
+        var wzItems = new (string Key, string Label)[]
+        {
+            ("official", "官方源新建"),
+            ("mrpack", "导入 .mrpack 整合包"),
+            ("copy", "复制导入现有目录")
+        };
+        foreach (var (key, label) in wzItems)
+        {
+            var rb = new RadioButton
+            {
+                Content = label,
+                GroupName = "WizardSideNav",
+                Style = (Style)FindResource("SideNavItemStyle")
+            };
+            rb.Checked += (_, _) =>
+            {
+                if (_suppressSideNavSwitch || _activePrimary != "wizard" || _activeWizardTab == key) return;
+                _activeWizardTab = key;
+                _wizardPage.SwitchSection(key);
+            };
+            _wizardNavs[key] = rb;
+        }
+
+        var stItems = new (string Key, string Label)[]
+        {
+            ("personalization", "个性化"),
+            ("runtime", "Java 与数据目录"),
+            ("about", "关于与安全退出")
+        };
+        foreach (var (key, label) in stItems)
+        {
+            var rb = new RadioButton
+            {
+                Content = label,
+                GroupName = "SettingsSideNav",
+                Style = (Style)FindResource("SideNavItemStyle")
+            };
+            rb.Checked += (_, _) =>
+            {
+                if (_suppressSideNavSwitch || _activePrimary != "settings" || _activeSettingsTab == key) return;
+                _activeSettingsTab = key;
+                _settingsPage.SwitchSection(key);
+            };
+            _settingsNavs[key] = rb;
+        }
+    }
+
+    private void SyncWorkspaceResourcesAvailability(InstanceItem? item)
+    {
+        if (!_workspaceNavs.TryGetValue("resources", out var resNav)) return;
+        bool isVanilla = item != null && item.Provider.Equals("vanilla", StringComparison.OrdinalIgnoreCase);
+        resNav.IsEnabled = !isVanilla;
+        ToolTipService.SetToolTip(resNav, isVanilla ? "Vanilla 原版服务端不加载模组与插件" : null);
+
+        if (isVanilla && _activeWorkspaceTab == "resources")
+        {
+            _activeWorkspaceTab = "console";
+            _suppressSideNavSwitch = true;
+            if (_workspaceNavs.TryGetValue("console", out var conNav)) conNav.IsChecked = true;
+            _suppressSideNavSwitch = false;
+            if (_activePrimary == "workspace")
+            {
+                _workspacePage.SwitchTab("console", animateTransition: false);
+            }
+        }
+    }
+
+    private void TopNav_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_suppressPrimaryNav || (!IsLoaded && ContentHost == null)) return;
+        if (_taskFeedOpen) CloseTaskFeedOverlay(animateRestore: false);
+        if (sender == NavInstances) ShowInstancesView();
+        else if (sender == NavWizard) ShowWizardView();
+        else if (sender == NavSettings) ShowSettingsView();
+    }
+
+    private (FrameworkElement? View, IReadOnlyList<FrameworkElement> Modules, FrameworkElement Viewport) GetPrimaryPageDescriptor(FrameworkElement? view)
+    {
+        if (ReferenceEquals(view, _wizardPage)) return (_wizardPage, _wizardPage.GetAnimationModules(), _wizardPage.AnimationViewport);
+        if (ReferenceEquals(view, _settingsPage)) return (_settingsPage, _settingsPage.GetAnimationModules(), _settingsPage.AnimationViewport);
+        if (ReferenceEquals(view, _workspacePage)) return (_workspacePage, _workspacePage.GetAnimationModules(), _workspacePage);
+        if (ReferenceEquals(view, _instancesPage)) return (_instancesPage, _instancesPage.GetAnimationModules(), _instancesPage.AnimationViewport);
+        return (null, Array.Empty<FrameworkElement>(), ContentHost);
+    }
+
+    private FrameworkElement? GetPrimaryView(string primary) => primary switch
+    {
+        "wizard" => _wizardPage,
+        "settings" => _settingsPage,
+        "workspace" => _workspacePage,
+        "instances" => _instancesPage,
+        _ => null
+    };
+
+    private void ExecutePrimarySwap(bool playEnter = true)
+    {
+        var target = _pendingPrimaryTarget;
+        _pendingPrimaryTarget = null;
+        _isPrimaryExiting = false;
+
+        var completedContentExit = _primaryTransition;
+        var completedSidebarExit = _sidebarExitTransition;
+        _primaryTransition = null;
+        _sidebarExitTransition = null;
+
+        if (target == null) return;
+
+        _displayedPrimary = target.Key;
+        var outgoingView = ContentHost.Children.Count > 0 ? ContentHost.Children[0] as FrameworkElement : null;
+
+        ContentHost.Children.Clear();
+        completedContentExit?.ResetAfterSwap();
+        LeftNavPanel.Children.Clear();
+        completedSidebarExit?.ResetAfterSwap();
+
+        SetLeftNav(target.SidebarWidth > 0, target.SideItemsFactory?.Invoke(), target.SidebarWidth, playEnter: playEnter);
+        target.PrepareIncoming();
+        var nextView = GetPrimaryView(target.Key);
+        if (nextView != null) ContentHost.Children.Add(nextView);
+        ContentHost.UpdateLayout();
+        target.AfterLayout?.Invoke();
+        if (nextView != null) nextView.UpdateLayout();
+
+        var nextDesc = GetPrimaryPageDescriptor(nextView);
+        if (playEnter)
+        {
+            _primaryTransition = UiMotion.PlayEnterModules(nextDesc.Modules, nextDesc.Viewport, rowStaggerMs: 25.0);
+        }
+        else
+        {
+            UiMotion.ResetModules(nextDesc.Modules);
+        }
+
+        if (target.Key == "instances" && _deferredInstanceSidebarSync && !_isSidebarEntering)
+        {
+            _deferredInstanceSidebarSync = false;
+            SyncInstanceSidebarRows();
+        }
+    }
+
+    private void TransitionPrimary(string nextPrimary, double sidebarWidth, Func<IEnumerable<UIElement>>? sideItemsFactory, Action prepareIncoming, Action? afterLayout = null)
+    {
+        var outgoingView = ContentHost.Children.Count > 0 ? ContentHost.Children[0] as FrameworkElement : null;
+        _activePrimary = nextPrimary;
+        _pendingPrimaryTarget = new PrimaryTarget(nextPrimary, sidebarWidth, sideItemsFactory, prepareIncoming, afterLayout);
+
+        // If an exit is already running, let it finish naturally while updating only the destination.
+        if (_isPrimaryExiting)
+        {
+            return;
+        }
+
+        // Freeze any in-progress entrance at its current visual Opacity/Y so exit starts smoothly without snapping.
+        _primaryTransition?.FreezeForContinuation();
+        _primaryTransition = null;
+        _sidebarEnterTransition?.FreezeForContinuation();
+        _sidebarEnterTransition = null;
+        _isSidebarEntering = false;
+
+        if (outgoingView == null)
+        {
+            ExecutePrimarySwap(playEnter: true);
+            return;
+        }
+
+        long gen = ++_navGeneration;
+        _isPrimaryExiting = true;
+
+        int remaining = 2;
+        void SignalPartDone()
+        {
+            if (gen != _navGeneration) return;
+            remaining--;
+            if (remaining == 0) ExecutePrimarySwap(playEnter: true);
+        }
+
+        var prevDesc = GetPrimaryPageDescriptor(outgoingView);
+        _primaryTransition = UiMotion.PlayExitModules(prevDesc.View, prevDesc.Modules, prevDesc.Viewport, SignalPartDone, restoreOnComplete: false);
+        _sidebarExitTransition = UiMotion.PlaySidebarNavExit(LeftNavPanel, SignalPartDone, restoreOnComplete: false);
+    }
+
+    private void ShowInstancesView()
+    {
+        if (_activePrimary == "instances" && ContentHost.Children.Count > 0) return;
+        TransitionPrimary("instances", 460, BuildInstanceSidebarItems, () => { }, () => _instancesPage.RestoreScrollAndFocus());
+    }
+
+    private void ShowWizardView()
+    {
+        if (_activePrimary == "wizard" && ContentHost.Children.Count > 0) return;
+        TransitionPrimary("wizard", 188, () => _wizardNavs.Values, () =>
+        {
+            _suppressSideNavSwitch = true;
+            if (_wizardNavs.TryGetValue(_activeWizardTab, out var rb)) rb.IsChecked = true;
+            _suppressSideNavSwitch = false;
+            _wizardPage.SwitchSection(_activeWizardTab, animateTransition: false);
+        });
+    }
+
+    private void ShowSettingsView()
+    {
+        if (_activePrimary == "settings" && ContentHost.Children.Count > 0) return;
+        TransitionPrimary("settings", 188, () => _settingsNavs.Values, () =>
+        {
+            _suppressSideNavSwitch = true;
+            if (_settingsNavs.TryGetValue(_activeSettingsTab, out var rb)) rb.IsChecked = true;
+            _suppressSideNavSwitch = false;
+            _settingsPage.SwitchSection(_activeSettingsTab, animateTransition: false);
+        });
+    }
+
+    private void OpenWorkspaceFor(InstanceItem item)
+    {
+        if (_taskFeedOpen) CloseTaskFeedOverlay(animateRestore: false);
+        _instancesPage.SaveScrollAndFocus();
+        _suppressPrimaryNav = true;
+        NavInstances.IsChecked = false;
+        NavWizard.IsChecked = false;
+        NavSettings.IsChecked = false;
+        _suppressPrimaryNav = false;
+
+        if (_activePrimary == "workspace" && ContentHost.Children.Count > 0)
+        {
+            _workspacePage.BindInstance(item, forceImmediate: true);
+            SyncWorkspaceResourcesAvailability(item);
+            _suppressSideNavSwitch = true;
+            if (_workspaceNavs.TryGetValue(_activeWorkspaceTab, out var rb0)) rb0.IsChecked = true;
+            _suppressSideNavSwitch = false;
+            _workspacePage.SwitchTab(_activeWorkspaceTab, animateTransition: false);
+            _ = PollLogsAsync();
+            return;
+        }
+
+        TransitionPrimary("workspace", 188, () => _workspaceNavs.Values, () =>
+        {
+            _activeWorkspaceTab = "console";
+            _workspacePage.BindInstance(item, forceImmediate: true);
+            SyncWorkspaceResourcesAvailability(item);
+            _suppressSideNavSwitch = true;
+            if (_workspaceNavs.TryGetValue(_activeWorkspaceTab, out var rb)) rb.IsChecked = true;
+            _suppressSideNavSwitch = false;
+            _workspacePage.SwitchTab(_activeWorkspaceTab, animateTransition: false);
+            _ = PollLogsAsync();
+        });
+    }
+
+    private IEnumerable<UIElement> BuildInstanceSidebarItems()
+    {
+        if (_latestInstances.Count == 0)
+        {
+            var addBtn = new Button
+            {
+                Content = "+ 添加服务器",
+                Style = (Style)FindResource("PrimaryButton"),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            addBtn.Click += (_, _) => NavWizard.IsChecked = true;
+            return [addBtn];
+        }
+
+        return _latestInstances.Select(inst => _instancesPage.BuildInstanceRow(inst)).ToList();
+    }
+
+    private void OnSidebarEnterFinished()
+    {
+        _isSidebarEntering = false;
+        _sidebarEnterTransition = null;
+        if (_deferredInstanceSidebarSync && _activePrimary == "instances" && !_taskFeedOpen && !_isPrimaryExiting)
+        {
+            _deferredInstanceSidebarSync = false;
+            SyncInstanceSidebarRows();
+        }
+    }
+
+    private void SyncInstanceSidebarRows()
+    {
+        if (_latestInstances.Count == 0)
+        {
+            SetLeftNav(true, BuildInstanceSidebarItems(), 460, playEnter: false);
+            return;
+        }
+
+        LeftSidebarInner.Width = Math.Max(120, 460 - 18);
+        var byId = new Dictionary<string, UIElement>();
+        var stale = new List<UIElement>();
+        foreach (UIElement child in LeftNavPanel.Children)
+        {
+            string? id = _instancesPage.GetRowInstanceId(child);
+            if (id != null) byId[id] = child;
+            else stale.Add(child);
+        }
+        foreach (var s in stale) LeftNavPanel.Children.Remove(s);
+
+        var targetIds = _latestInstances.Select(i => i.Id).ToHashSet();
+        for (int idx = LeftNavPanel.Children.Count - 1; idx >= 0; idx--)
+        {
+            var id = _instancesPage.GetRowInstanceId(LeftNavPanel.Children[idx]);
+            if (id == null || !targetIds.Contains(id))
+            {
+                LeftNavPanel.Children.RemoveAt(idx);
+            }
+        }
+
+        for (int i = 0; i < _latestInstances.Count; i++)
+        {
+            var inst = _latestInstances[i];
+            if (byId.TryGetValue(inst.Id, out var existing))
+            {
+                _instancesPage.TryUpdateInstanceRow(existing, inst);
+                int curIndex = LeftNavPanel.Children.IndexOf(existing);
+                if (curIndex != i)
+                {
+                    if (curIndex >= 0) LeftNavPanel.Children.RemoveAt(curIndex);
+                    LeftNavPanel.Children.Insert(Math.Min(i, LeftNavPanel.Children.Count), existing);
+                }
+            }
+            else
+            {
+                var created = _instancesPage.BuildInstanceRow(inst);
+                LeftNavPanel.Children.Insert(Math.Min(i, LeftNavPanel.Children.Count), created);
+            }
+        }
+    }
+
+    private void SetLeftNav(bool visible, IEnumerable<UIElement>? items, double targetWidth = 188, bool playEnter = false)
+    {
+        if (!visible || items == null)
+        {
+            ContentHost.Margin = new Thickness(0);
+            if (_sidebarWidth > 0)
+            {
+                _sidebarWidth = 0;
+                UiMotion.AnimateSidebarWidth(LeftSidebar, 0, collapseWhenZero: true, syncedContentHost: ContentHost);
+            }
+            return;
+        }
+
+        LeftSidebarInner.Width = Math.Max(120, targetWidth - 18);
+        ContentHost.Margin = new Thickness(targetWidth, 0, 0, 0);
+        LeftNavPanel.Children.Clear();
+        foreach (var item in items) LeftNavPanel.Children.Add(item);
+
+        if (Math.Abs(_sidebarWidth - targetWidth) > 0.5)
+        {
+            _sidebarWidth = targetWidth;
+            UiMotion.AnimateSidebarWidth(LeftSidebar, targetWidth, collapseWhenZero: false, syncedContentHost: ContentHost);
+        }
+
+        if (playEnter)
+        {
+            LeftNavPanel.UpdateLayout();
+            _isSidebarEntering = true;
+            _sidebarEnterTransition = UiMotion.PlaySidebarNavEnter(LeftNavPanel, OnSidebarEnterFinished);
+        }
+        else
+        {
+            _isSidebarEntering = false;
+            UiMotion.ResetModules(LeftNavPanel.Children.OfType<FrameworkElement>());
+        }
+    }
+
+    private async Task PollTickAsync()
+    {
+        await RefreshAllAsync();
+        await PollLogsAsync();
+        await PollTasksAsync();
+    }
+
+    public async Task RefreshAllAsync()
+    {
+        if (_pollingInstances) return;
+        _pollingInstances = true;
+        try
+        {
+            var res = await _rpc.CallAsync(["list"]);
+            var list = new List<InstanceItem>();
+            if (res is JsonArray arr)
+            {
+                foreach (var n in arr)
+                {
+                    if (n != null) list.Add(InstanceItem.FromJson(n));
+                }
+            }
+            bool changed = !list.SequenceEqual(_latestInstances);
+            _latestInstances = list;
+            _instancesPage.UpdateInstances(list);
+            _workspacePage.UpdateInstanceList(list);
+            if (_activePrimary == "workspace")
+            {
+                SyncWorkspaceResourcesAvailability(_workspacePage.CurrentInstance);
+            }
+            if (changed && _activePrimary == "instances" && !_taskFeedOpen)
+            {
+                if (_isPrimaryExiting || _isSidebarEntering)
+                {
+                    _deferredInstanceSidebarSync = true;
+                }
+                else
+                {
+                    SyncInstanceSidebarRows();
+                }
+            }
+            SetDaemonStatus($"已连接本地 Daemon · 共 {list.Count} 个实例");
+        }
+        catch (Exception ex)
+        {
+            string msg = "无法连接本地后台守护进程：" + ex.Message;
+            SetDaemonStatus(msg);
+            _instancesPage.ShowConnectionError(msg);
+        }
+        finally
+        {
+            _pollingInstances = false;
+        }
+    }
+
+    private void SetDaemonStatus(string text)
+    {
+        _daemonStatusMessage = text;
+        TaskFeedDaemonText.Text = text;
+    }
+
+    public async Task PollLogsAsync()
+    {
+        if (_activePrimary != "workspace") return;
+        var current = _workspacePage.CurrentInstance;
+        if (current == null) return;
+        string targetId = current.Id;
+        try
+        {
+            var res = await _rpc.CallAsync(["logs", targetId]);
+            string raw = res?.GetValue<string>() ?? "";
+            _workspacePage.UpdateLogsFor(targetId, raw);
+        }
+        catch { }
+    }
+
+    public async Task PollTasksAsync()
+    {
+        try
+        {
+            var res = await _rpc.CallAsync(["tasks"]);
+            if (res is not JsonArray arr) return;
+
+            var tasks = new List<TaskItem>();
+            bool newlyStarted = false;
+            bool newlyCompleted = false;
+            int runningCount = 0;
+
+            foreach (var n in arr)
+            {
+                if (n == null) continue;
+                var task = TaskItem.FromJson(n);
+                tasks.Add(task);
+
+                if (!_taskTimestamps.ContainsKey(task.Id))
+                {
+                    _taskTimestamps[task.Id] = DateTime.Now;
+                }
+                if (_knownTasks.Add(task.Id))
+                {
+                    newlyStarted = true;
+                }
+                if (!task.IsActive) _cancellingTasks.Remove(task.Id);
+                if (task.IsActive)
+                {
+                    runningCount++;
+                }
+                else if (task.State == "SUCCEEDED" && _completedTasks.Add(task.Id))
+                {
+                    newlyCompleted = true;
+                }
+            }
+
+            _latestTasks = tasks;
+            UpdateTaskTriggerVisuals(runningCount);
+            RenderUnifiedFeed();
+
+            if (newlyStarted)
+            {
+                FlashTaskTrigger(markUnread: true);
+            }
+            if (newlyCompleted)
+            {
+                await RefreshAllAsync();
+                _settingsPage.RefreshRuntimesAsync();
+                FlashTaskTrigger(markUnread: true);
+                NotifyStatus("后台任务已完成", false);
+            }
+        }
+        catch { }
+    }
+
+    private void UpdateTaskTriggerVisuals(int runningCount)
+    {
+        if (runningCount > 0)
+        {
+            TaskUnreadDot.Visibility = Visibility.Visible;
+            TaskBadgeLabel.Text = runningCount.ToString();
+            TaskBadgeLabel.Visibility = Visibility.Visible;
+            TaskFeedTriggerBtn.Opacity = 1.0;
+        }
+        else if (_hasUnreadActivity)
+        {
+            TaskUnreadDot.Visibility = Visibility.Visible;
+            TaskBadgeLabel.Visibility = Visibility.Collapsed;
+            TaskFeedTriggerBtn.Opacity = 0.88;
+        }
+        else
+        {
+            TaskUnreadDot.Visibility = Visibility.Collapsed;
+            TaskBadgeLabel.Visibility = Visibility.Collapsed;
+            if (!TaskFeedTriggerBtn.IsMouseOver)
+            {
+                TaskFeedTriggerBtn.Opacity = 0.58;
+            }
+        }
+    }
+
+    private void FlashTaskTrigger(bool markUnread)
+    {
+        if (markUnread && !_taskFeedOpen) _hasUnreadActivity = true;
+        UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
+
+        if (!UiMotion.AnimationsEnabled) return;
+
+        var brush = new SolidColorBrush(Colors.Transparent);
+        TaskPulseBorder.Background = brush;
+
+        MediaColor GetThemeColor(string key, MediaColor fallback) =>
+            System.Windows.Application.Current.Resources[key] is SolidColorBrush scb ? scb.Color : fallback;
+
+        var deepTone = GetThemeColor("Msl.PrimaryBtnBg", MediaColor.FromRgb(0x0B, 0x5B, 0xCB));
+        var brightTone = GetThemeColor("Msl.AccentBright", MediaColor.FromRgb(0x48, 0x90, 0xF5));
+        var lightTone = GetThemeColor("Msl.SelectedBg", MediaColor.FromRgb(0xD5, 0xE6, 0xFD));
+
+        var pulse = new ColorAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(720) };
+        pulse.KeyFrames.Add(new DiscreteColorKeyFrame(Colors.Transparent, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        pulse.KeyFrames.Add(new LinearColorKeyFrame(deepTone, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(140))));
+        pulse.KeyFrames.Add(new LinearColorKeyFrame(brightTone, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(360))));
+        pulse.KeyFrames.Add(new LinearColorKeyFrame(lightTone, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(540))));
+        pulse.KeyFrames.Add(new LinearColorKeyFrame(Colors.Transparent, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(720))));
+        pulse.Completed += (_, _) => TaskPulseBorder.Background = System.Windows.Media.Brushes.Transparent;
+        brush.BeginAnimation(SolidColorBrush.ColorProperty, pulse);
+    }
+
+    private void RenderUnifiedFeed()
+    {
+        TaskListPanel.Children.Clear();
+
+        var entries = new List<(DateTime Time, bool IsTask, TaskItem? Task, FeedMessage? Msg)>();
+        foreach (var t in _latestTasks)
+        {
+            DateTime ts = _taskTimestamps.TryGetValue(t.Id, out var recorded) ? recorded : DateTime.Now;
+            entries.Add((ts, true, t, null));
+        }
+        foreach (var m in _messages)
+        {
+            entries.Add((m.OccurredAt, false, null, m));
+        }
+
+        // Strict chronological ordering (newest at top)
+        entries.Sort((a, b) => b.Time.CompareTo(a.Time));
+
+        if (entries.Count == 0)
+        {
+            var empty = new TextBlock
+            {
+                Text = "暂无后台任务或新消息。",
+                Style = (Style)FindResource("MutedText"),
+                Margin = new Thickness(4, 12, 4, 12)
+            };
+            TaskListPanel.Children.Add(empty);
+            return;
+        }
+
+        foreach (var entry in entries)
+        {
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            card.SetResourceReference(Border.BackgroundProperty, "Msl.WindowBg");
+            card.SetResourceReference(Border.BorderBrushProperty, "Msl.BorderSubtle");
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var timeText = new TextBlock
+            {
+                Text = entry.Time.ToString("HH:mm:ss"),
+                Style = (Style)FindResource("MutedText"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            };
+            Grid.SetColumn(timeText, 0);
+            row.Children.Add(timeText);
+
+            if (entry.IsTask && entry.Task != null)
+            {
+                var task = entry.Task;
+                var (bgKey, fgKey, glyph) = task.State switch
+                {
+                    "SUCCEEDED" => ("Msl.SuccessBg", "Msl.SuccessFg", "\uE73E"),
+                    "FAILED" => ("Msl.ErrorBg", "Msl.ErrorFg", "\uEA39"),
+                    "CANCELLING" => ("Msl.WarningBg", "Msl.WarningFg", "\uE946"),
+                    "QUEUED" or "RUNNING" => ("Msl.SelectedBg", "Msl.SelectedFg", "\uE946"),
+                    _ => ("Msl.NeutralBadgeBg", "Msl.NeutralBadgeFg", "\uE71A")
+                };
+                var badge = StatusBadgeHelper.CreateBadge($"任务 · {task.State}", glyph, bgKey, fgKey);
+                badge.Margin = new Thickness(0, 0, 10, 0);
+                Grid.SetColumn(badge, 1);
+
+                var desc = new TextBlock
+                {
+                    Text = string.IsNullOrWhiteSpace(task.Stage) ? task.Title : $"{task.Title} — {task.Stage}",
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(desc, 2);
+
+                row.Children.Add(badge);
+                row.Children.Add(desc);
+
+                if (task.IsActive)
+                {
+                    var rightPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    var pb = new ProgressBar
+                    {
+                        Width = 120,
+                        Value = Math.Max(0, task.Progress) * 100,
+                        Margin = new Thickness(12, 0, 8, 0),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    bool cancelling = task.State == "CANCELLING" || _cancellingTasks.Contains(task.Id);
+                    var cancelBtn = new Button
+                    {
+                        Content = cancelling ? "正在取消…" : "取消",
+                        Style = (Style)FindResource("GhostButton"),
+                        Padding = new Thickness(8, 3, 8, 3),
+                        IsEnabled = !cancelling
+                    };
+                    cancelBtn.Click += async (_, _) =>
+                    {
+                        _cancellingTasks.Add(task.Id);
+                        cancelBtn.Content = "正在取消…";
+                        cancelBtn.IsEnabled = false;
+                        try
+                        {
+                            await _rpc.CallAsync(["task-cancel", task.Id]);
+                            await PollTasksAsync();
+                        }
+                        catch (Exception ex)
+                        {
+                            _cancellingTasks.Remove(task.Id);
+                            cancelBtn.Content = "取消";
+                            cancelBtn.IsEnabled = true;
+                            NotifyStatus("取消任务失败：" + ex.Message, true);
+                        }
+                    };
+                    rightPanel.Children.Add(pb);
+                    rightPanel.Children.Add(cancelBtn);
+                    Grid.SetColumn(rightPanel, 3);
+                    row.Children.Add(rightPanel);
+                }
+            }
+            else if (entry.Msg != null)
+            {
+                var msg = entry.Msg;
+                var badge = StatusBadgeHelper.CreateBadge(
+                    msg.IsError ? "提示 · 异常" : "消息",
+                    msg.IsError ? "\uEA39" : "\uE946",
+                    msg.IsError ? "Msl.ErrorBg" : "Msl.NeutralBadgeBg",
+                    msg.IsError ? "Msl.ErrorFg" : "Msl.NeutralBadgeFg");
+                badge.Margin = new Thickness(0, 0, 10, 0);
+                Grid.SetColumn(badge, 1);
+
+                var desc = new TextBlock
+                {
+                    Text = msg.Message,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(desc, 2);
+
+                row.Children.Add(badge);
+                row.Children.Add(desc);
+            }
+
+            card.Child = row;
+            TaskListPanel.Children.Add(card);
+        }
+    }
+
+    private void OpenTaskFeedOverlay()
+    {
+        if (_taskFeedOpen) return;
+
+        // Flush any in-progress primary transition so its destination page and sidebar commit cleanly
+        // before the task overlay takes over, ensuring CloseTaskFeedOverlay returns to the selected page.
+        if (_isPrimaryExiting && _pendingPrimaryTarget != null)
+        {
+            ++_navGeneration;
+            _primaryTransition?.FreezeForContinuation();
+            _sidebarExitTransition?.FreezeForContinuation();
+            ExecutePrimarySwap(playEnter: false);
+        }
+        else
+        {
+            _primaryTransition?.Cancel();
+            _primaryTransition = null;
+            _sidebarEnterTransition?.Cancel();
+            _sidebarEnterTransition = null;
+            _isSidebarEntering = false;
+        }
+
+        _taskFeedOpen = true;
+        _hasUnreadActivity = false;
+        UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
+        RenderUnifiedFeed();
+
+        TopNavPanel.IsHitTestVisible = false;
+        ContentHost.IsHitTestVisible = false;
+        TaskFeedOverlay.Visibility = Visibility.Visible;
+
+        if (!UiMotion.AnimationsEnabled)
+        {
+            TopNavPanel.Opacity = 0;
+            TopNavTranslate.X = 28;
+            LeftSidebar.Visibility = Visibility.Collapsed;
+            TaskOverlayTrans.X = 0;
+            TaskOverlayTrans.Y = 0;
+            TaskFeedOverlay.Opacity = 1;
+            return;
+        }
+
+        // Req #7: Secondary menu items exit bottom-to-top to the left, top primary nav exits rightward,
+        // and task view slides cleanly from bottom-left at 1:1 scale (no blurry zoom).
+        var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
+
+        TopNavPanel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(TopNavPanel.Opacity, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn });
+        TopNavTranslate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(TopNavTranslate.X, 32, TimeSpan.FromMilliseconds(160)) { EasingFunction = easeIn });
+
+        _sidebarExitTransition?.Cancel();
+        _sidebarExitTransition = UiMotion.PlaySidebarNavExit(LeftNavPanel, () =>
+        {
+            if (!_taskFeedOpen) return;
+            UiMotion.AnimateSidebarWidth(LeftSidebar, 0, collapseWhenZero: true);
+        }, restoreOnComplete: true);
+
+        double curOp = TaskFeedOverlay.Opacity;
+        TaskFeedOverlay.BeginAnimation(UIElement.OpacityProperty, null);
+        TaskOverlayTrans.BeginAnimation(TranslateTransform.XProperty, null);
+        TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, null);
+
+        TaskFeedOverlay.Opacity = curOp > 0.05 && curOp < 0.99 ? curOp : 0;
+        TaskOverlayTrans.X = -20;
+        TaskOverlayTrans.Y = 16;
+
+        var slideDur = TimeSpan.FromMilliseconds(210);
+        TaskFeedOverlay.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(TaskFeedOverlay.Opacity, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = easeOut });
+        TaskOverlayTrans.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-20, 0, slideDur) { EasingFunction = easeOut });
+        TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(16, 0, slideDur) { EasingFunction = easeOut });
+    }
+
+    private void CloseTaskFeedOverlay(bool animateRestore = true)
+    {
+        if (!_taskFeedOpen) return;
+        _taskFeedOpen = false;
+        ContentHost.IsHitTestVisible = true;
+        TopNavPanel.IsHitTestVisible = true;
+
+        double targetSidebarWidth = _activePrimary == "instances" ? 460 : 188;
+        _sidebarWidth = targetSidebarWidth;
+
+        if (!animateRestore || !UiMotion.AnimationsEnabled)
+        {
+            TopNavPanel.BeginAnimation(UIElement.OpacityProperty, null);
+            TopNavTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+            TopNavPanel.Opacity = 1;
+            TopNavTranslate.X = 0;
+
+            TaskFeedOverlay.BeginAnimation(UIElement.OpacityProperty, null);
+            TaskOverlayTrans.BeginAnimation(TranslateTransform.XProperty, null);
+            TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, null);
+            TaskFeedOverlay.Visibility = Visibility.Collapsed;
+            TaskFeedOverlay.Opacity = 1;
+            TaskOverlayTrans.X = 0;
+            TaskOverlayTrans.Y = 0;
+
+            LeftSidebar.Visibility = Visibility.Visible;
+            LeftSidebar.Width = targetSidebarWidth;
+            ContentHost.Margin = new Thickness(targetSidebarWidth, 0, 0, 0);
+            UiMotion.ResetModules(LeftNavPanel.Children.OfType<FrameworkElement>());
+            return;
+        }
+
+        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
+
+        TopNavPanel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(TopNavPanel.Opacity, 1, TimeSpan.FromMilliseconds(170)) { EasingFunction = easeOut });
+        TopNavTranslate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(TopNavTranslate.X, 0, TimeSpan.FromMilliseconds(190)) { EasingFunction = easeOut });
+
+        double curOpacity = TaskFeedOverlay.Opacity;
+        double curX = TaskOverlayTrans.X;
+        double curY = TaskOverlayTrans.Y;
+        TaskFeedOverlay.BeginAnimation(UIElement.OpacityProperty, null);
+        TaskOverlayTrans.BeginAnimation(TranslateTransform.XProperty, null);
+        TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, null);
+        TaskFeedOverlay.Opacity = curOpacity;
+        TaskOverlayTrans.X = curX;
+        TaskOverlayTrans.Y = curY;
+
+        var hideOverlay = new DoubleAnimation(curOpacity, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn };
+        hideOverlay.Completed += (_, _) =>
+        {
+            if (_taskFeedOpen) return;
+            TaskFeedOverlay.Visibility = Visibility.Collapsed;
+            TaskFeedOverlay.BeginAnimation(UIElement.OpacityProperty, null);
+            TaskOverlayTrans.BeginAnimation(TranslateTransform.XProperty, null);
+            TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, null);
+            TaskFeedOverlay.Opacity = 1;
+            TaskOverlayTrans.X = 0;
+            TaskOverlayTrans.Y = 0;
+        };
+        TaskFeedOverlay.BeginAnimation(UIElement.OpacityProperty, hideOverlay);
+        TaskOverlayTrans.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(curX, -12, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn });
+        TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(curY, 10, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn });
+
+        _sidebarExitTransition?.Cancel();
+        _sidebarExitTransition = null;
+        UiMotion.AnimateSidebarWidth(LeftSidebar, targetSidebarWidth, collapseWhenZero: false);
+        ContentHost.Margin = new Thickness(targetSidebarWidth, 0, 0, 0);
+        LeftNavPanel.UpdateLayout();
+        _isSidebarEntering = true;
+        _sidebarEnterTransition = UiMotion.PlaySidebarNavEnter(LeftNavPanel, OnSidebarEnterFinished);
+    }
+
+    private void OpenTaskFeed_Click(object sender, RoutedEventArgs e)
+    {
+        if (_taskFeedOpen) CloseTaskFeedOverlay();
+        else OpenTaskFeedOverlay();
+    }
+
+    private void CloseTaskFeed_Click(object sender, RoutedEventArgs e) => CloseTaskFeedOverlay();
+
+    private void ClearMessages_Click(object sender, RoutedEventArgs e)
+    {
+        _messages.Clear();
+        _hasUnreadActivity = false;
+        UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
+        RenderUnifiedFeed();
+    }
+
+    private void TaskFeedTrigger_MouseEnter(object sender, MouseEventArgs e) => TaskFeedTriggerBtn.Opacity = 1.0;
+
+    private void TaskFeedTrigger_MouseLeave(object sender, MouseEventArgs e)
+    {
+        UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
+    }
+
+    private async void RunInstanceAction(string id, string command)
+    {
+        SetDaemonStatus($"正在执行 {command} …");
+        try
+        {
+            var res = await _rpc.CallAsync([command, id], command is "stop" or "restart" ? 150_000 : 60_000);
+            string msg = res?.GetValueKind() == System.Text.Json.JsonValueKind.String
+                ? res.GetValue<string>()
+                : $"操作完成：{command}";
+            NotifyStatus(msg, false);
+            await RefreshAllAsync();
+            await PollLogsAsync();
+        }
+        catch (Exception ex)
+        {
+            NotifyStatus("操作失败：" + ex.Message, true);
+        }
+    }
+
+    private async void SendServerCommandAsync(string id, string cmd)
+    {
+        try
+        {
+            await _rpc.CallAsync(["command", id, cmd]);
+            NotifyStatus($"已向实例发送指令：{cmd}", false);
+            await PollLogsAsync();
+        }
+        catch (Exception ex)
+        {
+            NotifyStatus("发送指令失败：" + ex.Message, true);
+        }
+    }
+
+    private void PromptAcceptEula(InstanceItem item)
+    {
+        OverlayHelper.ShowConfirm(
+            OverlayHost,
+            "确认 Minecraft EULA",
+            $"启动服务端前请先阅读并同意官方 EULA：\nhttps://www.minecraft.net/eula\n\n确认为实例「{item.Name}」记录接受 EULA 吗？",
+            "我已阅读并接受",
+            isDanger: false,
+            onConfirm: () => RunInstanceAction(item.Id, "accept-eula")
+        );
+    }
+
+    private void PromptChangeDataDir(string newDir)
+    {
+        if (_exitModalSession is { IsClosed: false } || _shutdownInProgress) return;
+        string normalized = Path.GetFullPath(newDir);
+        bool dirSaved = false;
+        try
+        {
+            UiSettings.SaveDefaultDataDirectory(normalized);
+            dirSaved = true;
+            NotifyStatus($"已保存默认数据目录：{normalized}（尚未切换会话）", false);
+        }
+        catch (Exception ex)
+        {
+            NotifyStatus("保存默认目录失败：" + ex.Message, true);
+            return;
+        }
+
+        _exitModalSession = OverlayHelper.ShowAsyncModal(
+            OverlayHost,
+            "立即安全停止并切换数据目录？",
+            $"默认数据目录已保存为：\n{normalized}\n\n确认将请求后台保存并停止所有正在运行的服务器，成功停服后再重启切换。",
+            "稍后手动重启",
+            "安全停止并立即切换",
+            isDanger: false,
+            onConfirmAsync: async session =>
+            {
+                if (_shutdownInProgress) return;
+                _shutdownInProgress = true;
+                session.SetBusy(true, "仍在保存：正在安全停止所有运行中的服务器并准备切换…");
+                try
+                {
+                    await CallShutdownWithProgressAsync(session, detail => $"仍在保存：{detail}");
+                    _allowClose = true;
+                    session.Close(restoreFocus: false);
+                    _exitModalSession = null;
+                    CleanupTray();
+                    try
+                    {
+                        var exe = Environment.ProcessPath;
+                        if (!string.IsNullOrWhiteSpace(exe))
+                        {
+                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
+                            {
+                                UseShellExecute = true
+                            });
+                        }
+                    }
+                    catch { }
+                    Close();
+                }
+                catch (Exception ex)
+                {
+                    _shutdownInProgress = false;
+                    string savedNote = dirSaved ? $"新的默认目录 {normalized} 已保存，但" : "";
+                    bool unreachable = IsDaemonUnreachableException(ex);
+                    string statePrefix = unreachable ? "后台不可达（无法确认服务器是否已停止）" : "已失败";
+                    session.ShowError($"{savedNote}安全停服{statePrefix}，已留在当前会话：{ex.Message}", "重试安全停止并切换");
+                    SetDaemonStatus($"未切换数据目录（新的默认目录已保存）：{ex.Message}");
+                }
+            },
+            onCancel: () =>
+            {
+                _exitModalSession = null;
+                NotifyStatus("已取消立即切换，下次启动时将使用新数据目录", false);
+            });
+    }
+
+    public void RequestSafeExit()
+    {
+        if (_allowClose)
+        {
+            Close();
+            return;
+        }
+
+        RestoreFromTray();
+        if (_exitModalSession is { IsClosed: false } || _shutdownInProgress) return;
+
+        int runningCount = _latestInstances.Count(i => i.IsActive);
+        string runningSummary = runningCount > 0
+            ? $"当前有 {runningCount} 个正在运行或处理中的服务器。确认后会通知后台保存存档并安全停止服务器，停服成功后才会关闭桌面端。"
+            : "确认后会请求后台守护进程安全保存并停止，全部完成后自动退出 MSL。";
+
+        _exitModalSession = OverlayHelper.ShowAsyncModal(
+            OverlayHost,
+            "安全退出 MSL？",
+            runningSummary,
+            "取消",
+            "保存并退出",
+            isDanger: true,
+            onConfirmAsync: async session =>
+            {
+                if (_shutdownInProgress) return;
+                _shutdownInProgress = true;
+                session.SetBusy(true, "正在安全停止服务器…");
+                SetDaemonStatus("正在安全停止服务器…");
+                try
+                {
+                    await CallShutdownWithProgressAsync(session, detail => $"仍在保存：{detail}");
+                    _allowClose = true;
+                    session.Close(restoreFocus: false);
+                    _exitModalSession = null;
+                    CleanupTray();
+                    Close();
+                }
+                catch (Exception ex)
+                {
+                    _shutdownInProgress = false;
+                    if (IsDaemonUnreachableException(ex))
+                    {
+                        session.ShowError(
+                            $"后台不可达（状态未知，无法确认正在运行的服务器是否已停止）：{ex.Message}",
+                            "重试保存并退出");
+                        session.ShowSecondaryOption("仅关闭桌面端", () =>
+                        {
+                            _allowClose = true;
+                            _shutdownInProgress = false;
+                            session.Close(restoreFocus: false);
+                            _exitModalSession = null;
+                            CleanupTray();
+                            Close();
+                        });
+                        SetDaemonStatus("安全退出失败：后台不可达（无法确认服务器是否停止）");
+                    }
+                    else
+                    {
+                        session.ShowError($"安全停服已失败，未能关闭服务器：{ex.Message}", "重试保存并退出");
+                        SetDaemonStatus("安全退出失败：" + ex.Message);
+                    }
+                }
+            },
+            onCancel: () =>
+            {
+                _exitModalSession = null;
+                SetDaemonStatus("已取消退出 · 服务器保持当前状态");
+            }
+        );
+    }
+
+    private async Task CallShutdownWithProgressAsync(ModalDialogSession session, Func<string, string> formatSaving)
+    {
+        using var cts = new CancellationTokenSource();
+        var shutdownTask = _rpc.CallAsync(["shutdown"], 600_000, cts.Token);
+        var pollTask = Task.Run(async () =>
+        {
+            while (!shutdownTask.IsCompleted && !cts.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(450, cts.Token).ConfigureAwait(false);
+                    if (shutdownTask.IsCompleted) break;
+                    var st = await _rpc.CallAsync(["shutdown-status"], 1_500, cts.Token).ConfigureAwait(false);
+                    string? phase = st?["phase"]?.GetValue<string>();
+                    string? detail = st?["detail"]?.GetValue<string>();
+                    if (phase == "SAVING" && !string.IsNullOrWhiteSpace(detail))
+                    {
+                        await Dispatcher.InvokeAsync(() =>
+                        {
+                            if (_shutdownInProgress && !session.IsClosed)
+                            {
+                                string msg = formatSaving(detail);
+                                session.SetBusy(true, msg);
+                                SetDaemonStatus(msg);
+                            }
+                        });
+                    }
+                }
+                catch
+                {
+                    // Ignore transient status poll errors while waiting for main shutdown RPC
+                }
+            }
+        }, cts.Token);
+
+        try
+        {
+            await shutdownTask;
+        }
+        finally
+        {
+            cts.Cancel();
+            try { await pollTask; } catch { }
+        }
+    }
+
+    private static bool IsDaemonUnreachableException(Exception ex)
+    {
+        for (Exception? cur = ex; cur != null; cur = cur.InnerException)
+        {
+            if (cur is System.Net.Sockets.SocketException
+                or System.IO.EndOfStreamException
+                or System.IO.FileNotFoundException)
+            {
+                return true;
+            }
+            if (cur is LocalRpcException lre &&
+                (lre.Message.Contains("未运行") || lre.Message.Contains("不可达") || lre.Message.Contains("无法连接")))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void NotifyStatus(string message, bool isError)
+    {
+        // Req #7 & #10: Never show obstructing top toast; route all notifications into chronological Task & Message feed.
+        SetDaemonStatus(message);
+        _messages.Add(new FeedMessage(DateTime.Now, message, isError));
+        if (_messages.Count > 120) _messages.RemoveRange(0, _messages.Count - 120);
+        RenderUnifiedFeed();
+        FlashTaskTrigger(markUnread: true);
+    }
+
+    public void RestoreFromTray()
+    {
+        ShowInTaskbar = true;
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void Close_Click(object sender, RoutedEventArgs e) => RequestSafeExit();
+
+    private void SetupTray()
+    {
+        try
+        {
+            using var bmp = new Bitmap(16, 16);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(DrawingColor.FromArgb(0x13, 0x70, 0xF3));
+                using var ice = new SolidBrush(DrawingColor.FromArgb(0xEA, 0xF2, 0xFE));
+                g.FillRectangle(ice, 3, 4, 3, 8);
+                g.FillRectangle(ice, 10, 4, 3, 8);
+            }
+            var icon = System.Drawing.Icon.FromHandle(bmp.GetHicon());
+            var menu = new WinForms.ContextMenuStrip();
+            menu.Items.Add("打开 MSL", null, (_, _) => Dispatcher.Invoke(RestoreFromTray));
+            menu.Items.Add("安全退出 MSL", null, (_, _) => Dispatcher.Invoke(RequestSafeExit));
+
+            _trayIcon = new WinForms.NotifyIcon
+            {
+                Icon = icon,
+                Text = "MSL · Minecraft Server Launcher",
+                ContextMenuStrip = menu,
+                Visible = true
+            };
+            _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromTray);
+        }
+        catch
+        {
+            _trayIcon = null;
+        }
+    }
+
+    private void CleanupTray()
+    {
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayIcon = null;
+        }
+    }
+
+    // ---- Acceptance / test helpers ----
+    public InstancesPage InstancesPageView => _instancesPage;
+    public WorkspacePage WorkspacePageView => _workspacePage;
+    public WizardPage WizardPageView => _wizardPage;
+    public SettingsPage SettingsPageView => _settingsPage;
+    public Grid OverlayHostView => OverlayHost;
+    public StackPanel TaskListPanelView => TaskListPanel;
+    public bool IsTaskFeedOpen => _taskFeedOpen;
+    public string StatusBarText => _daemonStatusMessage;
+    public bool IsAllowCloseSet => _allowClose;
+    public bool HasTrayIcon => _trayIcon != null;
+    public int ModalCount => OverlayHost.Children.OfType<Grid>().Count();
+    public void RunSelfTestChangeDataDir(string newDir) => PromptChangeDataDir(newDir);
+    public void RunSelfTestOpenTaskFeed() => OpenTaskFeedOverlay();
+    public void RunSelfTestCloseTaskFeed(bool animate = false) => CloseTaskFeedOverlay(animateRestore: animate);
+    public bool IsWorkspaceNavEnabled(string key) => _workspaceNavs.TryGetValue(key, out var rb) && rb.IsEnabled;
+    public IReadOnlyList<string> WorkspaceNavKeys() => _workspaceNavs.Keys.ToList();
+
+    public void RunSelfTestStep(string key)
+    {
+        if (_taskFeedOpen) CloseTaskFeedOverlay(animateRestore: false);
+        if (key == "instances") NavInstances.IsChecked = true;
+        else if (key == "settings") NavSettings.IsChecked = true;
+        else if (key == "wizard") NavWizard.IsChecked = true;
+    }
+
+    public void RunSelfTestOpen(InstanceItem item) => OpenWorkspaceFor(item);
+
+    public void RunSelfTestTab(string key)
+    {
+        if (_workspaceNavs.TryGetValue(key, out var rb)) rb.IsChecked = true;
+    }
+
+    public string ActiveTabKey() => _activeWorkspaceTab;
+
+    public (string Switcher, string CurrentId, string LogText) SnapshotWorkspace() => _workspacePage.Snapshot();
+
+    public Task<string> RunSelfTestProbe(string host, string port) => _workspacePage.SelfTestProbe(host, port);
+
+    public string RunSelfTestChangeProbeTarget(string host, string port) => _workspacePage.SelfTestChangeProbeTarget(host, port);
+
+    public string SnapshotProbeBadge() => _workspacePage.SelfTestProbeBadge();
+
+    public Task<string> RunSelfTestStaleGuard() => _workspacePage.SelfTestStaleGuard();
+
+    public void RunSelfTestApplyTheme(ThemeModePreference mode, AccentSchemeId scheme, UiDesignStyle designStyle = UiDesignStyle.MslModern)
+    {
+        _settings.ThemeMode = mode;
+        _settings.AccentScheme = scheme;
+        _settings.DesignStyle = designStyle;
+        _settingsPage.SyncAppearanceSelection(mode, scheme, designStyle);
+        ThemeManager.Apply(System.Windows.Application.Current.Resources, mode, scheme, designStyle);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _poller.Stop();
+        CleanupTray();
+        base.OnClosed(e);
+    }
+}

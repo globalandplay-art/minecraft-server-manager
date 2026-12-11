@@ -9,6 +9,55 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SakuraSessionTest {
+    @Test void p1_transientProbeTimeoutKeepsTunnelAliveAndActiveStopClosesIt() throws Exception {
+        var game = new AtomicReference<>(SakuraSession.Game.STARTING);
+        var child = new Child();
+        var launched = new CountDownLatch(1);
+        var cleaned = new CountDownLatch(1);
+        try (var session = new SakuraSession(game::get, () -> () -> {
+            launched.countDown();
+            return child;
+        }, cleaned::countDown)) {
+            game.set(SakuraSession.Game.READY);
+            assertTrue(launched.await(3, TimeUnit.SECONDS));
+            assertEquals("CLIENT_RUNNING", session.state());
+
+            // Simulate transient probe failure -> recovery ("Normal -> Single Timeout -> Normal")
+            game.set(SakuraSession.Game.PROBE_FAILED);
+            Thread.sleep(650);
+            assertTrue(child.isAlive(), "Single transient probe failure must not terminate SakuraFrp tunnel");
+            assertEquals("CLIENT_RUNNING", session.state());
+
+            game.set(SakuraSession.Game.READY);
+            Thread.sleep(650);
+            assertTrue(child.isAlive());
+            assertEquals("CLIENT_RUNNING", session.state());
+
+            // Active stop -> reliable closure
+            game.set(SakuraSession.Game.UNAVAILABLE);
+            assertTrue(cleaned.await(3, TimeUnit.SECONDS));
+            assertFalse(child.isAlive());
+            assertEquals("STOPPED", session.state());
+        }
+    }
+
+    @Test void p1_threeConsecutiveProbeFailuresCloseTunnel() throws Exception {
+        var game = new AtomicReference<>(SakuraSession.Game.READY);
+        var child = new Child();
+        var launched = new CountDownLatch(1);
+        var cleaned = new CountDownLatch(1);
+        try (var session = new SakuraSession(game::get, () -> () -> {
+            launched.countDown();
+            return child;
+        }, cleaned::countDown)) {
+            assertTrue(launched.await(3, TimeUnit.SECONDS));
+            game.set(SakuraSession.Game.PROBE_FAILED);
+            assertTrue(cleaned.await(5, TimeUnit.SECONDS), "Sustained probe failures must eventually close tunnel");
+            assertFalse(child.isAlive());
+            assertEquals("STOPPED", session.state());
+        }
+    }
+
     @Test void waitsForReadinessAndClosesOwnedProcess() throws Exception {
         var game = new AtomicReference<>(SakuraSession.Game.STARTING);
         var launched = new CountDownLatch(1);

@@ -5,6 +5,8 @@ import java.io.*;
 import java.net.URI;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.compress.archivers.zip.*;
 
 public final class Modpack {
@@ -25,63 +27,123 @@ public final class Modpack {
         return summarize(index);
     }
 
+    @FunctionalInterface
+    interface ArtifactFetcher {
+        Path fetch(Downloads.Artifact artifact, Set<String> hosts) throws IOException, InterruptedException;
+    }
+
     public static Data.Instance importMrpack(Data data, Path mrpack, String name, int port, int memoryMiB,
                                              String java, boolean acceptEula, Installation.Progress progress)
+            throws IOException, InterruptedException {
+        return importMrpack(data, mrpack, name, port, memoryMiB, java, acceptEula,
+                new Installation(data), null, progress);
+    }
+
+    static Data.Instance importMrpack(Data data, Path mrpack, String name, int port, int memoryMiB,
+                                      String java, boolean acceptEula,
+                                      Installation installation, ArtifactFetcher fetcher,
+                                      Installation.Progress progress)
             throws IOException, InterruptedException {
         if (progress != null) progress.update(0.05, "正在解析 .mrpack 整合包元数据…");
         JsonNode index = readIndex(mrpack);
         Summary summary = summarize(index);
         String finalName = (name == null || name.isBlank()) ? summary.name() : name.trim();
-        var installation = new Installation(data);
-        var instance = installation.install(summary.provider(), finalName, summary.providerVersion(),
-                port, memoryMiB, java, acceptEula, (frac, stage) -> {
-                    if (progress != null) progress.update(0.05 + frac * 0.45, stage);
+        UUID id = UUID.randomUUID();
+        Path stage = installation.prepareInstallStage(id, summary.provider(), finalName, summary.providerVersion(),
+                port, memoryMiB, java, acceptEula, (frac, stageText) -> {
+                    if (progress != null) progress.update(0.05 + frac * 0.45, stageText);
                 });
-        Path server = data.instance(instance.id()).resolve("server");
-        var downloads = new Downloads(data.root.resolve("cache"));
-        var files = index.path("files");
-        int total = 0;
-        for (var file : files) {
-            if (!"unsupported".equals(file.path("env").path("server").asText("required"))) total++;
-        }
-        int done = 0;
-        for (var file : files) {
-            String serverEnv = file.path("env").path("server").asText("required");
-            if ("unsupported".equals(serverEnv)) continue;
-            String rel = file.required("path").asText();
-            Path target = safeResolve(server, rel);
-            if (isProtectedRoot(server, target)) throw new IOException("Modpack attempted to overwrite protected file: " + rel);
-            long size = file.required("fileSize").longValue();
-            var hashes = file.required("hashes");
-            String hash = hashes.hasNonNull("sha512") ? hashes.required("sha512").asText()
-                    : hashes.required("sha1").asText();
-            Path downloaded = null;
-            IOException last = null;
-            for (var urlNode : file.required("downloads")) {
+        try {
+            Path server = stage.resolve("server");
+            ArtifactFetcher activeFetcher = fetcher != null ? fetcher : new Downloads(data.root.resolve("cache"))::fetch;
+            var files = index.path("files");
+            var pending = new ArrayList<JsonNode>();
+            for (var file : files) {
+                if ("unsupported".equals(file.path("env").path("server").asText("required"))) continue;
+                String rel = file.required("path").asText();
+                Path target = safeResolve(server, rel);
+                if (isProtectedRoot(server, target)) throw new IOException("Modpack attempted to overwrite protected file: " + rel);
+                pending.add(file);
+            }
+
+            int total = pending.size();
+            if (total > 0) {
+                int workers = Math.min(6, Math.max(1, total));
+                ExecutorService pool = Executors.newFixedThreadPool(workers, r -> {
+                    Thread t = new Thread(r, "msl-mrpack-dl");
+                    t.setDaemon(true);
+                    return t;
+                });
+                var done = new AtomicInteger(0);
                 try {
-                    var artifact = new Downloads.Artifact(URI.create(urlNode.asText()), size, hash);
-                    downloaded = downloads.fetch(artifact, APPROVED_HOSTS);
-                    break;
-                } catch (IOException e) {
-                    last = e;
+                    List<Future<Void>> futures = new ArrayList<>(total);
+                    for (var file : pending) {
+                        futures.add(pool.submit(() -> {
+                            String rel = file.required("path").asText();
+                            Path target = safeResolve(server, rel);
+                            long size = file.required("fileSize").longValue();
+                            var hashes = file.required("hashes");
+                            String hash = hashes.hasNonNull("sha512") ? hashes.required("sha512").asText()
+                                    : hashes.required("sha1").asText();
+                            Path downloaded = null;
+                            IOException last = null;
+                            for (var urlNode : file.required("downloads")) {
+                                if (Thread.currentThread().isInterrupted()) {
+                                    throw new InterruptedException("Cancelled");
+                                }
+                                try {
+                                    var artifact = new Downloads.Artifact(URI.create(urlNode.asText()), size, hash);
+                                    downloaded = activeFetcher.fetch(artifact, APPROVED_HOSTS);
+                                    break;
+                                } catch (IOException e) {
+                                    last = e;
+                                }
+                            }
+                            if (downloaded == null) {
+                                throw new IOException("Failed to download modpack file " + rel + (last != null ? ": " + last.getMessage() : ""));
+                            }
+                            Files.createDirectories(target.getParent());
+                            Files.copy(downloaded, target, StandardCopyOption.REPLACE_EXISTING);
+                            int finished = done.incrementAndGet();
+                            if (progress != null) {
+                                progress.update(0.50 + 0.35 * ((double) finished / total),
+                                        "多线程下载整合包文件 (" + finished + "/" + total + ")…");
+                            }
+                            return null;
+                        }));
+                    }
+                    for (var future : futures) {
+                        try {
+                            future.get();
+                        } catch (ExecutionException e) {
+                            if (e.getCause() instanceof IOException io) throw io;
+                            if (e.getCause() instanceof InterruptedException ie) throw ie;
+                            throw new IOException("Parallel modpack download failed", e.getCause());
+                        }
+                    }
+                } catch (IOException | InterruptedException | RuntimeException | Error e) {
+                    pool.shutdownNow();
+                    boolean wasInterrupted = Thread.interrupted();
+                    try {
+                        pool.awaitTermination(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ie) {
+                        wasInterrupted = true;
+                    }
+                    if (wasInterrupted) Thread.currentThread().interrupt();
+                    throw e;
+                } finally {
+                    pool.shutdown();
                 }
             }
-            if (downloaded == null) {
-                throw new IOException("Failed to download modpack file " + rel + (last != null ? ": " + last.getMessage() : ""));
-            }
-            Files.createDirectories(target.getParent());
-            Files.copy(downloaded, target, StandardCopyOption.REPLACE_EXISTING);
-            done++;
-            if (progress != null) {
-                progress.update(0.50 + 0.35 * ((double) done / Math.max(1, total)),
-                        "下载整合包文件 (" + done + "/" + total + ")…");
-            }
+            if (progress != null) progress.update(0.88, "正在应用整合包 overrides 与 server-overrides…");
+            extractOverrides(mrpack, server, "overrides/");
+            extractOverrides(mrpack, server, "server-overrides/");
+            Data.Instance instance = installation.publishStagedInstance(stage, id, port);
+            if (progress != null) progress.update(1.0, "整合包导入完成");
+            return instance;
+        } finally {
+            if (Files.exists(stage)) Data.discardStage(stage);
         }
-        if (progress != null) progress.update(0.88, "正在应用整合包 overrides 与 server-overrides…");
-        extractOverrides(mrpack, server, "overrides/");
-        extractOverrides(mrpack, server, "server-overrides/");
-        if (progress != null) progress.update(1.0, "整合包导入完成");
-        return instance;
     }
 
     static JsonNode readIndex(Path mrpack) throws IOException {

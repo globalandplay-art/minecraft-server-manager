@@ -6,7 +6,7 @@ import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 
 final class SakuraSession implements AutoCloseable {
-    enum Game { STARTING, READY, UNAVAILABLE }
+    enum Game { STARTING, READY, PROBE_FAILED, UNAVAILABLE }
     interface Readiness { Game get(); }
     interface Launch { Process start() throws Exception; }
     interface Prepare { Launch get() throws Exception; }
@@ -68,8 +68,16 @@ final class SakuraSession implements AutoCloseable {
                 client = started;
                 state = "CLIENT_RUNNING";
             }
-            while (!started.waitFor(1, TimeUnit.SECONDS)) {
-                if (game.get() != Game.READY) return;
+            int consecutiveProbeFailures = 0;
+            while (!started.waitFor(500, TimeUnit.MILLISECONDS)) {
+                Game polled = game.get();
+                if (polled == Game.READY) {
+                    consecutiveProbeFailures = 0;
+                } else if (polled == Game.PROBE_FAILED) {
+                    if (++consecutiveProbeFailures >= 3) return;
+                } else {
+                    return;
+                }
             }
             if (game.get() != Game.READY) return;
             state = "RETRY_WAIT";

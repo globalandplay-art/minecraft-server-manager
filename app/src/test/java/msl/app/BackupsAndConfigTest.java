@@ -281,6 +281,43 @@ class BackupsAndConfigTest {
         Backups.delete(data, id, okBackup.file());
     }
 
+    @Test void p1_configSaveRollsBackAllFilesOnPartialFailure() throws Exception {
+        var data = new Data(temp.resolve("cfg-rollback"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        String origProps = "server-ip=127.0.0.1\nserver-port=25565\nmotd=Original\n";
+        Files.writeString(server.resolve("server.properties"), origProps);
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "OrigName", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+        // Trap ops.json as a non-empty directory so the 3rd file write fails mid-save
+        Files.writeString(Files.createDirectory(dir.resolve("ops.json")).resolve("lock"), "trap");
+
+        String payload = """
+                {
+                  "name": "PartialNewName",
+                  "port": 25588,
+                  "memoryMiB": 4096,
+                  "properties": {
+                    "motd": "CorruptedPartialMotd"
+                  },
+                  "ops": {
+                    "autoRestart": true,
+                    "maxAutoRestarts": 2,
+                    "backupRetention": 5
+                  }
+                }
+                """;
+        assertThrows(IOException.class, () -> InstanceConfig.save(data, id, payload));
+
+        // Verify all committed config files rolled back cleanly rather than leaving 25588/PartialNewName
+        assertEquals(origProps, Files.readString(server.resolve("server.properties")));
+        Data.Instance current = data.require(id);
+        assertEquals("OrigName", current.name());
+        assertEquals(25565, current.port());
+        assertEquals(2048, current.memoryMiB());
+    }
+
     private static final class SimulatedProcessCrashError extends Error {}
 
     private static String readZipEntry(Path zip, String entryName) throws IOException {

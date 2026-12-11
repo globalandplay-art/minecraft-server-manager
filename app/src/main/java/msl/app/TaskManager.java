@@ -25,46 +25,105 @@ final class TaskManager implements AutoCloseable {
 
     private final ExecutorService executor = Executors.newFixedThreadPool(3, Thread.ofPlatform().daemon().factory());
     private final Map<String, Entry> tasks = new ConcurrentHashMap<>();
+    private final Map<String, Entry> activeByKey = new ConcurrentHashMap<>();
+    private final Object submitLock = new Object();
     private final Deque<String> order = new ConcurrentLinkedDeque<>();
 
     private static final class Entry {
         volatile Snapshot snapshot;
         volatile Future<?> future;
+        boolean started;
+        boolean cancelRequested;
+        boolean finished;
 
         Entry(Snapshot snapshot) { this.snapshot = snapshot; }
     }
 
     Snapshot submit(String type, String title, Work work) {
-        String id = UUID.randomUUID().toString();
-        String now = Instant.now().toString();
-        var initial = new Snapshot(id, type, title, "QUEUED", 0.0, "排队中…", now, now, null, null);
-        var entry = new Entry(initial);
-        tasks.put(id, entry);
-        order.addFirst(id);
-        trimHistory();
-        entry.future = executor.submit(() -> {
-            update(entry, "RUNNING", 0.02, "准备执行…", null, null);
-            try {
-                Object outcome = work.run((progress, stage) -> {
-                    if (Thread.currentThread().isInterrupted()) return;
-                    double clamped = progress < 0 ? -1.0 : Math.max(0.0, Math.min(1.0, progress));
-                    update(entry, "RUNNING", clamped, stage == null ? "" : stage, null, null);
-                });
-                if (Thread.currentThread().isInterrupted()) {
-                    update(entry, "CANCELLED", entry.snapshot.progress(), "任务已取消", null, "Cancelled");
-                    return;
+        return submitInternal(null, type, title, work);
+    }
+
+    Snapshot submitUnique(String dedupKey, String type, String title, Work work) {
+        return submitInternal(dedupKey, type, title, work);
+    }
+
+    private Snapshot submitInternal(String dedupKey, String type, String title, Work work) {
+        Entry entry;
+        synchronized (submitLock) {
+            if (dedupKey != null) {
+                var existing = activeByKey.get(dedupKey);
+                if (existing != null) {
+                    synchronized (existing) {
+                        if (Set.of("QUEUED", "RUNNING").contains(existing.snapshot.state()) && !existing.cancelRequested) {
+                            return existing.snapshot;
+                        }
+                    }
                 }
-                JsonNode tree = outcome == null ? null : Data.JSON.valueToTree(outcome);
-                update(entry, "SUCCEEDED", 1.0, "已完成", tree, null);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                update(entry, "CANCELLED", entry.snapshot.progress(), "任务已取消", null, "Cancelled");
-            } catch (Exception e) {
-                String message = Objects.toString(e.getMessage(), e.getClass().getSimpleName());
-                update(entry, "FAILED", entry.snapshot.progress(), "失败：" + message, null, message);
             }
-        });
-        return entry.snapshot;
+
+            String id = UUID.randomUUID().toString();
+            String now = Instant.now().toString();
+            var initial = new Snapshot(id, type, title, "QUEUED", 0.0, "排队中…", now, now, null, null);
+            entry = new Entry(initial);
+            tasks.put(id, entry);
+            order.addFirst(id);
+            if (dedupKey != null) {
+                activeByKey.put(dedupKey, entry);
+            }
+            trimHistory();
+
+            entry.future = executor.submit(() -> {
+                synchronized (entry) {
+                    if (entry.cancelRequested || Thread.currentThread().isInterrupted()) {
+                        updateLocked(entry, "CANCELLED", entry.snapshot.progress(), "任务已取消", null, "Cancelled");
+                        entry.finished = true;
+                        if (dedupKey != null) activeByKey.remove(dedupKey, entry);
+                        return;
+                    }
+                    entry.started = true;
+                    updateLocked(entry, "RUNNING", 0.02, "准备执行…", null, null);
+                }
+
+                try {
+                    Object outcome = work.run((progress, stage) -> {
+                        synchronized (entry) {
+                            if (entry.cancelRequested || entry.finished || Thread.currentThread().isInterrupted()) return;
+                            if (!"RUNNING".equals(entry.snapshot.state())) return;
+                            double clamped = progress < 0 ? -1.0 : Math.max(0.0, Math.min(1.0, progress));
+                            updateLocked(entry, "RUNNING", clamped, stage == null ? "" : stage, null, null);
+                        }
+                    });
+                    synchronized (entry) {
+                        // Once work returned without throwing InterruptedException, its disk mutation has already committed.
+                        // Report SUCCEEDED so UI never claims CANCELLED over a completed on-disk result.
+                        JsonNode tree = outcome == null ? null : Data.JSON.valueToTree(outcome);
+                        updateLocked(entry, "SUCCEEDED", 1.0, "已完成", tree, null);
+                        entry.finished = true;
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    synchronized (entry) {
+                        updateLocked(entry, "CANCELLED", entry.snapshot.progress(), "任务已取消", null, "Cancelled");
+                        entry.finished = true;
+                    }
+                } catch (Exception e) {
+                    synchronized (entry) {
+                        if (entry.cancelRequested || Thread.currentThread().isInterrupted()) {
+                            updateLocked(entry, "CANCELLED", entry.snapshot.progress(), "任务已取消", null, "Cancelled");
+                        } else {
+                            String message = Objects.toString(e.getMessage(), e.getClass().getSimpleName());
+                            updateLocked(entry, "FAILED", entry.snapshot.progress(), "失败：" + message, null, message);
+                        }
+                        entry.finished = true;
+                    }
+                } finally {
+                    if (dedupKey != null) {
+                        activeByKey.remove(dedupKey, entry);
+                    }
+                }
+            });
+            return entry.snapshot;
+        }
     }
 
     List<Snapshot> list() {
@@ -85,15 +144,27 @@ final class TaskManager implements AutoCloseable {
     Snapshot cancel(String id) throws IOException {
         var entry = tasks.get(id);
         if (entry == null) throw new IOException("Unknown task: " + id);
-        var future = entry.future;
-        if (future != null && !future.isDone()) {
-            future.cancel(true);
-            update(entry, "CANCELLED", entry.snapshot.progress(), "正在取消…", null, "Cancelled");
+        synchronized (entry) {
+            String st = entry.snapshot.state();
+            if (Set.of("SUCCEEDED", "FAILED", "CANCELLED").contains(st) || entry.finished) {
+                return entry.snapshot;
+            }
+            entry.cancelRequested = true;
+            var future = entry.future;
+            if (future != null) {
+                future.cancel(true);
+            }
+            if (!entry.started) {
+                updateLocked(entry, "CANCELLED", entry.snapshot.progress(), "任务已取消", null, "Cancelled");
+                entry.finished = true;
+            } else if (!"CANCELLING".equals(st)) {
+                updateLocked(entry, "CANCELLING", entry.snapshot.progress(), "正在取消…", null, null);
+            }
+            return entry.snapshot;
         }
-        return entry.snapshot;
     }
 
-    private void update(Entry entry, String state, double progress, String stage, JsonNode result, String error) {
+    private void updateLocked(Entry entry, String state, double progress, String stage, JsonNode result, String error) {
         var prev = entry.snapshot;
         entry.snapshot = new Snapshot(prev.id(), prev.type(), prev.title(), state, progress, stage,
                 prev.createdAt(), Instant.now().toString(), result, error);
@@ -104,7 +175,7 @@ final class TaskManager implements AutoCloseable {
             String oldest = order.peekLast();
             if (oldest == null) break;
             var entry = tasks.get(oldest);
-            if (entry != null && Set.of("QUEUED", "RUNNING").contains(entry.snapshot.state())) break;
+            if (entry != null && Set.of("QUEUED", "RUNNING", "CANCELLING").contains(entry.snapshot.state())) break;
             order.pollLast();
             tasks.remove(oldest);
         }

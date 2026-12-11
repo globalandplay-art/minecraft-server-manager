@@ -16,6 +16,15 @@ final class Supervisor {
     private final Path dir;
     private volatile Process process;
     private volatile boolean stopping;
+    private volatile boolean consoleStopRequested;
+    private volatile List<String> testCommand;
+    private final Object backoffLock = new Object();
+    private final java.util.concurrent.CountDownLatch loopExited = new java.util.concurrent.CountDownLatch(1);
+
+    Supervisor withTestCommand(List<String> command) {
+        this.testCommand = List.copyOf(command);
+        return this;
+    }
     private volatile boolean worldReady;
     private BufferedWriter input;
     private SakuraSession sakura;
@@ -60,10 +69,14 @@ final class Supervisor {
                         long launchNanos = System.nanoTime();
                         try {
                             Path launch = Installation.launcher(server, instance);
-                            var command = new ArrayList<>(List.of(javaPath, "-Dmsl.instance=" + instance.id(), "-Xmx" + instance.memoryMiB() + "M"));
-                            if (launch.getFileName().toString().endsWith("_args.txt")) command.add("@" + launch);
-                            else command.addAll(List.of("-jar", launch.toString()));
-                            command.add("nogui");
+                            var command = testCommand != null
+                                    ? new ArrayList<>(testCommand)
+                                    : new ArrayList<>(List.of(javaPath, "-Dmsl.instance=" + instance.id(), "-Xmx" + instance.memoryMiB() + "M"));
+                            if (testCommand == null) {
+                                if (launch.getFileName().toString().endsWith("_args.txt")) command.add("@" + launch);
+                                else command.addAll(List.of("-jar", launch.toString()));
+                                command.add("nogui");
+                            }
                             process = new ProcessBuilder(command)
                                     .directory(server.toFile()).redirectErrorStream(true).start();
                         } catch (IOException failure) {
@@ -83,16 +96,25 @@ final class Supervisor {
                             long waitSec = 5L << Math.min(2, autoRestarts - 1);
                             appendLog("[MSL] 服务端异常退出 (code=" + exitCode + ")，" + waitSec + " 秒后自动重启 ("
                                     + autoRestarts + "/" + ops.maxAutoRestarts() + ")…");
-                            Thread.sleep(waitSec * 1000L);
+                            synchronized (backoffLock) {
+                                long deadline = System.currentTimeMillis() + waitSec * 1000L;
+                                while (!stopping) {
+                                    long remaining = deadline - System.currentTimeMillis();
+                                    if (remaining <= 0) break;
+                                    backoffLock.wait(remaining);
+                                }
+                            }
                             if (stopping) {
-                                Data.write(result, Map.of("code", exitCode, "expected", false));
+                                Data.write(result, Map.of("code", exitCode, "expected", true));
                                 Files.deleteIfExists(guard);
+                                loopExited.countDown();
                                 break;
                             }
                             continue;
                         }
-                        Data.write(result, Map.of("code", exitCode, "expected", stopping && exitCode == 0));
+                        Data.write(result, Map.of("code", exitCode, "expected", (stopping || consoleStopRequested) && exitCode == 0));
                         Files.deleteIfExists(guard);
+                        loopExited.countDown();
                         break;
                     }
                 } finally {
@@ -167,7 +189,9 @@ final class Supervisor {
             MinecraftStatus.query(gameAddress, instance.port());
             return SakuraSession.Game.READY;
         } catch (IOException e) {
-            return SakuraSession.Game.UNAVAILABLE;
+            return (!stopping && process.isAlive())
+                    ? SakuraSession.Game.PROBE_FAILED
+                    : SakuraSession.Game.UNAVAILABLE;
         }
     }
 
@@ -216,22 +240,32 @@ final class Supervisor {
                     throw new IOException("Expected a single console command");
                 synchronized (this) {
                     if (stopping) throw new IOException("Server is stopping");
+                    String trimmed = command.trim();
+                    if (trimmed.equalsIgnoreCase("stop") || trimmed.trim().equalsIgnoreCase("/stop")) {
+                        consoleStopRequested = true;
+                    }
                     send(command);
                 }
                 yield "Command sent";
             }
             case "stop" -> {
+                boolean wasAlive;
                 synchronized (this) {
-                    if (!stopping && process.isAlive()) {
-                        stopSakura();
+                    stopping = true;
+                    stopSakura();
+                    wasAlive = process != null && process.isAlive();
+                    if (wasAlive) {
                         send("say [MSL] Server is shutting down.");
                         send("stop");
-                        stopping = true;
                     }
                 }
-                if (!process.waitFor(120, TimeUnit.SECONDS))
+                synchronized (backoffLock) {
+                    backoffLock.notifyAll();
+                }
+                if (wasAlive && !process.waitFor(120, TimeUnit.SECONDS))
                     throw new IOException("Still stopping after 120 seconds. Retry to continue waiting.");
-                if (process.exitValue() != 0) throw new IOException("Server exited with code " + process.exitValue());
+                loopExited.await(15, TimeUnit.SECONDS);
+                if (wasAlive && process.exitValue() != 0) throw new IOException("Server exited with code " + process.exitValue());
                 yield "Server stopped";
             }
             default -> throw new IOException("Unknown supervisor operation");

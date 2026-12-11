@@ -117,21 +117,66 @@ final class InstanceConfig {
             props.setProperty("enable-query", "false");
             props.setProperty("enable-status", "true");
             props.setProperty("management-server-enabled", "false");
-            var bytes = new ByteArrayOutputStream();
-            props.store(bytes, "MSL server settings");
-            Data.atomic(propsFile, bytes.toByteArray());
-            Data.write(dir.resolve("instance.json"), updated);
+            var propsBytesStream = new ByteArrayOutputStream();
+            props.store(propsBytesStream, "MSL server settings");
+            byte[] nextPropsBytes = propsBytesStream.toByteArray();
 
             JsonNode opsNode = root.path("ops");
+            Ops nextOps = null;
             if (opsNode.isObject()) {
                 var currentOps = readOps(dir);
-                var nextOps = new Ops(
+                nextOps = new Ops(
                         opsNode.path("autoRestart").asBoolean(currentOps.autoRestart()),
                         opsNode.path("maxAutoRestarts").asInt(currentOps.maxAutoRestarts()),
                         opsNode.path("backupRetention").asInt(currentOps.backupRetention()));
-                Data.write(dir.resolve("ops.json"), nextOps);
             }
-            return read(data, id);
+            byte[] nextInstanceBytes = Data.JSON.writeValueAsBytes(updated);
+            byte[] nextOpsBytes = nextOps != null ? Data.JSON.writeValueAsBytes(nextOps) : null;
+
+            Path instFile = dir.resolve("instance.json");
+            Path opsFile = dir.resolve("ops.json");
+            return Installation.withPortLock(data, () -> {
+                if (updated.port() != existing.port()) {
+                    Installation.checkPortExcluding(data, id, updated.port());
+                }
+                byte[] origProps = Files.isRegularFile(propsFile, LinkOption.NOFOLLOW_LINKS)
+                        ? Files.readAllBytes(propsFile) : null;
+                byte[] origInst = Files.isRegularFile(instFile, LinkOption.NOFOLLOW_LINKS)
+                        ? Files.readAllBytes(instFile) : null;
+                byte[] origOps = Files.isRegularFile(opsFile, LinkOption.NOFOLLOW_LINKS)
+                        ? Files.readAllBytes(opsFile) : null;
+                boolean wroteProps = false;
+                boolean wroteInst = false;
+                boolean wroteOps = false;
+                try {
+                    Data.atomic(propsFile, nextPropsBytes);
+                    wroteProps = true;
+                    Data.atomic(instFile, nextInstanceBytes);
+                    wroteInst = true;
+                    if (nextOpsBytes != null) {
+                        Data.atomic(opsFile, nextOpsBytes);
+                        wroteOps = true;
+                    }
+                    return read(data, id);
+                } catch (IOException | RuntimeException | Error e) {
+                    if (wroteOps) restoreOrDelete(opsFile, origOps, e);
+                    if (wroteInst) restoreOrDelete(instFile, origInst, e);
+                    if (wroteProps) restoreOrDelete(propsFile, origProps, e);
+                    throw e;
+                }
+            });
+        }
+    }
+
+    private static void restoreOrDelete(Path file, byte[] previousBytes, Throwable primaryError) {
+        try {
+            if (previousBytes != null) {
+                Data.atomic(file, previousBytes);
+            } else if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                Files.deleteIfExists(file);
+            }
+        } catch (IOException suppressed) {
+            primaryError.addSuppressed(suppressed);
         }
     }
 }
