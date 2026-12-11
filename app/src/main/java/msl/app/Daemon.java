@@ -25,6 +25,7 @@ final class Daemon {
                 StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
              var lock = channel.tryLock()) {
             if (lock == null) throw new IOException("Daemon already running");
+            Backups.reconcileAllPendingRestores(data);
             var reaper = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().factory());
             try (var rpc = new LocalRpc(identity(data), this::handle)) {
                 rpc.publish(endpoint);
@@ -76,6 +77,19 @@ final class Daemon {
                 boolean acceptEula = "--accept-eula".equals(args.get(7));
                 yield tasks.submit("install", "安装 " + name + " (" + kind + " " + version + ")", reporter ->
                         new Installation(data).install(kind, name, version, port, memory, java, acceptEula, reporter::update));
+            }
+            case "switch-version-async" -> {
+                if (args.size() < 4 || args.size() > 5) throw new IOException("Usage: switch-version-async UUID KIND VERSION [JAVA]");
+                UUID id = id(args);
+                String kind = args.get(2), version = args.get(3);
+                String java = args.size() == 5 && !"auto".equals(args.get(4)) ? args.get(4) : "";
+                var inst = data.require(id);
+                var st = status(id);
+                if (st instanceof Map<?, ?> map && Set.of("RUNNING", "STARTING", "STOPPING").contains(String.valueOf(map.get("state")))) {
+                    throw new IOException("请先停止服务器后再更换版本");
+                }
+                yield tasks.submit("switch-version", "更换版本 " + inst.name() + " (" + kind + " " + version + ")", reporter ->
+                        new Installation(data).switchVersion(id, kind, version, java, reporter::update));
             }
             case "import-copy-async" -> {
                 if (args.size() != 7 || !"--trusted-stopped".equals(args.get(6)))
@@ -129,7 +143,19 @@ final class Daemon {
                 UUID id = id(args);
                 String file = args.get(2);
                 var inst = data.require(id);
-                yield tasks.submit("restore", "恢复备份 " + inst.name(), reporter -> Backups.restore(data, id, file, reporter));
+                var guard = Backups.acquireRestoreProtection(data, id, file);
+                try {
+                    yield tasks.submit("restore", "恢复备份 " + inst.name(), reporter -> {
+                        try {
+                            return Backups.restoreWithProtectionHeld(data, id, file, reporter);
+                        } finally {
+                            guard.close();
+                        }
+                    });
+                } catch (RuntimeException | Error e) {
+                    guard.close();
+                    throw e;
+                }
             }
             case "backup-delete" -> {
                 if (args.size() != 3) throw new IOException("Usage: backup-delete UUID BACKUP_FILE");
@@ -137,11 +163,63 @@ final class Daemon {
             }
             case "config-get" -> InstanceConfig.read(data, id(args));
             case "resources-updates" -> Resources.manage(data, args);
+            case "modrinth-search" -> {
+                if (args.size() != 4) throw new IOException("Usage: modrinth-search QUERY GAME_VERSION LOADER");
+                yield new Modrinth(new Downloads(data.root.resolve("cache"))).search(args.get(1), args.get(2), args.get(3));
+            }
+            case "modrinth-versions" -> {
+                if (args.size() != 4) throw new IOException("Usage: modrinth-versions PROJECT GAME_VERSION LOADER");
+                Set<String> loaders = "paper".equals(args.get(3))
+                        ? Set.of("paper", "spigot", "bukkit") : Set.of(args.get(3));
+                yield new Modrinth(new Downloads(data.root.resolve("cache"))).versions(args.get(1), args.get(2), loaders);
+            }
+            case "sakura-vault-status" -> Map.of("saved", Files.isRegularFile(data.root.resolve("credentials/sakurafrp.vault"), LinkOption.NOFOLLOW_LINKS));
+            case "sakura-vault-clear" -> {
+                new CredentialVault(data).clear("SakuraFrp");
+                yield "已清除本地保存的 SakuraFrp 凭据";
+            }
+            case "sakura-query" -> {
+                if (args.size() < 2 || args.size() > 3) throw new IOException("Usage: sakura-query KEY [VAULT_PASSWORD]");
+                char[] key = args.get(1).toCharArray();
+                try {
+                    var inv = NetworkProvider.sakura().inventory(key);
+                    if (args.size() == 3 && !args.get(2).isEmpty()) {
+                        char[] pwd = args.get(2).toCharArray();
+                        try { new CredentialVault(data).save("SakuraFrp", key, pwd); }
+                        finally { Arrays.fill(pwd, '\0'); }
+                    }
+                    yield inv;
+                } finally {
+                    Arrays.fill(key, '\0');
+                }
+            }
+            case "sakura-unlock" -> {
+                if (args.size() != 2) throw new IOException("Usage: sakura-unlock VAULT_PASSWORD");
+                char[] pwd = args.get(1).toCharArray();
+                char[] key = null;
+                try {
+                    key = new CredentialVault(data).load("SakuraFrp", pwd);
+                    yield NetworkProvider.sakura().inventory(key);
+                } finally {
+                    Arrays.fill(pwd, '\0');
+                    if (key != null) Arrays.fill(key, '\0');
+                }
+            }
+            case "install-sakura-client-async" -> tasks.submitUnique("sakura-client-install", "client", "部署 SakuraFrp 官方客户端", reporter -> {
+                reporter.update(0.05, "正在检查或下载 SakuraFrp 客户端…");
+                Path installed = SakuraClient.install(data, (done, total, detail) -> {
+                    double p = total > 0 ? Math.min(0.95, 0.05 + 0.90 * ((double) done / total)) : -1.0;
+                    reporter.update(p, detail);
+                });
+                reporter.update(1.0, "客户端已部署：" + installed.getFileName());
+                return installed.toString();
+            });
             case "probe" -> {
                 if (args.size() != 3) throw new IOException("Usage: probe HOST PORT");
                 yield MinecraftStatus.query(args.get(1), Integer.parseInt(args.get(2)));
             }
             case "versions" -> new Installation(data).provider(args.size() == 2 ? args.get(1) : "vanilla").versions();
+            case "vanilla-catalog" -> new Installation(data).vanillaCatalog();
             case "list" -> {
                 var instances = new ArrayList<Map<String, Object>>();
                 for (var instance : data.list()) {
@@ -167,7 +245,7 @@ final class Daemon {
             case "logs" -> logs(id(args));
             case "resources-list", "resources-info", "resources-install", "resources-update", "resources-rollback",
                     "resources-import", "resources-disable", "resources-enable", "resources-remove",
-                    "config-save", "sakura-arm", "sakura-stop", "tunnel-bind", "tunnel-unbind", "import-copy", "recover",
+                    "config-save", "sakura-arm", "sakura-arm-vault", "sakura-stop", "tunnel-bind", "tunnel-unbind", "import-copy", "recover",
                     "install", "install-paper", "install-fabric", "install-forge", "install-neoforge", "accept-eula",
                     "bind-game", "start", "stop", "restart", "start-all", "stop-all", "command", "shutdown" -> {
                 synchronized (mutations) {
@@ -233,6 +311,23 @@ final class Daemon {
                 if (!"SakuraFrp".equals(binding.path("provider").asText()))
                     throw new IOException("Bind a SakuraFrp tunnel first");
                 yield control(id, List.of("sakura-arm", binding.path("id").asText(), args.get(2)), 10_000);
+            }
+            case "sakura-arm-vault" -> {
+                if (args.size() != 3) throw new IOException("Expected instance UUID and vault password");
+                UUID id = id(args);
+                data.require(id);
+                var binding = Data.read(data.instance(id).resolve("tunnel-binding.json"), JsonNode.class);
+                if (!"SakuraFrp".equals(binding.path("provider").asText()))
+                    throw new IOException("Bind a SakuraFrp tunnel first");
+                char[] pwd = args.get(2).toCharArray();
+                char[] key = null;
+                try {
+                    key = new CredentialVault(data).load("SakuraFrp", pwd);
+                    yield control(id, List.of("sakura-arm", binding.path("id").asText(), new String(key)), 10_000);
+                } finally {
+                    Arrays.fill(pwd, '\0');
+                    if (key != null) Arrays.fill(key, '\0');
+                }
             }
             case "sakura-stop" -> {
                 UUID id = id(args);
@@ -313,6 +408,7 @@ final class Daemon {
     private Object start(UUID id) throws Exception {
         data.require(id);
         Path dir = data.instance(id);
+        Backups.assertNoPendingRestore(dir);
         if (Files.exists(dir.resolve("active.json"), LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Instance is already active or needs manual ownership recovery");
         Path startup = dir.resolve("supervisor.log");
@@ -354,6 +450,9 @@ final class Daemon {
         if (Files.exists(dir.resolve("active.json"), LinkOption.NOFOLLOW_LINKS)) {
             try { return control(id, List.of("status"), 3000); }
             catch (IOException e) { return Map.of("state", "DEGRADED", "detail", "Supervisor unavailable; startup blocked"); }
+        }
+        if (Backups.hasPendingRestore(dir)) {
+            return Map.of("state", "DEGRADED", "detail", "存在未完成的世界恢复事务，请先完成恢复/回退");
         }
         try {
             if (!Files.isRegularFile(Installation.launcher(dir.resolve("server"), instance), LinkOption.NOFOLLOW_LINKS))

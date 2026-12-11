@@ -18,6 +18,9 @@ final class Recovery {
                 StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS); var lock = channel.tryLock()) {
             if (lock == null) throw new IOException("Supervisor still holds the instance lock");
             TunnelProcess.recover(dir);
+            if (Backups.hasPendingRestore(dir)) {
+                Backups.reconcilePendingRestore(data, id);
+            }
             Path marker = dir.resolve("active.json");
             if (!Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) return "No interrupted launch";
             var state = Data.read(marker, com.fasterxml.jackson.databind.JsonNode.class);
