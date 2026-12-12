@@ -53,7 +53,7 @@ final class Daemon {
         }
     }
 
-    private Object handle(List<String> args) throws Exception {
+    Object handle(List<String> args) throws Exception {
         return switch (args.getFirst()) {
             case "ping" -> "MSL";
             case "lan-addresses" -> Lan.addresses();
@@ -71,7 +71,9 @@ final class Daemon {
             case "install-async" -> {
                 if (args.size() != 8) throw new IOException("Usage: install-async KIND NAME VERSION PORT MEMORY JAVA EULA");
                 String kind = args.get(1), name = args.get(2), version = args.get(3);
-                int port = Integer.parseInt(args.get(4)), memory = Integer.parseInt(args.get(5));
+                int port = parseValidatedPort(args.get(4));
+                int memory = parseValidatedMemory(args.get(5));
+                validateInstanceNameForRpc(name);
                 String java = "auto".equals(args.get(6)) ? "" : args.get(6);
                 if (!Set.of("--accept-eula", "--review-eula").contains(args.get(7))) throw new IOException("Specify EULA choice");
                 boolean acceptEula = "--accept-eula".equals(args.get(7));
@@ -96,7 +98,15 @@ final class Daemon {
                     throw new IOException("Confirm the source server is stopped and trusted using --trusted-stopped");
                 Path src = Path.of(args.get(1));
                 String name = args.get(2);
-                int port = Integer.parseInt(args.get(3)), memory = Integer.parseInt(args.get(4)), major = Integer.parseInt(args.get(5));
+                int port = parseValidatedPort(args.get(3));
+                int memory = parseValidatedMemory(args.get(4));
+                validateInstanceNameForRpc(name);
+                int major;
+                try {
+                    major = Integer.parseInt(args.get(5));
+                } catch (NumberFormatException e) {
+                    throw new IOException("Java 主版本必须为整数");
+                }
                 yield tasks.submit("import", "导入实例 " + name, reporter -> {
                     reporter.update(0.2, "正在校验并复制服务端目录…");
                     var created = new Installation(data).importCopy(src, name, port, memory, major);
@@ -124,7 +134,9 @@ final class Daemon {
                 if (args.size() != 7) throw new IOException("Usage: import-mrpack-async FILE NAME PORT MEMORY JAVA EULA");
                 Path file = Path.of(args.get(1));
                 String name = args.get(2);
-                int port = Integer.parseInt(args.get(3)), memory = Integer.parseInt(args.get(4));
+                int port = parseValidatedPort(args.get(3));
+                int memory = parseValidatedMemory(args.get(4));
+                validateInstanceNameForRpc(name);
                 String java = "auto".equals(args.get(5)) ? "" : args.get(5);
                 if (!Set.of("--accept-eula", "--review-eula").contains(args.get(6))) throw new IOException("Specify EULA choice");
                 boolean acceptEula = "--accept-eula".equals(args.get(6));
@@ -132,6 +144,10 @@ final class Daemon {
                         Modpack.importMrpack(data, file, name, port, memory, java, acceptEula, reporter::update));
             }
             case "backup-list" -> Backups.list(data, id(args));
+            case "backup-restore-preview" -> {
+                if (args.size() != 3) throw new IOException("Usage: backup-restore-preview UUID BACKUP_FILE");
+                yield Backups.previewRestore(data, id(args), args.get(2));
+            }
             case "backup-create-async" -> {
                 UUID id = id(args);
                 String note = args.size() >= 3 ? args.get(2) : "";
@@ -139,20 +155,28 @@ final class Daemon {
                 yield tasks.submit("backup", "备份世界 " + inst.name(), reporter -> Backups.create(data, id, note, reporter));
             }
             case "backup-restore-async" -> {
-                if (args.size() != 3) throw new IOException("Usage: backup-restore-async UUID BACKUP_FILE");
+                if (args.size() < 3 || args.size() > 4) {
+                    throw new IOException("Usage: backup-restore-async UUID BACKUP_FILE [EXPECTED_FINGERPRINT]");
+                }
                 UUID id = id(args);
                 String file = args.get(2);
+                String expectedFp = args.size() == 4 ? args.get(3) : null;
                 var inst = data.require(id);
                 var guard = Backups.acquireRestoreProtection(data, id, file);
                 try {
-                    yield tasks.submit("restore", "恢复备份 " + inst.name(), reporter -> {
-                        try {
-                            return Backups.restoreWithProtectionHeld(data, id, file, reporter);
-                        } finally {
-                            guard.close();
+                    if (expectedFp != null && !expectedFp.isBlank()) {
+                        var preview = Backups.previewRestore(data, id, file);
+                        if (!preview.resolvable()) {
+                            throw new IOException(preview.reason());
                         }
-                    });
-                } catch (RuntimeException | Error e) {
+                        if (!expectedFp.equals(preview.fingerprint())) {
+                            throw new IOException("归档文件或恢复目标范围在确认后已发生变化，请刷新后重新确认");
+                        }
+                    }
+                    yield tasks.submit("restore", "恢复备份 " + inst.name(),
+                            reporter -> Backups.restoreWithProtectionHeld(data, id, file, expectedFp, reporter),
+                            guard);
+                } catch (IOException | RuntimeException | Error e) {
                     guard.close();
                     throw e;
                 }
@@ -228,6 +252,7 @@ final class Daemon {
                     entry.put("status", status(instance.id()));
                     entry.put("eula", eulaAccepted(instance.id()));
                     entry.put("serverIp", currentServerIp(instance.id()));
+                    entry.put("levelName", Backups.currentWorldName(data, instance.id()));
                     var binding = tunnelBinding(instance.id());
                     if (binding != null) entry.put("tunnel", binding);
                     instances.add(entry);
@@ -555,6 +580,36 @@ final class Daemon {
             return Data.read(file, JsonNode.class);
         } catch (IOException e) {
             return null;
+        }
+    }
+
+    private static void validateInstanceNameForRpc(String name) throws IOException {
+        if (name == null || name.isBlank() || name.length() > 100 || name.codePoints().anyMatch(Character::isISOControl)) {
+            throw new IOException("实例名称必须为 1–100 个非控制字符");
+        }
+    }
+
+    private static int parseValidatedPort(String raw) throws IOException {
+        try {
+            int port = Integer.parseInt(raw == null ? "" : raw.trim());
+            if (port < 1024 || port > 65535) {
+                throw new IOException("游戏端口必须为 1024–65535 之间的整数");
+            }
+            return port;
+        } catch (NumberFormatException e) {
+            throw new IOException("游戏端口必须为 1024–65535 之间的整数");
+        }
+    }
+
+    private static int parseValidatedMemory(String raw) throws IOException {
+        try {
+            int mem = Integer.parseInt(raw == null ? "" : raw.trim());
+            if (mem < 512 || mem > 65536) {
+                throw new IOException("最大内存必须为 512–65536 MiB 之间的整数");
+            }
+            return mem;
+        } catch (NumberFormatException e) {
+            throw new IOException("最大内存必须为 512–65536 MiB 之间的整数");
         }
     }
 

@@ -1516,6 +1516,528 @@ public static class AcceptanceSuite
                     $"winIcon={windowIconOk}, tray={trayBeforeClose}, classify={catClassifyOk}, homeTags=[{string.Join(",", homeTags)}], coreImgs={coreImgs.Count}",
                     $"winIcon={windowIconOk}, tray={trayBeforeClose}, classify={catClassifyOk}, homeTags=[{string.Join(",", homeTags)}], coreImgs={coreImgs.Count}");
             }).Task.Unwrap();
+
+            // Mock-17: Item 1 UI - Cross-world restore confirmation displays both world names & cancel does not emit RPC
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(async () =>
+            {
+                var mock = new MockRpcClient();
+                var raw = MockRpcClient.InstanceARaw();
+                raw["levelName"] = "newworld";
+                raw["instance"]!["name"] = "跨世界服";
+                var item = InstanceItem.FromJson(raw);
+
+                var previewJson = new JsonObject
+                {
+                    ["file"] = "T-world.zip",
+                    ["configuredWorld"] = "newworld",
+                    ["targetWorld"] = "world",
+                    ["affectedDirs"] = new JsonArray("world", "world_nether"),
+                    ["dirsToReplace"] = new JsonArray("world"),
+                    ["dirsToMoveAway"] = new JsonArray("world_nether"),
+                    ["dirsToCreate"] = new JsonArray(),
+                    ["resolvable"] = true,
+                    ["reason"] = "",
+                    ["fingerprint"] = "fp-1"
+                };
+
+                mock.Handler = args =>
+                {
+                    if (args.Length > 0 && args[0] == "list") return Task.FromResult<JsonNode?>(new JsonArray(raw));
+                    if (args.Length > 0 && args[0] == "backup-list")
+                    {
+                        return Task.FromResult<JsonNode?>(new JsonArray(new JsonObject
+                        {
+                            ["file"] = "T-world.zip",
+                            ["createdAt"] = "2026-12-12T00:00:00Z",
+                            ["worldName"] = "world",
+                            ["sizeBytes"] = 2048L,
+                            ["note"] = "T",
+                            ["worldDirs"] = new JsonArray("world")
+                        }));
+                    }
+                    if (args.Length > 0 && args[0] == "backup-restore-preview")
+                    {
+                        return Task.FromResult<JsonNode?>(previewJson.DeepClone());
+                    }
+                    return Task.FromResult<JsonNode?>(new JsonArray());
+                };
+
+                var w = new MainWindow(mock, new UiSettings(), enableTray: false);
+                w.Show();
+                await Task.Delay(120);
+                w.RunSelfTestOpen(item);
+                await Task.Delay(260);
+                w.RunSelfTestTab("backups");
+                await Task.Delay(260);
+                await FlushUiAsync();
+
+                var listBox = FindByName<ListBox>(w.WorkspacePageView, "BackupListBox");
+                var restoreBtn = FindByName<Button>(w.WorkspacePageView, "RestoreBackupBtn");
+                if (listBox != null && listBox.Items.Count > 0) listBox.SelectedIndex = 0;
+                await FlushUiAsync();
+                Click(restoreBtn);
+                await Task.Delay(80);
+                await FlushUiAsync();
+
+                string modalText = CollectAllText(w.OverlayHostView);
+                bool showsBothWorlds = modalText.Contains("world")
+                    && modalText.Contains("newworld")
+                    && modalText.Contains("world_nether")
+                    && modalText.Contains("当前配置世界")
+                    && modalText.Contains("本次将覆盖的世界");
+                var cancelBtn = FindButtonByText(w.OverlayHostView, "取消");
+                Click(cancelBtn);
+                await Task.Delay(80);
+                await FlushUiAsync();
+                bool noRestoreSentOnCancel = !mock.Calls.Any(c => c.Length > 0 && c[0] == "backup-restore-async");
+
+                // Unresolvable metadata / ambiguous scope blocks restore submission
+                previewJson = new JsonObject
+                {
+                    ["file"] = "T-world.zip",
+                    ["configuredWorld"] = "newworld",
+                    ["targetWorld"] = "",
+                    ["affectedDirs"] = new JsonArray(),
+                    ["dirsToReplace"] = new JsonArray(),
+                    ["dirsToMoveAway"] = new JsonArray(),
+                    ["dirsToCreate"] = new JsonArray(),
+                    ["resolvable"] = false,
+                    ["reason"] = "备份元数据损坏：T-world.zip.json",
+                    ["fingerprint"] = ""
+                };
+                Click(restoreBtn);
+                await Task.Delay(80);
+                await FlushUiAsync();
+                string blockedModalText = CollectAllText(w.OverlayHostView);
+                bool unresolvableBlocked = blockedModalText.Contains("无法恢复该备份") && blockedModalText.Contains("备份元数据损坏");
+                Click(FindButtonByText(w.OverlayHostView, "知道了"));
+                await Task.Delay(60);
+                await FlushUiAsync();
+                bool zeroRestoreAfterBlocked = !mock.Calls.Any(c => c.Length > 0 && c[0] == "backup-restore-async");
+
+                // Fingerprint change after preview -> confirm aborts and requires re-confirmation without calling backup-restore-async
+                previewJson = new JsonObject
+                {
+                    ["file"] = "T-world.zip",
+                    ["configuredWorld"] = "newworld",
+                    ["targetWorld"] = "world",
+                    ["affectedDirs"] = new JsonArray("world"),
+                    ["dirsToReplace"] = new JsonArray("world"),
+                    ["dirsToMoveAway"] = new JsonArray(),
+                    ["dirsToCreate"] = new JsonArray(),
+                    ["resolvable"] = true,
+                    ["reason"] = "",
+                    ["fingerprint"] = "fp-initial"
+                };
+                Click(restoreBtn);
+                await Task.Delay(80);
+                await FlushUiAsync();
+                previewJson["fingerprint"] = "fp-changed-while-open";
+                Click(FindButtonByText(w.OverlayHostView, "确认恢复"));
+                await Task.Delay(120);
+                await FlushUiAsync();
+                bool reconfirmRequiredOnChange = !mock.Calls.Any(c => c.Length > 0 && c[0] == "backup-restore-async");
+
+                await w.CloseCleanlyForTestAsync(mock);
+                Assert(showsBothWorlds && noRestoreSentOnCancel && unresolvableBlocked && zeroRestoreAfterBlocked && reconfirmRequiredOnChange,
+                    "Mock-17. 后台统一解析确认目标、损坏范围阻止恢复、取消及指纹变更拦截",
+                    $"showsBoth={showsBothWorlds}, noCancel={noRestoreSentOnCancel}, blockCorrupt={unresolvableBlocked}, noBlockedRpc={zeroRestoreAfterBlocked}, fpChangeGuard={reconfirmRequiredOnChange}",
+                    $"showsBoth={showsBothWorlds}, noCancel={noRestoreSentOnCancel}, blockCorrupt={unresolvableBlocked}, noBlockedRpc={zeroRestoreAfterBlocked}, fpChangeGuard={reconfirmRequiredOnChange}");
+            }).Task.Unwrap();
+
+            // Mock-18: Item 4 - Workspace instance switch vs sidebar tab click / rapid A->B->A / animations disabled
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(async () =>
+            {
+                var mock = new MockRpcClient();
+                var a = MockRpcClient.InstanceA;
+                var b = MockRpcClient.InstanceB;
+                mock.Handler = args =>
+                {
+                    if (args.Length > 0 && args[0] == "list") return Task.FromResult<JsonNode?>(MockRpcClient.DefaultInstancesJson());
+                    if (args.Length > 0 && args[0] == "backup-list")
+                    {
+                        string id = args.Length > 1 ? args[1] : "";
+                        string f = id == a.Id ? "backup-only-A.zip" : "backup-only-B.zip";
+                        return Task.FromResult<JsonNode?>(new JsonArray(new JsonObject
+                        {
+                            ["file"] = f,
+                            ["createdAt"] = "2026-12-12T00:00:00Z",
+                            ["worldName"] = "world",
+                            ["sizeBytes"] = 1024L,
+                            ["note"] = id == a.Id ? "fromA" : "fromB",
+                            ["worldDirs"] = new JsonArray("world")
+                        }));
+                    }
+                    if (args.Length > 0 && args[0] == "config-get")
+                    {
+                        string id = args.Length > 1 ? args[1] : a.Id;
+                        return Task.FromResult<JsonNode?>(MockRpcClient.ConfigFor(id));
+                    }
+                    return Task.FromResult<JsonNode?>(new JsonArray());
+                };
+
+                var w = new MainWindow(mock, new UiSettings(), enableTray: false);
+                w.Show();
+                try
+                {
+                    // Case 1: Force animations ON; open A, switch A->B, click sidebar "backups" mid-exit (~30ms)
+                    UiMotion.ForceAnimationsForTest = true;
+                    await Task.Delay(120);
+                    w.RunSelfTestOpen(a);
+                    await Task.Delay(380);
+                    await FlushUiAsync();
+
+                    var switcher = FindByName<ComboBox>(w.WorkspacePageView, "InstanceSwitcher")!;
+                    var tabHost = FindByName<Grid>(w.WorkspacePageView, "TabContentHost")!;
+                    var startBtn = FindByName<Button>(w.WorkspacePageView, "StartBtn")!;
+                    mock.Calls.Clear();
+
+                    switcher.SelectedIndex = 1; // start switch A -> B
+                    await Task.Delay(30);       // mid-exit!
+                    bool disabledDuringHandoff = !tabHost.IsEnabled && !startBtn.IsEnabled;
+                    w.RunSelfTestTab("backups"); // click left sidebar tab while exiting instance A
+                    // Try clicking Start during handoff (must be blocked)
+                    Click(startBtn);
+
+                    await WaitUntilAsync(async () =>
+                    {
+                        await Task.Delay(30);
+                        return !w.WorkspacePageView.IsInstanceTransitioning && w.SnapshotWorkspace().CurrentId == b.Id;
+                    }, 1200);
+                    await Task.Delay(320);
+                    await FlushUiAsync();
+
+                    var listBox1 = FindByName<ListBox>(w.WorkspacePageView, "BackupListBox");
+                    string backupsText1 = listBox1 != null ? string.Join(" | ", listBox1.Items.Cast<object>().Select(x => x.ToString())) : "";
+                    bool case1Ok = disabledDuringHandoff
+                        && !w.WorkspacePageView.IsInstanceTransitioning
+                        && w.SnapshotWorkspace().CurrentId == b.Id
+                        && w.WorkspacePageView.DisplayedTab == "backups"
+                        && tabHost.IsEnabled
+                        && startBtn.IsEnabled
+                        && backupsText1.Contains("backup-only-B.zip")
+                        && !mock.Calls.Any(c => c.Length >= 2 && (c[0] == "start" || c[0] == "stop") && c[1] == a.Id);
+
+                    // Case 2: Rapid B -> A -> B click
+                    switcher.SelectedIndex = 0; // switch B -> A
+                    await Task.Delay(25);
+                    switcher.SelectedIndex = 1; // immediately switch back to B before A finishes exit
+                    await WaitUntilAsync(async () =>
+                    {
+                        await Task.Delay(30);
+                        return !w.WorkspacePageView.IsInstanceTransitioning;
+                    }, 1200);
+                    await Task.Delay(320);
+                    await FlushUiAsync();
+                    bool case2Ok = !w.WorkspacePageView.IsInstanceTransitioning
+                        && w.SnapshotWorkspace().CurrentId == b.Id
+                        && tabHost.IsEnabled
+                        && startBtn.IsEnabled
+                        && switcher.SelectedIndex == 1;
+
+                    // Rapid A -> B -> A check (from A back to A)
+                    switcher.SelectedIndex = 0;
+                    await Task.Delay(450);
+                    await FlushUiAsync();
+                    switcher.SelectedIndex = 1; // A -> B
+                    await Task.Delay(25);
+                    switcher.SelectedIndex = 0; // B -> A mid-exit
+                    await WaitUntilAsync(async () =>
+                    {
+                        await Task.Delay(30);
+                        return !w.WorkspacePageView.IsInstanceTransitioning;
+                    }, 1200);
+                    await Task.Delay(320);
+                    await FlushUiAsync();
+                    bool case2BackToAOk = !w.WorkspacePageView.IsInstanceTransitioning
+                        && w.SnapshotWorkspace().CurrentId == a.Id
+                        && tabHost.IsEnabled
+                        && startBtn.IsEnabled
+                        && switcher.SelectedIndex == 0;
+
+                    // Case 3: System animations disabled (ForceAnimationsForTest = false): A -> B + click console
+                    UiMotion.ForceAnimationsForTest = false;
+                    switcher.SelectedIndex = 1;
+                    w.RunSelfTestTab("console");
+                    await Task.Delay(120);
+                    await FlushUiAsync();
+                    bool case3Ok = !w.WorkspacePageView.IsInstanceTransitioning
+                        && w.SnapshotWorkspace().CurrentId == b.Id
+                        && w.WorkspacePageView.DisplayedTab == "console"
+                        && tabHost.IsEnabled
+                        && startBtn.IsEnabled;
+
+                    Assert(case1Ok && case2Ok && case2BackToAOk && case3Ok,
+                        "Mock-18. 切实例途经左侧栏切换、A->B->A 快速切换与关闭动画收敛一致性",
+                        $"case1(A->B+tab)={case1Ok}, case2(B->A->B)={case2Ok}, case2b(A->B->A)={case2BackToAOk}, case3(noAnim)={case3Ok}",
+                        $"case1={case1Ok} (handoffDis={disabledDuringHandoff}, trans={w.WorkspacePageView.IsInstanceTransitioning}, id={w.SnapshotWorkspace().CurrentId}, tab={w.WorkspacePageView.DisplayedTab}, tabEn={tabHost.IsEnabled}, startEn={startBtn.IsEnabled}, bkp='{backupsText1}'), case2={case2Ok}, case2b={case2BackToAOk}, case3={case3Ok}");
+                }
+                finally
+                {
+                    UiMotion.ForceAnimationsForTest = null;
+                    await w.CloseCleanlyForTestAsync(mock);
+                }
+            }).Task.Unwrap();
+
+            // Mock-19: Item 5 - Consecutive .mrpack file selection (A slow/B fast, A fast/B slow, B fails, submit during inspect, manual name edit)
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(async () =>
+            {
+                var mock = new MockRpcClient();
+                var packATcs = new TaskCompletionSource<JsonNode?>();
+                var packBTcs = new TaskCompletionSource<JsonNode?>();
+                mock.Handler = args =>
+                {
+                    if (args.Length > 0 && args[0] == "list") return Task.FromResult<JsonNode?>(new JsonArray());
+                    if (args.Length > 0 && args[0] == "tasks") return Task.FromResult<JsonNode?>(new JsonArray());
+                    if (args.Length >= 2 && args[0] == "inspect-mrpack")
+                    {
+                        if (args[1].EndsWith("pack-a.mrpack", StringComparison.OrdinalIgnoreCase)) return packATcs.Task;
+                        if (args[1].EndsWith("pack-b.mrpack", StringComparison.OrdinalIgnoreCase)) return packBTcs.Task;
+                    }
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                };
+
+                var w = new MainWindow(mock, new UiSettings(), enableTray: false);
+                w.Show();
+                await Task.Delay(120);
+                w.RunSelfTestStep("wizard");
+                await Task.Delay(250);
+                w.WizardPageView.SwitchSection("mrpack", animateTransition: false);
+                await FlushUiAsync();
+
+                string pathA = Path.Combine(Path.GetTempPath(), "pack-a.mrpack");
+                string pathB = Path.Combine(Path.GetTempPath(), "pack-b.mrpack");
+
+                // 1) A slow, B fast + 4) Submit during inspect blocked
+                var tA = w.WizardPageView.SelectMrpackFileForTestAsync(pathA);
+                await FlushUiAsync();
+                bool blockedWhileInspectingA = !w.WizardPageView.IsMrpackSubmitEnabled;
+                w.WizardPageView.TriggerMrpackSubmitForTest();
+                bool zeroImportsDuringInspect = !mock.Calls.Any(c => c.Length > 0 && c[0] == "import-mrpack-async");
+
+                var tB = w.WizardPageView.SelectMrpackFileForTestAsync(pathB);
+                await FlushUiAsync();
+                packBTcs.SetResult(new JsonObject
+                {
+                    ["name"] = "PackB",
+                    ["minecraftVersion"] = "1.21.1",
+                    ["provider"] = "fabric",
+                    ["providerVersion"] = "0.16.9",
+                    ["serverFiles"] = 12,
+                    ["clientOnlySkipped"] = 3
+                });
+                await tB;
+                await FlushUiAsync();
+                // Late arrival of A!
+                packATcs.SetResult(new JsonObject
+                {
+                    ["name"] = "PackA",
+                    ["minecraftVersion"] = "1.20.1",
+                    ["provider"] = "forge",
+                    ["providerVersion"] = "47.2.0",
+                    ["serverFiles"] = 99,
+                    ["clientOnlySkipped"] = 10
+                });
+                await tA;
+                await FlushUiAsync();
+
+                bool aSlowBFastOk = w.WizardPageView.MrpackPathValue.EndsWith("pack-b.mrpack", StringComparison.OrdinalIgnoreCase)
+                    && w.WizardPageView.MrpackPreviewValue.Contains("PackB")
+                    && !w.WizardPageView.MrpackPreviewValue.Contains("PackA")
+                    && w.WizardPageView.MrpackNameValue == "PackB"
+                    && w.WizardPageView.IsMrpackSubmitEnabled;
+
+                w.WizardPageView.TriggerMrpackSubmitForTest();
+                await FlushUiAsync();
+                var call1 = mock.Calls.LastOrDefault(c => c.Length > 0 && c[0] == "import-mrpack-async");
+                bool submit1MatchesB = call1 != null && call1[1].EndsWith("pack-b.mrpack", StringComparison.OrdinalIgnoreCase) && call1[2] == "PackB";
+
+                // 2) A fast, B slow -> cleared old A preview & auto name while B pending, then B replaces cleanly
+                packATcs = new TaskCompletionSource<JsonNode?>();
+                packBTcs = new TaskCompletionSource<JsonNode?>();
+                mock.Calls.Clear();
+                var tA2 = w.WizardPageView.SelectMrpackFileForTestAsync(pathA);
+                packATcs.SetResult(new JsonObject { ["name"] = "PackA", ["minecraftVersion"] = "1.20.1", ["provider"] = "forge", ["providerVersion"] = "47.2.0", ["serverFiles"] = 50, ["clientOnlySkipped"] = 1 });
+                await tA2;
+                await FlushUiAsync();
+
+                var tB2 = w.WizardPageView.SelectMrpackFileForTestAsync(pathB);
+                await FlushUiAsync();
+                bool clearedOnSwitchingToB = !w.WizardPageView.IsMrpackSubmitEnabled
+                    && !w.WizardPageView.MrpackPreviewValue.Contains("PackA")
+                    && w.WizardPageView.MrpackNameValue != "PackA";
+                packBTcs.SetResult(new JsonObject { ["name"] = "PackB2", ["minecraftVersion"] = "1.21.4", ["provider"] = "neoforge", ["providerVersion"] = "21.4.1", ["serverFiles"] = 20, ["clientOnlySkipped"] = 0 });
+                await tB2;
+                await FlushUiAsync();
+                bool aFastBSlowOk = clearedOnSwitchingToB
+                    && w.WizardPageView.MrpackPreviewValue.Contains("PackB2")
+                    && w.WizardPageView.MrpackNameValue == "PackB2"
+                    && w.WizardPageView.IsMrpackSubmitEnabled;
+
+                // 3) B inspect failure -> disables submit, clicking submit sends zero RPCs
+                packATcs = new TaskCompletionSource<JsonNode?>();
+                packBTcs = new TaskCompletionSource<JsonNode?>();
+                mock.Calls.Clear();
+                var tA3 = w.WizardPageView.SelectMrpackFileForTestAsync(pathA);
+                packATcs.SetResult(new JsonObject { ["name"] = "PackA", ["minecraftVersion"] = "1.20.1", ["provider"] = "forge", ["providerVersion"] = "47.2.0", ["serverFiles"] = 50, ["clientOnlySkipped"] = 1 });
+                await tA3;
+                await FlushUiAsync();
+
+                var tB3 = w.WizardPageView.SelectMrpackFileForTestAsync(pathB);
+                packBTcs.SetException(new InvalidOperationException("坏损整合包"));
+                await tB3;
+                await FlushUiAsync();
+                bool failDisabled = !w.WizardPageView.IsMrpackSubmitEnabled && w.WizardPageView.MrpackPreviewValue.Contains("解析失败");
+                w.WizardPageView.TriggerMrpackSubmitForTest();
+                await FlushUiAsync();
+                bool failZeroRpc = !mock.Calls.Any(c => c.Length > 0 && c[0] == "import-mrpack-async");
+
+                // 5) Manual edit preserved across pack switch & submitted with current valid pack
+                packATcs = new TaskCompletionSource<JsonNode?>();
+                packBTcs = new TaskCompletionSource<JsonNode?>();
+                mock.Calls.Clear();
+                var tA4 = w.WizardPageView.SelectMrpackFileForTestAsync(pathA);
+                packATcs.SetResult(new JsonObject { ["name"] = "PackA", ["minecraftVersion"] = "1.20.1", ["provider"] = "forge", ["providerVersion"] = "47.2.0", ["serverFiles"] = 10, ["clientOnlySkipped"] = 0 });
+                await tA4;
+                await FlushUiAsync();
+                w.WizardPageView.MrpackNameValue = "玩家手动名称";
+                await FlushUiAsync();
+
+                var tB4 = w.WizardPageView.SelectMrpackFileForTestAsync(pathB);
+                packBTcs.SetResult(new JsonObject { ["name"] = "PackB", ["minecraftVersion"] = "1.21.1", ["provider"] = "fabric", ["providerVersion"] = "0.16.9", ["serverFiles"] = 12, ["clientOnlySkipped"] = 3 });
+                await tB4;
+                await FlushUiAsync();
+                w.WizardPageView.TriggerMrpackSubmitForTest();
+                await FlushUiAsync();
+                var callManual = mock.Calls.LastOrDefault(c => c.Length > 0 && c[0] == "import-mrpack-async");
+                bool manualPreservedOk = w.WizardPageView.MrpackNameValue == "玩家手动名称"
+                    && callManual != null
+                    && callManual[1].EndsWith("pack-b.mrpack", StringComparison.OrdinalIgnoreCase)
+                    && callManual[2] == "玩家手动名称";
+
+                // Late failure of A after B succeeded -> ignored cleanly
+                packATcs = new TaskCompletionSource<JsonNode?>();
+                packBTcs = new TaskCompletionSource<JsonNode?>();
+                mock.Calls.Clear();
+                var tA5 = w.WizardPageView.SelectMrpackFileForTestAsync(pathA);
+                var tB5 = w.WizardPageView.SelectMrpackFileForTestAsync(pathB);
+                packBTcs.SetResult(new JsonObject { ["name"] = "PackB5", ["minecraftVersion"] = "1.21.1", ["provider"] = "fabric", ["providerVersion"] = "0.16.9", ["serverFiles"] = 12, ["clientOnlySkipped"] = 3 });
+                await tB5;
+                await FlushUiAsync();
+                packATcs.SetException(new InvalidOperationException("迟到的 A 错误"));
+                await tA5;
+                await FlushUiAsync();
+                bool lateErrorIgnoredOk = w.WizardPageView.IsMrpackSubmitEnabled
+                    && w.WizardPageView.MrpackPreviewValue.Contains("PackB5")
+                    && !w.WizardPageView.MrpackPreviewValue.Contains("解析失败");
+
+                await w.CloseCleanlyForTestAsync(mock);
+                Assert(blockedWhileInspectingA && zeroImportsDuringInspect && aSlowBFastOk && submit1MatchesB
+                    && aFastBSlowOk && failDisabled && failZeroRpc && manualPreservedOk && lateErrorIgnoredOk,
+                    "Mock-19. 连续选择 .mrpack 时序号绑定、旧预览清除、手改名保留与提交目标一致",
+                    $"inspectBlock={blockedWhileInspectingA && zeroImportsDuringInspect}, aSlowBFast={aSlowBFastOk && submit1MatchesB}, aFastBSlow={aFastBSlowOk}, bFail={failDisabled && failZeroRpc}, manual={manualPreservedOk}, lateErrIgnored={lateErrorIgnoredOk}",
+                    $"inspectBlock={blockedWhileInspectingA}/{zeroImportsDuringInspect}, aSlowBFast={aSlowBFastOk}/{submit1MatchesB} (preview='{w.WizardPageView.MrpackPreviewValue}', name='{w.WizardPageView.MrpackNameValue}'), aFastBSlow={aFastBSlowOk}, failDis={failDisabled}, failZero={failZeroRpc}, manual={manualPreservedOk}, lateErrIgnored={lateErrorIgnoredOk}");
+            }).Task.Unwrap();
+
+            // Mock-20: Item 5 - Modpack port (1024-65535) & memory (512-65536 MiB) range alignment & inline hints
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(async () =>
+            {
+                var mock = new MockRpcClient();
+                mock.Handler = args =>
+                {
+                    if (args.Length > 0 && args[0] == "list") return Task.FromResult<JsonNode?>(new JsonArray());
+                    if (args.Length > 0 && args[0] == "tasks") return Task.FromResult<JsonNode?>(new JsonArray());
+                    if (args.Length >= 2 && args[0] == "inspect-mrpack")
+                    {
+                        return Task.FromResult<JsonNode?>(new JsonObject
+                        {
+                            ["name"] = "BoundPack",
+                            ["minecraftVersion"] = "1.21.1",
+                            ["provider"] = "fabric",
+                            ["providerVersion"] = "0.16.9",
+                            ["serverFiles"] = 5,
+                            ["clientOnlySkipped"] = 0
+                        });
+                    }
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                };
+
+                var w = new MainWindow(mock, new UiSettings(), enableTray: false);
+                w.Show();
+                await Task.Delay(120);
+                w.RunSelfTestStep("wizard");
+                await Task.Delay(250);
+                w.WizardPageView.SwitchSection("mrpack", animateTransition: false);
+                await FlushUiAsync();
+
+                string packPath = Path.Combine(Path.GetTempPath(), "bound-pack.mrpack");
+                await w.WizardPageView.SelectMrpackFileForTestAsync(packPath);
+                await FlushUiAsync();
+
+                var portBox = FindByName<TextBox>(w.WizardPageView, "MrpackPortBox")!;
+                var memBox = FindByName<TextBox>(w.WizardPageView, "MrpackMemBox")!;
+                var portHint = FindByName<TextBlock>(w.WizardPageView, "MrpackPortHint")!;
+                var memHint = FindByName<TextBlock>(w.WizardPageView, "MrpackMemHint")!;
+
+                // Invalid ports: 1023, 65536, empty, non-numeric -> disabled + inline hint + zero RPC
+                bool invalidPortsBlocked = true;
+                foreach (string badPort in new[] { "1023", "65536", "", "abc" })
+                {
+                    portBox.Text = badPort;
+                    memBox.Text = "512";
+                    await FlushUiAsync();
+                    w.WizardPageView.TriggerMrpackSubmitForTest();
+                    bool disabledAndHint = !w.WizardPageView.IsMrpackSubmitEnabled
+                        && portHint.Visibility == Visibility.Visible
+                        && portHint.Text.Contains("1024–65535");
+                    invalidPortsBlocked &= disabledAndHint;
+                }
+
+                // Invalid memories: 511, 65537, empty, non-numeric -> disabled + inline hint + zero RPC
+                bool invalidMemsBlocked = true;
+                foreach (string badMem in new[] { "511", "65537", "", "xyz" })
+                {
+                    portBox.Text = "1024";
+                    memBox.Text = badMem;
+                    await FlushUiAsync();
+                    w.WizardPageView.TriggerMrpackSubmitForTest();
+                    bool disabledAndHint = !w.WizardPageView.IsMrpackSubmitEnabled
+                        && memHint.Visibility == Visibility.Visible
+                        && memHint.Text.Contains("512–65536");
+                    invalidMemsBlocked &= disabledAndHint;
+                }
+
+                bool zeroInvalidRpc = !mock.Calls.Any(c => c.Length > 0 && c[0] == "import-mrpack-async");
+
+                // Valid inclusive boundaries: (1024, 512) and (65535, 65536)
+                portBox.Text = "1024";
+                memBox.Text = "512";
+                await FlushUiAsync();
+                bool minEnabled = w.WizardPageView.IsMrpackSubmitEnabled
+                    && portHint.Visibility == Visibility.Collapsed
+                    && memHint.Visibility == Visibility.Collapsed;
+                w.WizardPageView.TriggerMrpackSubmitForTest();
+                await FlushUiAsync();
+                var minCall = mock.Calls.LastOrDefault(c => c.Length > 0 && c[0] == "import-mrpack-async");
+                bool minSubmitted = minCall != null && minCall[3] == "1024" && minCall[4] == "512";
+
+                portBox.Text = "65535";
+                memBox.Text = "65536";
+                await FlushUiAsync();
+                bool maxEnabled = w.WizardPageView.IsMrpackSubmitEnabled
+                    && portHint.Visibility == Visibility.Collapsed
+                    && memHint.Visibility == Visibility.Collapsed;
+                w.WizardPageView.TriggerMrpackSubmitForTest();
+                await FlushUiAsync();
+                var maxCall = mock.Calls.LastOrDefault(c => c.Length > 0 && c[0] == "import-mrpack-async");
+                bool maxSubmitted = maxCall != null && maxCall[3] == "65535" && maxCall[4] == "65536";
+
+                await w.CloseCleanlyForTestAsync(mock);
+                Assert(invalidPortsBlocked && invalidMemsBlocked && zeroInvalidRpc && minEnabled && minSubmitted && maxEnabled && maxSubmitted,
+                    "Mock-20. 整合包导入端口 (1024–65535) 与内存 (512–65536 MiB) 前后台边界与错误提示一致",
+                    $"badPorts={invalidPortsBlocked}, badMems={invalidMemsBlocked}, zeroRpc={zeroInvalidRpc}, min={minSubmitted}, max={maxSubmitted}",
+                    $"badPorts={invalidPortsBlocked}, badMems={invalidMemsBlocked}, zeroRpc={zeroInvalidRpc}, minEn={minEnabled}, minSub={minSubmitted}, maxEn={maxEnabled}, maxSub={maxSubmitted}");
+            }).Task.Unwrap();
         }
         finally
         {

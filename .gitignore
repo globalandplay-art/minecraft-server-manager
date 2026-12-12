@@ -2,3 +2,8 @@
 **/build/
 MSL-Data/
 *.log
+windows-ui/bin/
+windows-ui/obj/
+windows-ui/publish/
+dist/
+release-assets/

@@ -31,6 +31,9 @@ public partial class WorkspacePage : UserControl
     private bool _isExitingTab;
     private bool _promptingDirtySwitch;
     private string? _transitionTargetId;
+    private string? _pendingTabDuringSwitch;
+    private bool _isExitingInstance;
+    private UiMotion.TransitionHandle? _instanceTransition;
     private UiMotion.TransitionHandle? _tabTransition;
 
     public InstanceItem? CurrentInstance => _current;
@@ -148,6 +151,14 @@ public partial class WorkspacePage : UserControl
 
     public void BindInstance(InstanceItem item, bool forceImmediate)
     {
+        if (forceImmediate && (IsInstanceTransitioning || _isExitingInstance))
+        {
+            _transitionTargetId = null;
+            _pendingTabDuringSwitch = null;
+            _isExitingInstance = false;
+            _instanceTransition?.Cancel();
+            _instanceTransition = null;
+        }
         if (!_allInstances.Any(x => x.Id == item.Id))
         {
             _allInstances.Add(item);
@@ -250,11 +261,19 @@ public partial class WorkspacePage : UserControl
         if (!animateTransition || TabContentHost.Children.Count == 0)
         {
             _requestedTab = key;
+            _pendingTabDuringSwitch = null;
             _isExitingTab = false;
             _tabTransition?.Cancel();
             _tabTransition = null;
             ApplyTab(key);
             UiMotion.ResetModules(GetActiveViewModules(key));
+            return;
+        }
+
+        if (IsInstanceTransitioning || _isExitingInstance)
+        {
+            _pendingTabDuringSwitch = key;
+            _requestedTab = key;
             return;
         }
 
@@ -302,7 +321,8 @@ public partial class WorkspacePage : UserControl
     {
         if (_updatingSwitcher || _promptingDirtySwitch) return;
         if (InstanceSwitcher.SelectedItem is not SwitcherOption opt) return;
-        if (_current != null && opt.Item.Id == _current.Id) return;
+        string effectiveTargetId = _transitionTargetId ?? _current?.Id ?? "";
+        if (!string.IsNullOrEmpty(effectiveTargetId) && opt.Item.Id == effectiveTargetId) return;
 
         RequestSwitchTo(opt.Item);
     }
@@ -345,13 +365,35 @@ public partial class WorkspacePage : UserControl
 
     private void SwitchInstanceWithTransition(InstanceItem next)
     {
-        _tabTransition?.Cancel();
+        if (_isExitingTab)
+        {
+            _pendingTabDuringSwitch ??= _requestedTab;
+            _isExitingTab = false;
+        }
+        _tabTransition?.FreezeForContinuation();
         _tabTransition = null;
 
-        if (TabContentHost.Children.Count == 0 || !IsLoaded)
+        if (!UiMotion.AnimationsEnabled || TabContentHost.Children.Count == 0 || !IsLoaded)
         {
+            _isExitingInstance = false;
+            _instanceTransition?.Cancel();
+            _instanceTransition = null;
             _transitionTargetId = null;
-            BindInstance(next, forceImmediate: true);
+
+            string? pendingTabImmediate = _pendingTabDuringSwitch;
+            _pendingTabDuringSwitch = null;
+            bool switchedImmediate = _current == null || _current.Id != next.Id;
+            if (!string.IsNullOrEmpty(pendingTabImmediate) && pendingTabImmediate != _activeTab)
+            {
+                _requestedTab = pendingTabImmediate;
+                _activeTab = pendingTabImmediate;
+                TabContentHost.Children.Clear();
+                TabContentHost.Children.Add(GetTabView(pendingTabImmediate));
+            }
+
+            TabContentHost.IsEnabled = true;
+            TabContentHost.IsHitTestVisible = true;
+            BindInstance(next, forceImmediate: switchedImmediate);
             UiMotion.ResetModules(GetActiveViewModules(_activeTab));
             return;
         }
@@ -370,20 +412,68 @@ public partial class WorkspacePage : UserControl
         _updatingSwitcher = false;
         BoundIdHint.Text = $"正在切换至 {next.Name}…";
 
+        // If an instance exit is already running, let it finish naturally and resolve the newest _transitionTargetId
+        if (_isExitingInstance)
+        {
+            return;
+        }
+
+        _instanceTransition?.FreezeForContinuation();
+        _instanceTransition = null;
+        _isExitingInstance = true;
+
         var outgoingView = TabContentHost.Children[0] as FrameworkElement;
         var outgoingModules = GetActiveViewModules(_activeTab);
-        string targetId = next.Id;
-        _tabTransition = UiMotion.PlayExitModules(outgoingView, outgoingModules, TabContentHost, () =>
+        UiMotion.TransitionHandle? exitHandle = null;
+        bool exitCompletedSynchronously = false;
+
+        exitHandle = UiMotion.PlayExitModules(outgoingView, outgoingModules, TabContentHost, () =>
         {
-            if (_transitionTargetId != targetId) return;
+            exitCompletedSynchronously = true;
+            _isExitingInstance = false;
+            _instanceTransition = null;
+            string? finalTargetId = _transitionTargetId;
             _transitionTargetId = null;
+
             TabContentHost.IsEnabled = true;
             TabContentHost.IsHitTestVisible = true;
-            var latestNext = _allInstances.FirstOrDefault(i => i.Id == targetId) ?? next;
-            BindInstance(latestNext, forceImmediate: true);
+
+            if (string.IsNullOrEmpty(finalTargetId))
+            {
+                exitHandle?.ResetAfterSwap();
+                return;
+            }
+
+            var latestNext = _allInstances.FirstOrDefault(i => i.Id == finalTargetId)
+                ?? (finalTargetId == next.Id ? next : _current);
+            if (latestNext == null)
+            {
+                exitHandle?.ResetAfterSwap();
+                UnbindMissingInstance();
+                return;
+            }
+
+            bool switched = _current == null || _current.Id != latestNext.Id;
+            string? pendingTab = _pendingTabDuringSwitch;
+            _pendingTabDuringSwitch = null;
+            if (!string.IsNullOrEmpty(pendingTab) && pendingTab != _activeTab)
+            {
+                _requestedTab = pendingTab;
+                _activeTab = pendingTab;
+                TabContentHost.Children.Clear();
+                TabContentHost.Children.Add(GetTabView(pendingTab));
+            }
+
+            BindInstance(latestNext, forceImmediate: switched);
+            exitHandle?.ResetAfterSwap();
             TabContentHost.UpdateLayout();
-            _tabTransition = UiMotion.PlayEnterModules(GetActiveViewModules(_activeTab), TabContentHost, rowStaggerMs: 16.0);
+            _instanceTransition = UiMotion.PlayEnterModules(GetActiveViewModules(_activeTab), TabContentHost, rowStaggerMs: 16.0);
         });
+
+        if (!exitCompletedSynchronously && _isExitingInstance)
+        {
+            _instanceTransition = exitHandle;
+        }
     }
 
     public (string Switcher, string CurrentId, string LogText) Snapshot() =>

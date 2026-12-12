@@ -20,7 +20,8 @@ public sealed record InstanceItem(
     string PlayersText,
     string TunnelProvider,
     string TunnelId,
-    string TunnelRemote
+    string TunnelRemote,
+    string LevelName = "world"
 )
 {
     public bool IsActive => State is "RUNNING" or "STARTING" or "STOPPING";
@@ -93,7 +94,8 @@ public sealed record InstanceItem(
             players,
             tunnel?["provider"]?.GetValue<string>() ?? "",
             tunnel?["id"]?.GetValue<string>() ?? "",
-            tunnel?["remote"]?.GetValue<string>() ?? ""
+            tunnel?["remote"]?.GetValue<string>() ?? "",
+            node["levelName"]?.GetValue<string>() ?? "world"
         );
     }
 }

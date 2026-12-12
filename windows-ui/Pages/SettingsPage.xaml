@@ -1,0 +1,125 @@
+<UserControl x:Class="Msl.Desktop.Pages.SettingsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="PageRoot" ClipToBounds="True">
+    <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Visible">
+        <StackPanel Margin="24,20,24,24">
+            <StackPanel x:Name="HeaderGroup" Margin="0,0,0,14">
+                <TextBlock x:Name="SectionHeading" Text="个性化" Style="{StaticResource PageTitle}"/>
+                <TextBlock x:Name="SectionSubtitle" Text="外观模式与四套八阶主题配色均在此配置，选择后立即生效并持久保存。"
+                           Style="{StaticResource MutedText}" Margin="0,4,0,0"/>
+            </StackPanel>
+
+            <Grid x:Name="BodyGroup">
+                <!-- 1. Personalization -->
+                <StackPanel x:Name="PersonalizationPanel">
+                    <Border Style="{StaticResource MslCard}" Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="界面设计风格" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                            <TextBlock Text="保留两套完整设计语言并支持随时即时切换，均完整兼容四套八阶配色与深浅主题。"
+                                       Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                            <WrapPanel>
+                                <RadioButton x:Name="StyleMslModern" GroupName="DesignStyle" Width="280" Margin="0,0,12,6"
+                                             Style="{StaticResource SideNavItemStyle}" Checked="DesignStyle_Checked">
+                                    <StackPanel>
+                                        <TextBlock Text="MSL 现代风（默认）" FontWeight="Bold"/>
+                                        <TextBlock Text="大圆角扁平卡片 · 顶部短下划线导航 · 柔和冰蓝按钮"
+                                                   Style="{StaticResource MutedText}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton x:Name="StylePcl2Classic" GroupName="DesignStyle" Width="280" Margin="0,0,0,6"
+                                             Style="{StaticResource SideNavItemStyle}" Checked="DesignStyle_Checked">
+                                    <StackPanel>
+                                        <TextBlock Text="PCL2 经典仿制风" FontWeight="Bold"/>
+                                        <TextBlock Text="三段中心提亮顶栏 · 白色胶囊导航 · 投影 MyCard 卡片与主题色标题"
+                                                   Style="{StaticResource MutedText}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </RadioButton>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource MslCard}" Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="明暗模式" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="ModeSystem" Content="跟随系统" GroupName="ThemeMode"
+                                             Style="{StaticResource SideNavItemStyle}" Width="140" Checked="ThemeMode_Checked"/>
+                                <RadioButton x:Name="ModeLight" Content="浅色" GroupName="ThemeMode"
+                                             Style="{StaticResource SideNavItemStyle}" Width="120" Checked="ThemeMode_Checked"/>
+                                <RadioButton x:Name="ModeDark" Content="深色" GroupName="ThemeMode"
+                                             Style="{StaticResource SideNavItemStyle}" Width="120" Checked="ThemeMode_Checked"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource MslCard}" Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="品牌主题配色" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                            <TextBlock Text="换色时各区域轻重关系保持一致：品牌色用于 Logo 与指示标记，深强调色承载主按钮亮字，大面积画布保留浅底与可读正文。"
+                                       Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                            <WrapPanel x:Name="PaletteWrap"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource MslCard}">
+                        <StackPanel>
+                            <TextBlock Text="统一组件与语义色预览" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+                            <WrapPanel Margin="0,0,0,10">
+                                <Button Content="主操作按钮" Style="{StaticResource PrimaryButton}" Margin="0,0,10,6"/>
+                                <Button Content="常规操作" Margin="0,0,10,6"/>
+                                <Button Content="危险操作" Style="{StaticResource DangerButton}" Margin="0,0,10,6"/>
+                                <CheckBox Content="联动复选框" IsChecked="True" VerticalAlignment="Center" Margin="6,0,10,6"/>
+                            </WrapPanel>
+                            <ProgressBar Value="68" Width="260" HorizontalAlignment="Left" Margin="0,0,0,12"/>
+                            <StackPanel x:Name="SemanticPreviewRow" Orientation="Horizontal"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- 2. Runtime & Data Directory -->
+                <StackPanel x:Name="RuntimePanel" Visibility="Collapsed">
+                    <Border Style="{StaticResource MslCard}" Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="数据目录与 Windows ACL 隔离" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="DataDirBox" Grid.Column="0" IsReadOnly="True" Margin="0,0,8,0"/>
+                                <Button Grid.Column="1" Content="更改存放位置" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="ChangeDataDir_Click"/>
+                                <Button Grid.Column="2" Content="在资源管理器中打开" Click="OpenDataDir_Click"/>
+                            </Grid>
+                            <TextBlock Text="实例存档、AES-256-GCM 凭据库与独立 Java 运行时均保存于该目录。"
+                                       Style="{StaticResource MutedText}"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource MslCard}">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="已缓存的独立 Java 运行时（Temurin）" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                <Button Content="刷新列表" Style="{StaticResource GhostButton}" HorizontalAlignment="Right" Click="RefreshRuntimes_Click"/>
+                            </Grid>
+                            <StackPanel x:Name="RuntimesListPanel"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- 3. About & Safe Exit -->
+                <Border x:Name="AboutPanel" Style="{StaticResource MslCard}" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock Text="MSL · Minecraft Server Launcher" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
+                        <TextBlock Text="Windows 原生 C# + WPF 前端配合 Java 21 独立 Daemon / Supervisor 运行。点击右上角 ×、Alt+F4、托盘菜单或下方按钮均会进入安全退出确认。"
+                                   Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+                        <Button x:Name="SafeExitBtn" Content="安全停止所有服务器并退出 MSL" Style="{StaticResource DangerButton}"
+                                HorizontalAlignment="Left" Click="SafeExit_Click"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </StackPanel>
+    </ScrollViewer>
+    </Grid>
+</UserControl>

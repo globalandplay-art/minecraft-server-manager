@@ -151,4 +151,43 @@ class ModpackTest {
         assertEquals("eula=false\n", Files.readString(server.resolve("eula.txt")));
         assertThrows(IOException.class, () -> Modpack.safeResolve(server, "../escape.txt"));
     }
+
+    @Test void rejectsOutOfRangePortAndMemoryAndAcceptsBoundaries() throws Exception {
+        byte[] modBytes = "dummy-mod-bytes".getBytes(StandardCharsets.UTF_8);
+        String sha1 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(modBytes));
+        Path goodMod = Files.write(temp.resolve("bound-mod.jar"), modBytes);
+        Path serverJar = Files.writeString(temp.resolve("bound-vanilla.jar"), "vanilla-jar");
+        String javaExe = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").toLowerCase(Locale.ROOT).startsWith("windows") ? "java.exe" : "java")
+                .toString();
+        ServerProvider mockVanilla = new ServerProvider() {
+            @Override public List<String> versions() { return List.of("1.21.1"); }
+            @Override public Release download(String version) { return new Release(version, 21, serverJar); }
+        };
+        Path cleanPack = createSyntheticMrpack(temp.resolve("bound.mrpack"), sha1, modBytes.length, false);
+        var data = new Data(temp.resolve("mrpack-bounds"));
+        var inst = new Installation(data).withProvider("vanilla", mockVanilla);
+
+        // Out-of-range port & memory must fail immediately before creating staging instances
+        assertThrows(IllegalArgumentException.class, () -> Modpack.importMrpack(
+                data, cleanPack, "LowPort", 1023, 512, javaExe, true, inst, (a, h) -> goodMod, null));
+        assertThrows(IllegalArgumentException.class, () -> Modpack.importMrpack(
+                data, cleanPack, "HighPort", 65536, 512, javaExe, true, inst, (a, h) -> goodMod, null));
+        assertThrows(IllegalArgumentException.class, () -> Modpack.importMrpack(
+                data, cleanPack, "LowMem", 1024, 511, javaExe, true, inst, (a, h) -> goodMod, null));
+        assertThrows(IllegalArgumentException.class, () -> Modpack.importMrpack(
+                data, cleanPack, "HighMem", 1024, 65537, javaExe, true, inst, (a, h) -> goodMod, null));
+        assertTrue(data.list().isEmpty());
+
+        // Exact inclusive bounds 1024/512 and 65535/65536 succeed with preserved values
+        Data.Instance minBound = Modpack.importMrpack(
+                data, cleanPack, "MinBound", 1024, 512, javaExe, true, inst, (a, h) -> goodMod, null);
+        assertEquals(1024, minBound.port());
+        assertEquals(512, minBound.memoryMiB());
+
+        Data.Instance maxBound = Modpack.importMrpack(
+                data, cleanPack, "MaxBound", 65535, 65536, javaExe, true, inst, (a, h) -> goodMod, null);
+        assertEquals(65535, maxBound.port());
+        assertEquals(65536, maxBound.memoryMiB());
+    }
 }

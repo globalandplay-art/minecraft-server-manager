@@ -28,8 +28,15 @@ final class Backups {
         void move(Path source, Path target) throws IOException;
     }
 
+    @FunctionalInterface
+    interface SnapshotVerifier {
+        void verify(Path snapshotZip, List<String> expectedDirs) throws IOException;
+    }
+
     static final DirectoryMover DEFAULT_MOVER = (src, dst) ->
             Files.move(src, dst, StandardCopyOption.ATOMIC_MOVE);
+
+    static final SnapshotVerifier DEFAULT_VERIFIER = (zip, expectedDirs) -> {};
 
     record BackupEntry(
             String file,
@@ -61,24 +68,114 @@ final class Backups {
             List<String> managedDirs
     ) {}
 
-    private static final ConcurrentHashMap<Path, AtomicInteger> RESTORE_IN_FLIGHT = new ConcurrentHashMap<>();
+    record RestorePlan(
+            String baseWorld,
+            List<String> dirsToReplace,
+            List<String> dirsToMoveAway,
+            List<String> dirsToCreate,
+            List<String> existingManaged
+    ) {}
+
+    record RestorePreview(
+            String file,
+            String configuredWorld,
+            String targetWorld,
+            List<String> affectedDirs,
+            List<String> dirsToReplace,
+            List<String> dirsToMoveAway,
+            List<String> dirsToCreate,
+            boolean resolvable,
+            String reason,
+            String fingerprint
+    ) {}
+
+    private record MetaReadResult(BackupEntry entry, boolean exists, boolean corrupt, String error) {}
+
+    private record ResolvedRestore(
+            RestoreScope scope,
+            RestorePlan plan,
+            String configuredWorld,
+            List<String> affectedDirs,
+            String fingerprint
+    ) {}
+
+    private static final class ArchiveSlot {
+        int activeRestores;
+        boolean deletePending;
+        int pins;
+    }
+
+    private static final ConcurrentHashMap<Path, ArchiveSlot> ARCHIVE_SLOTS = new ConcurrentHashMap<>();
+    static volatile Runnable onDeleteAfterUnprotectedCheckHook;
+    static volatile Runnable onAcquireBeforeLockHook;
+    static volatile Runnable onAcquireAfterRegisterHook;
+    static volatile Runnable onReleaseAfterDecrementHook;
 
     private Backups() {}
+
+    private static ArchiveSlot pinSlot(Path target) {
+        return ARCHIVE_SLOTS.compute(target, (k, existing) -> {
+            ArchiveSlot s = existing != null ? existing : new ArchiveSlot();
+            synchronized (s) {
+                s.pins++;
+            }
+            return s;
+        });
+    }
+
+    private static void unpinSlot(Path target, ArchiveSlot slot) {
+        ARCHIVE_SLOTS.computeIfPresent(target, (k, s) -> {
+            synchronized (s) {
+                if (s == slot) {
+                    s.pins = Math.max(0, s.pins - 1);
+                }
+                return (s.pins == 0 && s.activeRestores == 0 && !s.deletePending) ? null : s;
+            }
+        });
+    }
 
     static AutoCloseable acquireRestoreProtection(Data data, UUID id, String filename) throws IOException {
         data.require(id);
         validateBackupName(filename);
         Path target = data.instance(id).resolve("backups").resolve(filename).toAbsolutePath().normalize();
-        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("找不到指定的备份文件：" + filename);
+        if (onAcquireBeforeLockHook != null) onAcquireBeforeLockHook.run();
+        ArchiveSlot slot = pinSlot(target);
+        try {
+            synchronized (slot) {
+                if (slot.deletePending || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("找不到指定的备份文件：" + filename);
+                }
+                slot.activeRestores++;
+                if (onAcquireAfterRegisterHook != null) onAcquireAfterRegisterHook.run();
+            }
+        } finally {
+            unpinSlot(target, slot);
         }
-        RESTORE_IN_FLIGHT.computeIfAbsent(target, k -> new AtomicInteger(0)).incrementAndGet();
-        return () -> RESTORE_IN_FLIGHT.computeIfPresent(target, (k, count) ->
-                count.decrementAndGet() <= 0 ? null : count);
+        var released = new java.util.concurrent.atomic.AtomicBoolean(false);
+        return () -> {
+            if (released.compareAndSet(false, true)) {
+                ArchiveSlot releasePin = pinSlot(target);
+                try {
+                    synchronized (slot) {
+                        slot.activeRestores = Math.max(0, slot.activeRestores - 1);
+                    }
+                    if (onReleaseAfterDecrementHook != null) {
+                        onReleaseAfterDecrementHook.run();
+                    }
+                } finally {
+                    unpinSlot(target, releasePin);
+                }
+            }
+        };
     }
 
     static boolean isRestoreProtected(Path backupFile) {
-        return RESTORE_IN_FLIGHT.containsKey(backupFile.toAbsolutePath().normalize());
+        Path target = backupFile.toAbsolutePath().normalize();
+        ArchiveSlot slot = ARCHIVE_SLOTS.get(target);
+        if (slot == null) return false;
+        synchronized (slot) {
+            return slot.activeRestores > 0;
+        }
     }
 
     static boolean hasPendingRestore(Path instanceDir) {
@@ -152,17 +249,34 @@ final class Backups {
                 String name = file.getFileName().toString();
                 if (!name.endsWith(".zip") || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
                 Path metaFile = dir.resolve(name + ".json");
-                if (Files.isRegularFile(metaFile, LinkOption.NOFOLLOW_LINKS)) {
-                    try {
-                        entries.add(Data.read(metaFile, BackupEntry.class));
-                        continue;
-                    } catch (IOException ignored) {
-                        // Fall back to filesystem attributes.
+                MetaReadResult metaRes = readMetadataChecked(metaFile);
+                if (metaRes.entry() != null) {
+                    entries.add(metaRes.entry());
+                    continue;
+                }
+                if (metaRes.corrupt()) {
+                    entries.add(new BackupEntry(name,
+                            Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS).toInstant().toString(),
+                            "", Files.size(file), "", List.of()));
+                    continue;
+                }
+                String derivedWorld = "";
+                List<String> derivedDirs = List.of();
+                try {
+                    Set<String> topDirs = inspectArchiveTopDirs(file, Limits.DEFAULT);
+                    derivedDirs = List.copyOf(topDirs);
+                    boolean hasReserved = topDirs.stream()
+                            .anyMatch(d -> RESERVED_NON_WORLD_DIRS.contains(d.toLowerCase(Locale.ROOT)));
+                    if (!hasReserved) {
+                        String singleBase = inferSingleBaseWorld(topDirs);
+                        if (singleBase != null) derivedWorld = singleBase;
                     }
+                } catch (IOException ignored) {
+                    // Archive invalid/unreadable; previewRestore reports exact reason before restore.
                 }
                 entries.add(new BackupEntry(name,
                         Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS).toInstant().toString(),
-                        "world", Files.size(file), "", List.of()));
+                        derivedWorld, Files.size(file), "", derivedDirs));
             }
         }
         entries.sort(Comparator.comparing(BackupEntry::createdAt).reversed());
@@ -188,16 +302,31 @@ final class Backups {
 
     private static BackupEntry createLocked(Data data, UUID id, String note, TaskManager.Reporter reporter,
                                             Limits limits, boolean runPrune) throws IOException {
-        Path dir = data.instance(id);
-        Path server = dir.resolve("server");
+        Path server = data.instance(id).resolve("server");
         String worldName = readWorldName(server);
-        var worldDirs = new ArrayList<Path>();
         var worldDirNames = new ArrayList<String>();
         for (String candidate : List.of(worldName, worldName + "_nether", worldName + "_the_end")) {
-            Path p = server.resolve(candidate);
+            if (Files.isDirectory(server.resolve(candidate), LinkOption.NOFOLLOW_LINKS)) {
+                worldDirNames.add(candidate);
+            }
+        }
+        if (worldDirNames.isEmpty()) throw new IOException("尚未生成世界存档目录：" + worldName);
+        return createSnapshotForDirsLocked(data, id, worldName, worldDirNames, note, reporter, limits, runPrune, DEFAULT_VERIFIER);
+    }
+
+    private static BackupEntry createSnapshotForDirsLocked(Data data, UUID id, String worldName,
+                                                         List<String> worldDirNames, String note,
+                                                         TaskManager.Reporter reporter, Limits limits,
+                                                         boolean runPrune, SnapshotVerifier verifier) throws IOException {
+        Path dir = data.instance(id);
+        Path server = dir.resolve("server");
+        var worldDirs = new ArrayList<Path>();
+        var actualNames = new ArrayList<String>();
+        for (String name : worldDirNames) {
+            Path p = server.resolve(name);
             if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
                 worldDirs.add(p);
-                worldDirNames.add(candidate);
+                actualNames.add(name);
             }
         }
         if (worldDirs.isEmpty()) throw new IOException("尚未生成世界存档目录：" + worldName);
@@ -208,15 +337,20 @@ final class Backups {
         String stamp = STAMP.format(Instant.now());
         String filename = "backup-" + stamp + "-" + UUID.randomUUID().toString().substring(0, 6) + ".zip";
         Path target = backupsDir.resolve(filename);
+        Path metaTarget = backupsDir.resolve(filename + ".json");
         Path tmp = Files.createTempFile(backupsDir, ".backup-", ".tmp");
         try {
             if (reporter != null) reporter.update(0.1, "正在扫描世界存档文件…");
+            var dirEntries = new LinkedHashSet<String>();
             var files = new ArrayList<Path>();
             long plannedBytes = 0L;
             for (Path worldDir : worldDirs) {
+                dirEntries.add(server.relativize(worldDir).toString().replace('\\', '/') + "/");
                 try (var walk = Files.walk(worldDir)) {
-                    for (Path p : (Iterable<Path>) walk::iterator) {
-                        if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)
+                    for (Path p : walk.sorted().toList()) {
+                        if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
+                            dirEntries.add(server.relativize(p).toString().replace('\\', '/') + "/");
+                        } else if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)
                                 && !p.getFileName().toString().equals("session.lock")) {
                             files.add(p);
                             if (files.size() > limits.maxEntries()) {
@@ -232,6 +366,10 @@ final class Backups {
             }
             long writtenBytes = 0L;
             try (var zos = new ZipOutputStream(Files.newOutputStream(tmp))) {
+                for (String dirEntry : dirEntries) {
+                    zos.putNextEntry(new ZipEntry(dirEntry));
+                    zos.closeEntry();
+                }
                 byte[] buffer = new byte[64 * 1024];
                 int done = 0;
                 for (Path file : files) {
@@ -254,16 +392,102 @@ final class Backups {
                     }
                 }
             }
+            verifier.verify(tmp, actualNames);
+            verifyArchiveReadable(tmp, limits);
             Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            var entry = new BackupEntry(filename, Instant.now().toString(), worldName, Files.size(target), cleanNote, worldDirNames);
-            Data.write(backupsDir.resolve(filename + ".json"), entry);
+            var entry = new BackupEntry(filename, Instant.now().toString(), worldName, Files.size(target), cleanNote, actualNames);
+            Data.write(metaTarget, entry);
             if (runPrune) {
                 pruneOld(data, id);
             }
             if (reporter != null) reporter.update(1.0, "备份完成");
             return entry;
+        } catch (IOException | RuntimeException | Error e) {
+            try { Files.deleteIfExists(target); } catch (IOException ignored) {}
+            try { Files.deleteIfExists(metaTarget); } catch (IOException ignored) {}
+            throw e;
         } finally {
             Files.deleteIfExists(tmp);
+        }
+    }
+
+    static String currentWorldName(Data data, UUID id) {
+        try {
+            return readWorldName(data.instance(id).resolve("server"));
+        } catch (IOException e) {
+            return "world";
+        }
+    }
+
+    private static RestorePlan buildRestorePlan(Path server, RestoreScope scope) {
+        var restoreSet = new LinkedHashSet<>(scope.restoreDirs());
+        var toReplace = new ArrayList<String>();
+        var toMoveAway = new ArrayList<String>();
+        var toCreate = new ArrayList<String>();
+        var existingManaged = new ArrayList<String>();
+
+        for (String managed : scope.managedDirs()) {
+            boolean exists = Files.exists(server.resolve(managed), LinkOption.NOFOLLOW_LINKS);
+            if (exists) {
+                existingManaged.add(managed);
+                if (restoreSet.contains(managed)) toReplace.add(managed);
+                else toMoveAway.add(managed);
+            } else if (restoreSet.contains(managed)) {
+                toCreate.add(managed);
+            }
+        }
+        return new RestorePlan(scope.baseWorld(), List.copyOf(toReplace), List.copyOf(toMoveAway),
+                List.copyOf(toCreate), List.copyOf(existingManaged));
+    }
+
+    private static void verifyArchiveReadable(Path zipPath, Limits limits) throws IOException {
+        try (var zf = new ZipFile(zipPath.toFile())) {
+            var entries = zf.entries();
+            int files = 0;
+            long totalSize = 0;
+            byte[] buf = new byte[16 * 1024];
+            while (entries.hasMoreElements()) {
+                ZipEntry e = entries.nextElement();
+                if (!e.isDirectory() && ++files > limits.maxEntries()) {
+                    throw new IOException("保护快照校验失败：条目数超出限制");
+                }
+                if (!e.isDirectory()) {
+                    try (var in = zf.getInputStream(e)) {
+                        for (int n; (n = in.read(buf)) != -1;) {
+                            totalSize += n;
+                            if (totalSize > limits.maxBytes()) {
+                                throw new IOException("保护快照校验失败：体积超出限制");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static RestorePreview previewRestore(Data data, UUID id, String filename) throws IOException {
+        data.require(id);
+        validateBackupName(filename);
+        Path dir = data.instance(id);
+        Path server = dir.resolve("server");
+        String configuredWorld = currentWorldName(data, id);
+        try {
+            ResolvedRestore resolved = resolveRestorePlanChecked(dir, server, filename, Limits.DEFAULT, true, null);
+            return new RestorePreview(
+                    filename,
+                    resolved.configuredWorld(),
+                    resolved.plan().baseWorld(),
+                    resolved.affectedDirs(),
+                    resolved.plan().dirsToReplace(),
+                    resolved.plan().dirsToMoveAway(),
+                    resolved.plan().dirsToCreate(),
+                    true,
+                    "",
+                    resolved.fingerprint()
+            );
+        } catch (IOException e) {
+            return new RestorePreview(filename, configuredWorld, "", List.of(), List.of(), List.of(), List.of(),
+                    false, e.getMessage() == null ? "无法解析恢复目标" : e.getMessage(), "");
         }
     }
 
@@ -271,14 +495,20 @@ final class Backups {
         return restore(data, id, filename, reporter, Limits.DEFAULT, DEFAULT_MOVER);
     }
 
-    static String restoreWithProtectionHeld(Data data, UUID id, String filename, TaskManager.Reporter reporter) throws IOException {
-        return restoreLockedInternal(data, id, filename, reporter, Limits.DEFAULT, DEFAULT_MOVER);
+    static String restore(Data data, UUID id, String filename, TaskManager.Reporter reporter,
+                          Limits limits, DirectoryMover mover) throws IOException {
+        return restore(data, id, filename, reporter, limits, mover, DEFAULT_VERIFIER);
     }
 
     static String restore(Data data, UUID id, String filename, TaskManager.Reporter reporter,
-                          Limits limits, DirectoryMover mover) throws IOException {
+                          Limits limits, DirectoryMover mover, SnapshotVerifier snapshotVerifier) throws IOException {
+        return restore(data, id, filename, null, reporter, limits, mover, snapshotVerifier);
+    }
+
+    static String restore(Data data, UUID id, String filename, String expectedFingerprint, TaskManager.Reporter reporter,
+                          Limits limits, DirectoryMover mover, SnapshotVerifier snapshotVerifier) throws IOException {
         try (var guard = acquireRestoreProtection(data, id, filename)) {
-            return restoreLockedInternal(data, id, filename, reporter, limits, mover);
+            return restoreLockedInternal(data, id, filename, expectedFingerprint, reporter, limits, mover, snapshotVerifier);
         } catch (IOException | RuntimeException | Error e) {
             throw e;
         } catch (Exception e) {
@@ -286,8 +516,18 @@ final class Backups {
         }
     }
 
-    private static String restoreLockedInternal(Data data, UUID id, String filename, TaskManager.Reporter reporter,
-                                                Limits limits, DirectoryMover mover) throws IOException {
+    static String restoreWithProtectionHeld(Data data, UUID id, String filename, TaskManager.Reporter reporter) throws IOException {
+        return restoreWithProtectionHeld(data, id, filename, null, reporter);
+    }
+
+    static String restoreWithProtectionHeld(Data data, UUID id, String filename, String expectedFingerprint,
+                                            TaskManager.Reporter reporter) throws IOException {
+        return restoreLockedInternal(data, id, filename, expectedFingerprint, reporter, Limits.DEFAULT, DEFAULT_MOVER, DEFAULT_VERIFIER);
+    }
+
+    private static String restoreLockedInternal(Data data, UUID id, String filename, String expectedFingerprint,
+                                                TaskManager.Reporter reporter, Limits limits, DirectoryMover mover,
+                                                SnapshotVerifier snapshotVerifier) throws IOException {
         data.require(id);
         validateBackupName(filename);
         Path dir = data.instance(id);
@@ -308,24 +548,21 @@ final class Backups {
             Path stage = Files.createTempDirectory(dir, ".restore-stage-");
             boolean keepStageForCrashRecovery = false;
             try {
-                Set<String> topDirs = extractSafely(backupFile, stage, limits);
-                if (topDirs.isEmpty()) throw new IOException("备份包无效或不含有效世界目录");
-
                 Path server = dir.resolve("server");
-                BackupEntry meta = readMetadataOrNull(backupsDir.resolve(filename + ".json"));
-                RestoreScope scope = resolveRestoreScope(server, meta, topDirs);
-
-                List<String> existingManaged = new ArrayList<>();
-                for (String managed : scope.managedDirs()) {
-                    if (Files.exists(server.resolve(managed), LinkOption.NOFOLLOW_LINKS)) {
-                        existingManaged.add(managed);
-                    }
+                ResolvedRestore resolved = resolveRestorePlanChecked(dir, server, filename, limits, false, stage);
+                if (expectedFingerprint != null && !expectedFingerprint.isBlank()
+                        && !expectedFingerprint.equals(resolved.fingerprint())) {
+                    throw new IOException("归档文件或恢复目标范围在确认后已发生变化，请刷新后重新确认");
                 }
+                RestoreScope scope = resolved.scope();
+                RestorePlan plan = resolved.plan();
+                List<String> existingManaged = plan.existingManaged();
 
-                // Create pre-restore snapshot AFTER target backup is validated & extracted, and defer pruning until commit.
+                // Create pre-restore snapshot strictly from the dirs about to be replaced/moved away and validate it BEFORE swap.
                 if (!existingManaged.isEmpty()) {
-                    if (reporter != null) reporter.update(0.55, "正在为当前世界创建恢复前保护快照…");
-                    createLocked(data, id, "恢复前自动快照", null, limits, false);
+                    if (reporter != null) reporter.update(0.55, "正在为即将替换的世界创建保护快照…");
+                    createSnapshotForDirsLocked(data, id, plan.baseWorld(), existingManaged,
+                            "恢复前自动快照", null, limits, false, snapshotVerifier);
                 }
 
                 if (reporter != null) reporter.update(0.80, "正在事务性替换世界目录…");
@@ -397,33 +634,162 @@ final class Backups {
         validateBackupName(filename);
         Path dir = data.instance(id);
         Path backupsDir = dir.resolve("backups");
-        Path target = backupsDir.resolve(filename);
-        if (isRestoreProtected(target)) {
-            throw new IOException("备份 " + filename + " 正在排队或恢复使用中，无法删除");
-        }
-        Path journalFile = dir.resolve(JOURNAL_FILE);
-        if (Files.isRegularFile(journalFile, LinkOption.NOFOLLOW_LINKS)) {
-            try {
-                RestoreJournal journal = Data.read(journalFile, RestoreJournal.class);
-                if (filename.equals(journal.backupFile())) {
-                    throw new IOException("备份 " + filename + " 正在恢复事务使用中，无法删除");
+        Path target = backupsDir.resolve(filename).toAbsolutePath().normalize();
+        ArchiveSlot slot = pinSlot(target);
+        try {
+            synchronized (slot) {
+                if (slot.activeRestores > 0 || slot.deletePending) {
+                    throw new IOException("备份 " + filename + " 正在排队或恢复使用中，无法删除");
                 }
-            } catch (IOException e) {
-                if (e.getMessage() != null && e.getMessage().contains("使用中")) throw e;
+                Path journalFile = dir.resolve(JOURNAL_FILE);
+                if (Files.isRegularFile(journalFile, LinkOption.NOFOLLOW_LINKS)) {
+                    try {
+                        RestoreJournal journal = Data.read(journalFile, RestoreJournal.class);
+                        if (filename.equals(journal.backupFile())) {
+                            throw new IOException("备份 " + filename + " 正在恢复事务使用中，无法删除");
+                        }
+                    } catch (IOException e) {
+                        if (e.getMessage() != null && e.getMessage().contains("使用中")) throw e;
+                    }
+                }
+                slot.deletePending = true;
+                try {
+                    if (onDeleteAfterUnprotectedCheckHook != null) onDeleteAfterUnprotectedCheckHook.run();
+                    Files.deleteIfExists(target);
+                    Files.deleteIfExists(backupsDir.resolve(filename + ".json"));
+                    return "已删除备份 " + filename;
+                } finally {
+                    slot.deletePending = false;
+                }
             }
+        } finally {
+            unpinSlot(target, slot);
         }
-        Files.deleteIfExists(target);
-        Files.deleteIfExists(backupsDir.resolve(filename + ".json"));
-        return "已删除备份 " + filename;
     }
 
-    private static BackupEntry readMetadataOrNull(Path metaFile) {
-        if (!Files.isRegularFile(metaFile, LinkOption.NOFOLLOW_LINKS)) return null;
-        try {
-            return Data.read(metaFile, BackupEntry.class);
-        } catch (IOException ignored) {
-            return null;
+    private static ResolvedRestore resolveRestorePlanChecked(Path instanceDir, Path server, String filename,
+                                                             Limits limits, boolean inspectOnly, Path extractStage) throws IOException {
+        Path backupsDir = instanceDir.resolve("backups");
+        Path backupFile = backupsDir.resolve(filename);
+        if (!Files.isRegularFile(backupFile, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("找不到指定的备份文件：" + filename);
         }
+        Path metaFile = backupsDir.resolve(filename + ".json");
+        MetaReadResult metaRes = readMetadataChecked(metaFile);
+        if (metaRes.corrupt()) {
+            throw new IOException(metaRes.error() + "，恢复范围不明确，已拒绝恢复");
+        }
+        Set<String> topDirs = inspectOnly
+                ? inspectArchiveTopDirs(backupFile, limits)
+                : extractSafely(backupFile, extractStage, limits);
+        if (topDirs.isEmpty()) throw new IOException("备份包无效或不含有效世界目录");
+
+        String configuredWorld = readWorldName(server);
+        RestoreScope scope = resolveRestoreScope(server, metaRes.entry(), topDirs);
+        RestorePlan plan = buildRestorePlan(server, scope);
+
+        var affected = new LinkedHashSet<String>();
+        affected.addAll(plan.dirsToReplace());
+        affected.addAll(plan.dirsToMoveAway());
+        affected.addAll(plan.dirsToCreate());
+
+        String fp = computeRestoreFingerprint(filename, backupFile, metaFile, metaRes.exists(),
+                configuredWorld, plan, List.copyOf(affected));
+        return new ResolvedRestore(scope, plan, configuredWorld, List.copyOf(affected), fp);
+    }
+
+    private static String computeRestoreFingerprint(String filename, Path zipFile, Path metaFile, boolean metaExists,
+                                                    String configuredWorld, RestorePlan plan, List<String> affectedDirs) throws IOException {
+        long zipSize = Files.size(zipFile);
+        long zipMtime = Files.getLastModifiedTime(zipFile, LinkOption.NOFOLLOW_LINKS).toMillis();
+        String metaState = "none";
+        if (metaExists && Files.isRegularFile(metaFile, LinkOption.NOFOLLOW_LINKS)) {
+            metaState = Files.size(metaFile) + ":" + Files.getLastModifiedTime(metaFile, LinkOption.NOFOLLOW_LINKS).toMillis();
+        }
+        String raw = String.join("|",
+                filename,
+                Long.toString(zipSize),
+                Long.toString(zipMtime),
+                metaState,
+                configuredWorld,
+                plan.baseWorld(),
+                String.join(",", affectedDirs),
+                String.join(",", plan.dirsToReplace()),
+                String.join(",", plan.dirsToMoveAway()),
+                String.join(",", plan.dirsToCreate()));
+        try {
+            var md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
+    }
+
+    private static MetaReadResult readMetadataChecked(Path metaFile) {
+        if (!Files.exists(metaFile, LinkOption.NOFOLLOW_LINKS)) {
+            return new MetaReadResult(null, false, false, null);
+        }
+        if (!Files.isRegularFile(metaFile, LinkOption.NOFOLLOW_LINKS)) {
+            return new MetaReadResult(null, true, true, "备份元数据路径异常：" + metaFile.getFileName());
+        }
+        try {
+            BackupEntry entry = Data.read(metaFile, BackupEntry.class);
+            if (entry == null || entry.file() == null || entry.file().isBlank()) {
+                return new MetaReadResult(null, true, true, "备份元数据字段不完整：" + metaFile.getFileName());
+            }
+            return new MetaReadResult(entry, true, false, null);
+        } catch (IOException e) {
+            return new MetaReadResult(null, true, true, "备份元数据文件损坏：" + metaFile.getFileName());
+        }
+    }
+
+    private static Set<String> inspectArchiveTopDirs(Path zipPath, Limits limits) throws IOException {
+        var topDirs = new LinkedHashSet<String>();
+        int count = 0;
+        long declaredBytes = 0;
+        try (var zf = new ZipFile(zipPath.toFile())) {
+            if (zf.size() == 0) throw new IOException("备份归档为空或不含世界目录");
+            var entries = zf.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                if (!entry.isDirectory() && ++count > limits.maxEntries()) {
+                    throw new IOException("备份条目数超出安全限制 (" + limits.maxEntries() + ")");
+                }
+                String name = entry.getName();
+                if (name.isEmpty() || name.startsWith("/") || name.contains("\\") || name.contains(":")) {
+                    throw new IOException("备份包含非法路径：" + name);
+                }
+                if (entry.isDirectory()) {
+                    String trimmed = name.endsWith("/") ? name.substring(0, name.length() - 1) : name;
+                    if (trimmed.isEmpty()) throw new IOException("备份包含非法目录名：" + name);
+                    String[] parts = trimmed.split("/", -1);
+                    for (String p : parts) {
+                        if (p.isEmpty() || p.equals(".") || p.equals("..") || p.endsWith(".") || p.endsWith(" ")) {
+                            throw new IOException("备份包含非法路径段：" + name);
+                        }
+                    }
+                    topDirs.add(parts[0]);
+                } else {
+                    String[] parts = name.split("/", -1);
+                    for (String p : parts) {
+                        if (p.isEmpty() || p.equals(".") || p.equals("..") || p.endsWith(".") || p.endsWith(" ")) {
+                            throw new IOException("备份包含非法路径段：" + name);
+                        }
+                    }
+                    if (parts.length < 2) throw new IOException("备份根条目必须是世界子目录：" + name);
+                    topDirs.add(parts[0]);
+                    long sz = entry.getSize();
+                    if (sz > 0) {
+                        declaredBytes += sz;
+                        if (declaredBytes > limits.maxBytes()) {
+                            throw new IOException("备份解压体积超出限制 (" + limits.maxBytes() + " 字节)");
+                        }
+                    }
+                }
+            }
+        }
+        return topDirs;
     }
 
     private static RestoreScope resolveRestoreScope(Path server, BackupEntry meta, Set<String> topDirs) throws IOException {
@@ -514,19 +880,30 @@ final class Backups {
                 String name = entry.getName();
                 if (name.isEmpty() || name.startsWith("/") || name.contains("\\") || name.contains(":"))
                     throw new IOException("备份包含非法路径：" + name);
-                String[] parts = name.split("/");
-                for (String p : parts) {
-                    if (p.equals(".") || p.equals("..") || p.endsWith(".") || p.endsWith(" "))
-                        throw new IOException("备份包含非法路径段：" + name);
-                }
-                if (parts.length < 2) throw new IOException("备份根条目必须是世界子目录：" + name);
-                topDirs.add(parts[0]);
-                Path target = stage;
-                for (String p : parts) target = target.resolve(p);
-                if (!target.normalize().startsWith(stage)) throw new IOException("备份路径越界");
                 if (entry.isDirectory()) {
+                    String trimmed = name.endsWith("/") ? name.substring(0, name.length() - 1) : name;
+                    if (trimmed.isEmpty()) throw new IOException("备份包含非法目录名：" + name);
+                    String[] parts = trimmed.split("/", -1);
+                    for (String p : parts) {
+                        if (p.isEmpty() || p.equals(".") || p.equals("..") || p.endsWith(".") || p.endsWith(" "))
+                            throw new IOException("备份包含非法路径段：" + name);
+                    }
+                    topDirs.add(parts[0]);
+                    Path target = stage;
+                    for (String p : parts) target = target.resolve(p);
+                    if (!target.normalize().startsWith(stage)) throw new IOException("备份路径越界");
                     Files.createDirectories(target);
                 } else {
+                    String[] parts = name.split("/", -1);
+                    for (String p : parts) {
+                        if (p.isEmpty() || p.equals(".") || p.equals("..") || p.endsWith(".") || p.endsWith(" "))
+                            throw new IOException("备份包含非法路径段：" + name);
+                    }
+                    if (parts.length < 2) throw new IOException("备份根条目必须是世界子目录：" + name);
+                    topDirs.add(parts[0]);
+                    Path target = stage;
+                    for (String p : parts) target = target.resolve(p);
+                    if (!target.normalize().startsWith(stage)) throw new IOException("备份路径越界");
                     Files.createDirectories(target.getParent());
                     try (var out = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW)) {
                         for (int n; (n = zis.read(buf)) != -1;) {
@@ -549,6 +926,7 @@ final class Backups {
         var all = list(data, id);
         if (all.size() <= retention) return;
         Path backupsDir = data.instance(id).resolve("backups");
+        Path journalFile = data.instance(id).resolve(JOURNAL_FILE);
         int kept = 0;
         for (BackupEntry entry : all) {
             Path file = backupsDir.resolve(entry.file());
@@ -559,8 +937,41 @@ final class Backups {
                 kept++;
                 continue;
             }
-            Files.deleteIfExists(file);
-            Files.deleteIfExists(backupsDir.resolve(entry.file() + ".json"));
+            if (!tryDeleteUnprotected(file, backupsDir.resolve(entry.file() + ".json"), journalFile)) {
+                continue;
+            }
+        }
+    }
+
+    private static boolean tryDeleteUnprotected(Path target, Path metaTarget, Path journalFile) throws IOException {
+        Path norm = target.toAbsolutePath().normalize();
+        ArchiveSlot slot = pinSlot(norm);
+        try {
+            synchronized (slot) {
+                if (slot.activeRestores > 0 || slot.deletePending) {
+                    return false;
+                }
+                if (journalFile != null && Files.isRegularFile(journalFile, LinkOption.NOFOLLOW_LINKS)) {
+                    try {
+                        RestoreJournal journal = Data.read(journalFile, RestoreJournal.class);
+                        if (norm.getFileName().toString().equals(journal.backupFile())) {
+                            return false;
+                        }
+                    } catch (IOException ignored) {
+                        return false;
+                    }
+                }
+                slot.deletePending = true;
+                try {
+                    Files.deleteIfExists(norm);
+                    Files.deleteIfExists(metaTarget);
+                    return true;
+                } finally {
+                    slot.deletePending = false;
+                }
+            }
+        } finally {
+            unpinSlot(norm, slot);
         }
     }
 

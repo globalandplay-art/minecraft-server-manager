@@ -34,7 +34,23 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$ ]]
-          [[ -f packaging/windows/build.sh ]]
+          for req in \
+            gradlew \
+            packaging/windows/build.sh \
+            packaging/windows/MSL.nsi \
+            packaging/windows/msl.cmd \
+            windows-ui/Msl.Desktop.csproj \
+            windows-ui/App.xaml \
+            windows-ui/App.xaml.cs \
+            windows-ui/MainWindow.xaml \
+            windows-ui/MainWindow.xaml.cs \
+            windows-ui/Themes/SharedStyles.xaml \
+            windows-ui/Assets/msl-launcher.ico; do
+            if [[ ! -f "$req" ]]; then
+              echo "Missing required clean-checkout input: $req" >&2
+              exit 1
+            fi
+          done
           git rev-parse HEAD >> "$RUNNER_TEMP/msl-source-sha"
 
       - uses: actions/setup-java@v4
@@ -42,9 +58,26 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
 
       - name: Build and test universal JAR
         run: ./gradlew --no-daemon clean build
+
+      - name: Publish Windows x64 WPF desktop app
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet publish windows-ui/Msl.Desktop.csproj \
+            -c Release -r win-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:DebugType=None -p:DebugSymbols=false \
+            -o "$RUNNER_TEMP/msl-desktop"
+          if [[ ! -f "$RUNNER_TEMP/msl-desktop/MSL.Desktop.exe" ]]; then
+            echo "Missing published Windows desktop executable: $RUNNER_TEMP/msl-desktop/MSL.Desktop.exe" >&2
+            exit 1
+          fi
 
       - name: Package Windows x64 installer and ZIP
         shell: bash
@@ -56,7 +89,7 @@ jobs:
             'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip'
           mkdir -p release-assets
           cp app/build/libs/MSL.jar release-assets/
-          packaging/windows/build.sh "$RUNNER_TEMP/msl-jre.zip" "$PWD/release-assets/MSL-Windows-x64-Setup.exe"
+          packaging/windows/build.sh "$RUNNER_TEMP/msl-jre.zip" "$PWD/release-assets/MSL-Windows-x64-Setup.exe" "$RUNNER_TEMP/msl-desktop"
           cd release-assets
           sha256sum MSL-Windows-x64-Setup.exe > MSL-Windows-x64-Setup.exe.sha256
           zip -0 MSL-Windows-x64.zip MSL-Windows-x64-Setup.exe MSL-Windows-x64-Setup.exe.sha256

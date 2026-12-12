@@ -47,6 +47,14 @@ public partial class WizardPage : UserControl
     private string _lastAutoName = "";
     private bool _customNameEdited;
 
+    private long _mrpackInspectSeq;
+    private string? _mrpackInspectedPath;
+    private bool _mrpackReady;
+    private bool _suppressMrpackNameTrack;
+    private bool _suppressMrpackPathTrack;
+    private string _lastMrpackAutoName = "";
+    private bool _mrpackCustomNameEdited;
+
     private readonly Dictionary<string, List<string>> _providerCache = new();
     private readonly Dictionary<string, (Border Card, ContentControl IconHost, TextBlock StatusText, TextBlock ArrowText, string? Spec, bool Supported)> _coreCards = new();
 
@@ -66,6 +74,7 @@ public partial class WizardPage : UserControl
         _onSubmitted = onSubmitted;
         LatestBlockIconHost.Content = StatusBadgeHelper.CreateVersionBlockIcon("release", 28);
         BuildCoreCards();
+        UpdateMrpackSubmitState();
         _ = LoadCatalogAsync(forceRefresh: false);
     }
 
@@ -838,12 +847,28 @@ public partial class WizardPage : UserControl
     }
     private void Eula_Changed(object sender, RoutedEventArgs e) => UpdateSubmitState();
 
+    private static bool IsValidInstanceName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 100) return false;
+        return !trimmed.Any(char.IsControl);
+    }
+
+    private static bool TryParsePort(string? raw, out int port)
+        => int.TryParse((raw ?? "").Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out port)
+           && port is >= 1024 and <= 65535;
+
+    private static bool TryParseMemoryMiB(string? raw, out int mem)
+        => int.TryParse((raw ?? "").Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out mem)
+           && mem is >= 512 and <= 65536;
+
     private void UpdateSubmitState()
     {
         if (SubmitOfficialBtn == null) return;
-        bool validParams = !string.IsNullOrWhiteSpace(NameBox.Text)
-            && int.TryParse(PortBox.Text.Trim(), out int port) && port is > 0 and <= 65535
-            && int.TryParse(MemoryBox.Text.Trim(), out int mem) && mem >= 256
+        bool validParams = IsValidInstanceName(NameBox.Text)
+            && TryParsePort(PortBox.Text, out _)
+            && TryParseMemoryMiB(MemoryBox.Text, out _)
             && OfficialEulaCheck.IsChecked == true;
 
         SubmitOfficialBtn.IsEnabled = _selectedMcVersion != null
@@ -881,6 +906,17 @@ public partial class WizardPage : UserControl
         }
     }
 
+    internal bool IsMrpackSubmitEnabled => SubmitMrpackBtn.IsEnabled;
+    internal string MrpackPathValue => MrpackPathBox.Text;
+    internal string MrpackNameValue
+    {
+        get => MrpackNameBox.Text;
+        set => MrpackNameBox.Text = value;
+    }
+    internal string MrpackPreviewValue => MrpackPreviewText.Text;
+    internal Task SelectMrpackFileForTestAsync(string filePath) => InspectMrpackSelectionAsync(filePath);
+    internal void TriggerMrpackSubmitForTest() => SubmitMrpack_Click(SubmitMrpackBtn, new RoutedEventArgs());
+
     private async void BrowseMrpack_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
@@ -889,36 +925,166 @@ public partial class WizardPage : UserControl
             Filter = "Modrinth Modpack (*.mrpack)|*.mrpack"
         };
         if (dlg.ShowDialog() != true) return;
-        MrpackPathBox.Text = dlg.FileName;
+        await InspectMrpackSelectionAsync(dlg.FileName);
+    }
+
+    private static string NormalizeMrpackPath(string? path)
+    {
+        string trimmed = (path ?? "").Trim();
+        if (string.IsNullOrEmpty(trimmed)) return "";
+        try { return System.IO.Path.GetFullPath(trimmed); }
+        catch { return trimmed; }
+    }
+
+    private void MrpackParam_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (sender == MrpackNameBox && !_suppressMrpackNameTrack)
+        {
+            _mrpackCustomNameEdited = !string.IsNullOrWhiteSpace(MrpackNameBox.Text) && MrpackNameBox.Text != _lastMrpackAutoName;
+        }
+        else if (sender == MrpackPathBox && !_suppressMrpackPathTrack)
+        {
+            string normCurrent = NormalizeMrpackPath(MrpackPathBox.Text);
+            if (!string.Equals(normCurrent, _mrpackInspectedPath, StringComparison.OrdinalIgnoreCase))
+            {
+                _mrpackInspectSeq++;
+                _mrpackReady = false;
+                _mrpackInspectedPath = null;
+                MrpackPreviewText.Text = string.IsNullOrEmpty(normCurrent)
+                    ? "尚未选择整合包文件"
+                    : "文件路径已修改，请通过「浏览并解析 .mrpack」重新解析后再导入";
+            }
+        }
+        UpdateMrpackSubmitState();
+    }
+
+    private void UpdateMrpackSubmitState()
+    {
+        if (SubmitMrpackBtn == null) return;
+        bool pathMatches = _mrpackReady
+            && !string.IsNullOrEmpty(_mrpackInspectedPath)
+            && string.Equals(NormalizeMrpackPath(MrpackPathBox.Text), _mrpackInspectedPath, StringComparison.OrdinalIgnoreCase);
+
+        bool nameValid = IsValidInstanceName(MrpackNameBox.Text);
+        bool portValid = TryParsePort(MrpackPortBox.Text, out _);
+        bool memValid = TryParseMemoryMiB(MrpackMemBox.Text, out _);
+
+        if (MrpackNameHint != null)
+        {
+            MrpackNameHint.Visibility = (_mrpackReady && !nameValid) ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (MrpackPortHint != null)
+        {
+            MrpackPortHint.Visibility = !portValid ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (MrpackMemHint != null)
+        {
+            MrpackMemHint.Visibility = !memValid ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        SubmitMrpackBtn.IsEnabled = pathMatches && nameValid && portValid && memValid;
+    }
+
+    private async Task InspectMrpackSelectionAsync(string filePath)
+    {
+        string normPath = NormalizeMrpackPath(filePath);
+        long seq = ++_mrpackInspectSeq;
+        _mrpackReady = false;
+        _mrpackInspectedPath = null;
+
+        _suppressMrpackPathTrack = true;
+        MrpackPathBox.Text = normPath;
+        _suppressMrpackPathTrack = false;
+
+        if (!_mrpackCustomNameEdited)
+        {
+            _lastMrpackAutoName = "";
+            _suppressMrpackNameTrack = true;
+            MrpackNameBox.Text = "";
+            _suppressMrpackNameTrack = false;
+        }
+
         MrpackPreviewText.Text = "正在解析整合包元数据…";
+        UpdateMrpackSubmitState();
+
         try
         {
-            var res = await _rpc.CallAsync(["inspect-mrpack", dlg.FileName]);
+            var res = await _rpc.CallAsync(["inspect-mrpack", normPath]);
+            if (seq != _mrpackInspectSeq
+                || !string.Equals(NormalizeMrpackPath(MrpackPathBox.Text), normPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
             string name = res?["name"]?.GetValue<string>() ?? "Imported Pack";
-            if (string.IsNullOrWhiteSpace(MrpackNameBox.Text)) MrpackNameBox.Text = name;
+            _mrpackInspectedPath = normPath;
+            _mrpackReady = true;
+
+            if (!_mrpackCustomNameEdited || string.IsNullOrWhiteSpace(MrpackNameBox.Text))
+            {
+                _lastMrpackAutoName = name;
+                _suppressMrpackNameTrack = true;
+                MrpackNameBox.Text = name;
+                _suppressMrpackNameTrack = false;
+                _mrpackCustomNameEdited = false;
+            }
+
             MrpackPreviewText.Text =
                 $"整合包：{name} | MC {res?["minecraftVersion"]} | 核心：{res?["provider"]} {res?["providerVersion"]} | " +
                 $"服务端文件：{res?["serverFiles"]}（自动排除纯客户端 {res?["clientOnlySkipped"]} 项）";
+            UpdateMrpackSubmitState();
         }
         catch (Exception ex)
         {
+            if (seq != _mrpackInspectSeq
+                || !string.Equals(NormalizeMrpackPath(MrpackPathBox.Text), normPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _mrpackReady = false;
+            _mrpackInspectedPath = null;
             MrpackPreviewText.Text = "解析失败：" + ex.Message;
+            UpdateMrpackSubmitState();
             _notify("解析 .mrpack 失败：" + ex.Message, true);
         }
     }
 
     private async void SubmitMrpack_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(MrpackPathBox.Text))
+        string? confirmedPath = _mrpackInspectedPath;
+        if (!_mrpackReady
+            || string.IsNullOrWhiteSpace(confirmedPath)
+            || !string.Equals(NormalizeMrpackPath(MrpackPathBox.Text), confirmedPath, StringComparison.OrdinalIgnoreCase))
         {
-            _notify("请先选择 .mrpack 文件", true);
+            UpdateMrpackSubmitState();
+            _notify("请先选择并成功解析有效的 .mrpack 文件后再开始导入", true);
             return;
         }
+        if (!IsValidInstanceName(MrpackNameBox.Text))
+        {
+            UpdateMrpackSubmitState();
+            _notify("实例名称不能为空且长度须在 1–100 个非控制字符以内", true);
+            return;
+        }
+        if (!TryParsePort(MrpackPortBox.Text, out _))
+        {
+            UpdateMrpackSubmitState();
+            _notify("端口必须为 1024–65535 之间的整数", true);
+            return;
+        }
+        if (!TryParseMemoryMiB(MrpackMemBox.Text, out _))
+        {
+            UpdateMrpackSubmitState();
+            _notify("最大内存必须为 512–65536 MiB 之间的整数", true);
+            return;
+        }
+
         string eula = MrpackEulaCheck.IsChecked == true ? "--accept-eula" : "--review-eula";
         try
         {
             var res = await _rpc.CallAsync([
-                "import-mrpack-async", MrpackPathBox.Text.Trim(), MrpackNameBox.Text.Trim(),
+                "import-mrpack-async", confirmedPath, MrpackNameBox.Text.Trim(),
                 MrpackPortBox.Text.Trim(), MrpackMemBox.Text.Trim(), "auto", eula
             ]);
             _notify("已提交整合包导入任务：" + (res?["title"]?.GetValue<string>() ?? ""), false);
@@ -941,6 +1107,21 @@ public partial class WizardPage : UserControl
         if (string.IsNullOrWhiteSpace(CopyDirBox.Text))
         {
             _notify("请先选择源目录", true);
+            return;
+        }
+        if (!IsValidInstanceName(CopyNameBox.Text))
+        {
+            _notify("实例名称不能为空且长度须在 1–100 个非控制字符以内", true);
+            return;
+        }
+        if (!TryParsePort(CopyPortBox.Text, out _))
+        {
+            _notify("端口必须为 1024–65535 之间的整数", true);
+            return;
+        }
+        if (!TryParseMemoryMiB(CopyMemBox.Text, out _))
+        {
+            _notify("最大内存必须为 512–65536 MiB 之间的整数", true);
             return;
         }
         if (CopyTrustCheck.IsChecked != true)

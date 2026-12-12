@@ -318,6 +318,406 @@ class BackupsAndConfigTest {
         assertEquals(2048, current.memoryMiB());
     }
 
+    @Test void issue1_restoreCrossWorldSnapshotProtectsReplacedWorldAndDims() throws Exception {
+        var data = new Data(temp.resolve("issue1-cross-world"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "CrossWorld", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+        Data.write(dir.resolve("ops.json"), new InstanceConfig.Ops(false, 3, 10));
+
+        // 1. Initial world=A, backup T
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Path world = Files.createDirectories(server.resolve("world"));
+        Files.writeString(world.resolve("marker.txt"), "A");
+        var backupT = Backups.create(data, id, "Backup T", null);
+        assertEquals("world", backupT.worldName());
+
+        // 2. Mutate world -> B, create newworld -> C, switch server.properties to level-name=newworld
+        Files.writeString(world.resolve("marker.txt"), "B");
+        Path newworld = Files.createDirectories(server.resolve("newworld"));
+        Files.writeString(newworld.resolve("marker.txt"), "C");
+        Files.writeString(server.resolve("server.properties"), "level-name=newworld\nserver-ip=127.0.0.1\nserver-port=25565\n");
+
+        // 3. Restore T -> world becomes A, newworld stays C, level-name stays newworld, AND snapshot holds B!
+        Backups.restore(data, id, backupT.file(), null);
+        assertEquals("A", Files.readString(world.resolve("marker.txt")));
+        assertEquals("C", Files.readString(newworld.resolve("marker.txt")));
+        assertEquals("newworld", readServerProp(server.resolve("server.properties"), "level-name"));
+
+        var entries = Backups.list(data, id);
+        var snapshot = entries.stream()
+                .filter(e -> e.note().contains("恢复前自动快照"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("world", snapshot.worldName(), "Protection snapshot must record replaced worldName=world");
+        assertTrue(snapshot.worldDirs().contains("world"));
+        assertFalse(snapshot.worldDirs().contains("newworld"));
+
+        Path snapshotZip = dir.resolve("backups").resolve(snapshot.file());
+        String snapContent = readZipEntry(snapshotZip, "world/marker.txt");
+        assertEquals(sha256("B"), sha256(snapContent), "Protection snapshot must contain B, not C");
+
+        // Restore protection snapshot to prove B can be recovered cleanly
+        Backups.restore(data, id, snapshot.file(), null);
+        assertEquals("B", Files.readString(world.resolve("marker.txt")));
+        assertEquals("C", Files.readString(newworld.resolve("marker.txt")));
+        assertEquals("newworld", readServerProp(server.resolve("server.properties"), "level-name"));
+
+        // 4. Multi-dimension cross-world restore (world + world_nether + world_the_end while active is newworld)
+        Path nether = Files.createDirectories(server.resolve("world_nether"));
+        Path end = Files.createDirectories(server.resolve("world_the_end"));
+        Files.writeString(world.resolve("marker.txt"), "A-overworld");
+        Files.writeString(nether.resolve("dim.txt"), "A-nether");
+        Files.writeString(end.resolve("dim.txt"), "A-end");
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        var backupDimsT = Backups.create(data, id, "Backup 3Dims", null);
+
+        Files.writeString(world.resolve("marker.txt"), "B-overworld");
+        Files.writeString(nether.resolve("dim.txt"), "B-nether");
+        Files.writeString(end.resolve("dim.txt"), "B-end");
+        Files.writeString(server.resolve("server.properties"), "level-name=newworld\nserver-ip=127.0.0.1\nserver-port=25565\n");
+
+        var before3DimFiles = Backups.list(data, id).stream().map(Backups.BackupEntry::file).collect(java.util.stream.Collectors.toSet());
+        Backups.restore(data, id, backupDimsT.file(), null);
+        assertEquals("A-overworld", Files.readString(world.resolve("marker.txt")));
+        assertEquals("A-nether", Files.readString(nether.resolve("dim.txt")));
+        assertEquals("A-end", Files.readString(end.resolve("dim.txt")));
+        assertEquals("C", Files.readString(newworld.resolve("marker.txt")));
+
+        var snap3 = Backups.list(data, id).stream()
+                .filter(e -> !before3DimFiles.contains(e.file()) && e.note().contains("恢复前自动快照"))
+                .findFirst()
+                .orElseThrow();
+        Path snap3Zip = dir.resolve("backups").resolve(snap3.file());
+        assertEquals("B-overworld", readZipEntry(snap3Zip, "world/marker.txt"));
+        assertEquals("B-nether", readZipEntry(snap3Zip, "world_nether/dim.txt"));
+        assertEquals("B-end", readZipEntry(snap3Zip, "world_the_end/dim.txt"));
+
+        // 5. Snapshot write/verify failure must abort BEFORE modifying ANY directory on disk
+        Files.writeString(world.resolve("marker.txt"), "B-keep");
+        Files.writeString(nether.resolve("dim.txt"), "B-nether-keep");
+        Files.writeString(end.resolve("dim.txt"), "B-end-keep");
+        var treeBeforeFail = snapshotDirTree(server, Set.of("world", "world_nether", "world_the_end", "newworld"));
+        var backupsBeforeFail = Backups.list(data, id).stream().map(Backups.BackupEntry::file).toList();
+
+        assertThrows(IOException.class, () -> Backups.restore(
+                data, id, backupDimsT.file(), null, Backups.Limits.DEFAULT, Backups.DEFAULT_MOVER,
+                (snapZip, expectedDirs) -> { throw new IOException("Simulated pre-restore snapshot write error"); }));
+
+        assertEquals(treeBeforeFail, snapshotDirTree(server, Set.of("world", "world_nether", "world_the_end", "newworld")),
+                "Failed protection snapshot must leave every directory hash untouched");
+        assertEquals(backupsBeforeFail, Backups.list(data, id).stream().map(Backups.BackupEntry::file).toList(),
+                "Failed protection snapshot must not publish partial backup metadata");
+    }
+
+    @Test void issue2_emptyAndSessionLockOnlyDimensionsBackupAndRestore() throws Exception {
+        var data = new Data(temp.resolve("issue2-empty-dims"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "EmptyDims", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+
+        Path world = Files.createDirectories(server.resolve("world"));
+        Path region = Files.createDirectories(world.resolve("region"));
+        Files.writeString(region.resolve("r.0.0.mca"), "region-v1");
+        Files.writeString(world.resolve("session.lock"), "lock");
+
+        // world_nether contains ONLY session.lock; world_the_end is completely empty
+        Path nether = Files.createDirectories(server.resolve("world_nether"));
+        Files.writeString(nether.resolve("session.lock"), "nether-lock");
+        Path end = Files.createDirectories(server.resolve("world_the_end"));
+
+        var backup = Backups.create(data, id, "With empty dims", null);
+        assertEquals(List.of("world", "world_nether", "world_the_end"), backup.worldDirs());
+
+        // Verify archive excludes session.lock while retaining dimension directories
+        Path zipPath = dir.resolve("backups").resolve(backup.file());
+        try (var zf = new ZipFile(zipPath.toFile())) {
+            assertNull(zf.getEntry("world/session.lock"), "Archive must exclude world/session.lock");
+            assertNull(zf.getEntry("world_nether/session.lock"), "Archive must exclude world_nether/session.lock");
+        }
+
+        // Mutate world and delete empty dimensions, then restore immediately
+        Files.writeString(region.resolve("r.0.0.mca"), "region-v2-dirty");
+        Data.discardStage(nether);
+        Data.discardStage(end);
+
+        String expectedRegionHash = sha256("region-v1");
+        Backups.restore(data, id, backup.file(), null);
+
+        assertEquals(expectedRegionHash, sha256(Files.readString(server.resolve("world/region/r.0.0.mca"))));
+        assertTrue(Files.isDirectory(server.resolve("world_nether")), "world_nether (session.lock-only) must be restored");
+        assertTrue(Files.isDirectory(server.resolve("world_the_end")), "world_the_end (completely empty) must be restored");
+        assertFalse(Files.exists(server.resolve("world/session.lock")));
+        assertFalse(Files.exists(server.resolve("world_nether/session.lock")));
+
+        // Corrupt/incomplete archive missing a listed dimension must still fail and preserve current world
+        Files.writeString(region.resolve("r.0.0.mca"), "current-world-keep");
+        Path brokenZip = dir.resolve("backups").resolve("missing-dim.zip");
+        writeZip(brokenZip, Map.of("world/region/r.0.0.mca", "tampered"));
+        Data.write(dir.resolve("backups").resolve("missing-dim.zip.json"),
+                new Backups.BackupEntry("missing-dim.zip", backup.createdAt(), "world",
+                        Files.size(brokenZip), "broken", List.of("world", "world_nether")));
+        assertThrows(IOException.class, () -> Backups.restore(data, id, "missing-dim.zip", null));
+        assertEquals("current-world-keep", Files.readString(server.resolve("world/region/r.0.0.mca")));
+        assertTrue(Files.isDirectory(server.resolve("world_nether")));
+    }
+
+    @Test void repro1_zipOnlyNonDefaultSurvivalWorldListMustMatchActualRestoreTarget() throws Exception {
+        var data = new Data(temp.resolve("repro1-survival-zip-only"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "SurvivalSrv", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+        Files.writeString(server.resolve("server.properties"), "level-name=survival\nserver-ip=127.0.0.1\nserver-port=25565\n");
+
+        Path survival = Files.createDirectories(server.resolve("survival"));
+        Files.writeString(survival.resolve("marker.txt"), "A");
+        Path siblingUnrelated = Files.createDirectories(server.resolve("creative_other"));
+        Files.writeString(siblingUnrelated.resolve("marker.txt"), "UNTOUCHED-SIBLING");
+        String siblingHashBefore = sha256("UNTOUCHED-SIBLING");
+        var backupT = Backups.create(data, id, "Survival T", null);
+
+        Files.writeString(survival.resolve("marker.txt"), "B");
+        String hashB = sha256("B");
+        // 1) ZIP-only (remove .json metadata) -> list & previewRestore must derive survival cleanly
+        Files.deleteIfExists(dir.resolve("backups").resolve(backupT.file() + ".json"));
+
+        var listed = Backups.list(data, id);
+        assertEquals(1, listed.size());
+        assertEquals("survival", listed.getFirst().worldName());
+        assertEquals(List.of("survival"), listed.getFirst().worldDirs());
+
+        var zipOnlyPreview = Backups.previewRestore(data, id, backupT.file());
+        assertTrue(zipOnlyPreview.resolvable());
+        assertEquals("survival", zipOnlyPreview.configuredWorld());
+        assertEquals("survival", zipOnlyPreview.targetWorld());
+        assertEquals(List.of("survival"), zipOnlyPreview.affectedDirs());
+        assertFalse(Files.exists(server.resolve("world")));
+
+        // Before confirm (cancelled path), marker stays B and sibling stays untouched
+        assertEquals(hashB, sha256(Files.readString(survival.resolve("marker.txt"))));
+        assertEquals(siblingHashBefore, sha256(Files.readString(siblingUnrelated.resolve("marker.txt"))));
+
+        // Confirmed restore brings survival back to A, leaves sibling untouched
+        Backups.restore(data, id, backupT.file(), zipOnlyPreview.fingerprint(), null,
+                Backups.Limits.DEFAULT, Backups.DEFAULT_MOVER, Backups.DEFAULT_VERIFIER);
+        assertEquals("A", Files.readString(survival.resolve("marker.txt")));
+        assertEquals(sha256("A"), sha256(Files.readString(survival.resolve("marker.txt"))));
+        assertEquals(siblingHashBefore, sha256(Files.readString(siblingUnrelated.resolve("marker.txt"))));
+        assertFalse(Files.exists(server.resolve("world")));
+
+        // 2) Corrupt metadata (.json invalid JSON) -> preview blocks with clear reason & restore fails safely
+        Path corruptMetaBackup = dir.resolve("backups").resolve(backupT.file() + ".json");
+        Files.writeString(survival.resolve("marker.txt"), "KEEP-SAFE");
+        Files.writeString(corruptMetaBackup, "{broken-json");
+        var corruptPreview = Backups.previewRestore(data, id, backupT.file());
+        assertFalse(corruptPreview.resolvable());
+        assertTrue(corruptPreview.reason().contains("元数据"));
+        assertThrows(IOException.class, () -> Backups.restore(data, id, backupT.file(), null));
+        assertEquals("KEEP-SAFE", Files.readString(survival.resolve("marker.txt")));
+        Files.deleteIfExists(corruptMetaBackup);
+
+        // 3) Default world (with nether) & Cross-world (backup world=default_w, configured=survival) preview
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Path defWorld = Files.createDirectories(server.resolve("world"));
+        Path defNether = Files.createDirectories(server.resolve("world_nether"));
+        Files.writeString(defWorld.resolve("marker.txt"), "DEF-1");
+        Files.writeString(defNether.resolve("dim.txt"), "DEF-NETHER");
+        var defBackup = Backups.create(data, id, "Default 2Dim", null);
+        var defPreview = Backups.previewRestore(data, id, defBackup.file());
+        assertTrue(defPreview.resolvable());
+        assertEquals("world", defPreview.configuredWorld());
+        assertEquals("world", defPreview.targetWorld());
+        assertEquals(List.of("world", "world_nether"), defPreview.affectedDirs());
+
+        // Switch configured level-name back to survival -> preview distinguishes configured=survival vs target=world
+        Files.writeString(server.resolve("server.properties"), "level-name=survival\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        var mismatchPreview = Backups.previewRestore(data, id, defBackup.file());
+        assertTrue(mismatchPreview.resolvable());
+        assertEquals("survival", mismatchPreview.configuredWorld());
+        assertEquals("world", mismatchPreview.targetWorld());
+        assertEquals(List.of("world", "world_nether"), mismatchPreview.affectedDirs());
+
+        // 4) Changed target/config after preview invalidates old fingerprint
+        Files.writeString(server.resolve("server.properties"), "level-name=other_world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        IOException fpEx = assertThrows(IOException.class, () -> Backups.restore(
+                data, id, defBackup.file(), mismatchPreview.fingerprint(), null,
+                Backups.Limits.DEFAULT, Backups.DEFAULT_MOVER, Backups.DEFAULT_VERIFIER));
+        assertTrue(fpEx.getMessage().contains("重新确认"));
+        assertEquals(siblingHashBefore, sha256(Files.readString(siblingUnrelated.resolve("marker.txt"))));
+    }
+
+    @Test void repro2_deleteAfterUnprotectedCheckMustNotDeleteConcurrentlyRegisteredRestore() throws Exception {
+        var data = new Data(temp.resolve("repro2-delete-acquire-race"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "RaceSrv", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Path world = Files.createDirectories(server.resolve("world"));
+        Files.writeString(world.resolve("marker.txt"), "safe");
+        var backup = Backups.create(data, id, "target", null);
+        var backupOther = Backups.create(data, id, "unrelated", null);
+
+        // Interleaving A: Delete claims exclusion first, pauses before unlink -> concurrent Restore waits & fails cleanly
+        var deleteChecked = new CountDownLatch(1);
+        var allowDeleteResume = new CountDownLatch(1);
+        var rEntered = new CountDownLatch(1);
+        Backups.onDeleteAfterUnprotectedCheckHook = () -> {
+            deleteChecked.countDown();
+            try { assertTrue(allowDeleteResume.await(5, TimeUnit.SECONDS)); }
+            catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        };
+        Backups.onAcquireBeforeLockHook = rEntered::countDown;
+        try {
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<String> deleteFuture = pool.submit(() -> Backups.delete(data, id, backup.file()));
+                assertTrue(deleteChecked.await(5, TimeUnit.SECONDS));
+
+                var refHolder = new java.util.concurrent.atomic.AtomicReference<AutoCloseable>();
+                var acquireErr = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+                Thread rThread = new Thread(() -> {
+                    try {
+                        refHolder.set(Backups.acquireRestoreProtection(data, id, backup.file()));
+                    } catch (Throwable t) {
+                        acquireErr.set(t);
+                    }
+                }, "restore-acquirer");
+                rThread.start();
+                assertTrue(rEntered.await(5, TimeUnit.SECONDS));
+
+                long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(400);
+                while (rThread.isAlive() && rThread.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+
+                allowDeleteResume.countDown();
+                rThread.join(5000);
+                Path zipPath = dir.resolve("backups").resolve(backup.file());
+                deleteFuture.get(5, TimeUnit.SECONDS);
+
+                assertNull(refHolder.get(), "Restore must fail when delete claimed archive first");
+                assertNotNull(acquireErr.get());
+                assertFalse(Files.exists(zipPath));
+            } finally {
+                pool.shutdownNow();
+            }
+        } finally {
+            Backups.onDeleteAfterUnprotectedCheckHook = null;
+            Backups.onAcquireBeforeLockHook = null;
+        }
+
+        // Recreate target for Interleaving B, C, and multi-holder + unrelated parallel delete checks
+        var target2 = Backups.create(data, id, "target2", null);
+
+        // Interleaving B: Restore registers protection first (pauses after register) -> Delete must reject with 使用中
+        var rRegistered = new CountDownLatch(1);
+        var allowAcquireFinish = new CountDownLatch(1);
+        Backups.onAcquireAfterRegisterHook = () -> {
+            rRegistered.countDown();
+            try { assertTrue(allowAcquireFinish.await(5, TimeUnit.SECONDS)); }
+            catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        };
+        try {
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<AutoCloseable> guardFuture = pool.submit(() -> Backups.acquireRestoreProtection(data, id, target2.file()));
+                assertTrue(rRegistered.await(5, TimeUnit.SECONDS));
+
+                var delErr = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+                Thread dThread = new Thread(() -> {
+                    try {
+                        Backups.delete(data, id, target2.file());
+                    } catch (Throwable t) {
+                        delErr.set(t);
+                    }
+                }, "delete-contender");
+                dThread.start();
+                long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(300);
+                while (dThread.isAlive() && dThread.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+                // Parallel unrelated delete must still succeed immediately while target2 is protected!
+                Backups.delete(data, id, backupOther.file());
+
+                allowAcquireFinish.countDown();
+                dThread.join(5000);
+                try (var guard = guardFuture.get(5, TimeUnit.SECONDS)) {
+                    assertNotNull(delErr.get());
+                    assertTrue(delErr.get().getMessage().contains("使用中"));
+                    assertTrue(Files.exists(dir.resolve("backups").resolve(target2.file())));
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+        } finally {
+            Backups.onAcquireAfterRegisterHook = null;
+        }
+
+        // Interleaving C: Last old ref release concurrently races new acquire -> new acquire keeps slot protected; 2 holders refcount
+        var guard1 = Backups.acquireRestoreProtection(data, id, target2.file());
+        var oldReleasedRef = new CountDownLatch(1);
+        var allowReleaseFinish = new CountDownLatch(1);
+        Backups.onReleaseAfterDecrementHook = () -> {
+            oldReleasedRef.countDown();
+            try { assertTrue(allowReleaseFinish.await(5, TimeUnit.SECONDS)); }
+            catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        };
+        try {
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<?> releaseFuture = pool.submit(() -> {
+                    guard1.close();
+                    return null;
+                });
+                assertTrue(oldReleasedRef.await(5, TimeUnit.SECONDS));
+
+                // Concurrently acquire new guard while guard1's release hasn't finished unpinning
+                var guard2 = Backups.acquireRestoreProtection(data, id, target2.file());
+                var guard3 = Backups.acquireRestoreProtection(data, id, target2.file());
+                allowReleaseFinish.countDown();
+                releaseFuture.get(5, TimeUnit.SECONDS);
+
+                // Even after guard1 finished releasing, guard2+guard3 keep target2 protected
+                assertTrue(Backups.isRestoreProtected(dir.resolve("backups").resolve(target2.file())));
+                IOException ex1 = assertThrows(IOException.class, () -> Backups.delete(data, id, target2.file()));
+                assertTrue(ex1.getMessage().contains("使用中"));
+
+                // Cancel one holder -> still protected by remaining holder
+                guard2.close();
+                IOException ex2 = assertThrows(IOException.class, () -> Backups.delete(data, id, target2.file()));
+                assertTrue(ex2.getMessage().contains("使用中"));
+
+                // Last holder released -> now deletable
+                guard3.close();
+                Backups.delete(data, id, target2.file());
+            } finally {
+                pool.shutdownNow();
+            }
+        } finally {
+            Backups.onReleaseAfterDecrementHook = null;
+        }
+    }
+
+    private static String readServerProp(Path file, String key) throws IOException {
+        var props = new Properties();
+        try (var in = Files.newInputStream(file)) { props.load(in); }
+        return props.getProperty(key, "");
+    }
+
+    private static String sha256(String text) throws Exception {
+        var md = MessageDigest.getInstance("SHA-256");
+        return HexFormat.of().formatHex(md.digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
     private static final class SimulatedProcessCrashError extends Error {}
 
     private static String readZipEntry(Path zip, String entryName) throws IOException {

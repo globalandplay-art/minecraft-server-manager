@@ -1,0 +1,32 @@
+<UserControl x:Class="Msl.Desktop.Pages.BackupsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Margin="0,2,0,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock x:Name="InfoGroup" Grid.Row="0"
+                   Text="备份与恢复要求服务器处于停服状态；恢复前会自动为当前世界创建保护快照。"
+                   Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+        <Grid x:Name="ToolbarGroup" Grid.Row="1" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="NoteBox" Grid.Column="0" Margin="0,0,8,0" ToolTip="可选：备份备注"/>
+            <Button x:Name="CreateBackupBtn" Grid.Column="1" Content="立即备份世界" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="Create_Click"/>
+            <Button x:Name="RestoreBackupBtn" Grid.Column="2" Content="恢复所选备份" Margin="0,0,8,0" IsEnabled="False" Click="Restore_Click"/>
+            <Button x:Name="DeleteBackupBtn" Grid.Column="3" Content="删除备份" Style="{StaticResource DangerButton}" Margin="0,0,8,0" IsEnabled="False" Click="Delete_Click"/>
+            <Button x:Name="RefreshBackupBtn" Grid.Column="4" Content="刷新" Style="{StaticResource GhostButton}" Click="Refresh_Click"/>
+        </Grid>
+
+        <ListBox x:Name="BackupListBox" Grid.Row="2" SelectionChanged="BackupList_SelectionChanged"/>
+    </Grid>
+</UserControl>

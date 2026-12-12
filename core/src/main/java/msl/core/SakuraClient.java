@@ -39,15 +39,23 @@ public final class SakuraClient {
     }
 
     public static Path install(Data data) throws IOException, InterruptedException {
+        return install(data, null);
+    }
+
+    public static Path install(Data data, Downloads.ProgressListener progress) throws IOException, InterruptedException {
         var release = release(System.getProperty("os.name"), System.getProperty("os.arch"));
         var downloads = new Downloads(data.root.resolve("cache"));
-        Path verified = downloads.fetch(release.artifact(), Set.of(HOST));
         Path clients = data.root.resolve("clients");
         Data.privateDirectory(clients);
         Path directory = clients.resolve("sakura-" + VERSION);
         Data.privateDirectory(directory);
-        Path staged = Files.createTempFile(directory, ".frpc-", ".tmp");
         Path target = directory.resolve(release.filename());
+        if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && downloads.matches(target, release.artifact())) {
+            if (progress != null) progress.onProgress(release.artifact().size(), release.artifact().size(), "SakuraFrp 客户端已就绪");
+            return target;
+        }
+        Path verified = downloads.fetch(release.artifact(), Set.of(HOST), progress);
+        Path staged = Files.createTempFile(directory, ".frpc-", ".tmp");
         try {
             Files.copy(verified, staged, StandardCopyOption.REPLACE_EXISTING, LinkOption.NOFOLLOW_LINKS);
             if (!downloads.matches(staged, release.artifact())) throw new IOException("Staged SakuraFrp checksum mismatch");

@@ -1,0 +1,162 @@
+<UserControl x:Class="Msl.Desktop.Pages.NetworkView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Visible">
+        <Grid Margin="0,2,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="16"/>
+                <ColumnDefinition Width="340"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Column: Configuration Mode Selection -->
+            <StackPanel x:Name="ConfigGroup" Grid.Column="0">
+                <Border Style="{StaticResource MslCard}" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="1. 选择联机配置方式" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
+                        <WrapPanel>
+                            <RadioButton x:Name="ModeLocal" Content="仅本机 (127.0.0.1)" GroupName="NetMode"
+                                         Style="{StaticResource SideNavItemStyle}" Width="180" Checked="NetMode_Checked"/>
+                            <RadioButton x:Name="ModeLan" Content="局域网 (LAN)" GroupName="NetMode"
+                                         Style="{StaticResource SideNavItemStyle}" Width="165" Checked="NetMode_Checked"/>
+                            <RadioButton x:Name="ModeDirect" Content="公网直连 (IPv4/IPv6)" GroupName="NetMode"
+                                         Style="{StaticResource SideNavItemStyle}" Width="195" Checked="NetMode_Checked"/>
+                            <RadioButton x:Name="ModeSakura" Content="SakuraFrp 穿透" GroupName="NetMode"
+                                         Style="{StaticResource SideNavItemStyle}" Width="170" Checked="NetMode_Checked"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Mode Detail Card -->
+                <Grid x:Name="DetailHost">
+                    <!-- Local -->
+                    <Border x:Name="LocalPanel" Style="{StaticResource MslCard}">
+                        <StackPanel>
+                            <TextBlock Text="仅本机回环 (127.0.0.1)" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                            <TextBlock Text="服务端仅监听本机回环地址，不直接暴露任何局域网或公网端口。这是最安全的默认方式，也是启用 SakuraFrp 穿透的前提。"
+                                       Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                            <Button Content="应用：绑定回 127.0.0.1（需停服）" Style="{StaticResource PrimaryButton}"
+                                    HorizontalAlignment="Left" Click="BindLocal_Click"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- LAN -->
+                    <Border x:Name="LanPanel" Style="{StaticResource MslCard}" Visibility="Collapsed">
+                        <StackPanel>
+                            <TextBlock Text="局域网联机（私有 IPv4）" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                            <TextBlock Text="选择本机局域网私有 IPv4 地址，同网段好友可通过该地址与端口直接加入。"
+                                       Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="LanCombo" Grid.Column="0" Margin="0,0,8,0"/>
+                                <Button Grid.Column="1" Content="刷新网卡" Click="RefreshAddresses_Click"/>
+                            </Grid>
+                            <Button Content="保存局域网绑定（需停服）" Style="{StaticResource PrimaryButton}"
+                                    HorizontalAlignment="Left" Click="BindLan_Click"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Direct IPv4 / IPv6 -->
+                    <Border x:Name="DirectPanel" Style="{StaticResource MslCard}" Visibility="Collapsed">
+                        <StackPanel>
+                            <TextBlock Text="公网直连（公网 IPv4 / 全局单播 IPv6 / 双栈）" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                            <TextBlock Text="已自动过滤 fe80:: 链路本地与 fc00::/7 内网地址。使用 IPv6 直连时，客户端填写 [IPv6]:端口，并在 Windows 防火墙放行对应 TCP 端口。"
+                                       Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="DirectCombo" Grid.Column="0" Margin="0,0,8,0"/>
+                                <Button Grid.Column="1" Content="扫描公网 IP" Click="RefreshAddresses_Click"/>
+                            </Grid>
+                            <TextBlock x:Name="DirectHintText" Text="" Style="{StaticResource MutedText}" Margin="0,0,0,12"/>
+                            <Button Content="应用公网直连绑定（需停服）" Style="{StaticResource PrimaryButton}"
+                                    HorizontalAlignment="Left" Click="BindDirect_Click"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- SakuraFrp -->
+                    <Border x:Name="SakuraPanel" Style="{StaticResource MslCard}" Visibility="Collapsed">
+                        <StackPanel>
+                            <TextBlock Text="SakuraFrp 公网穿透" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                            <TextBlock Text="凭据由 Daemon 使用 AES-256-GCM 独立口令加密存储于私有目录，启动客户端时仅通过官方环境变量传入，不写入日志。"
+                                       Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                            <TextBlock Text="SakuraFrp 访问密钥（仅在首次查询或更新时填写）" Style="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                            <PasswordBox x:Name="SakuraKeyBox" Margin="0,0,0,8"/>
+                            <TextBlock Text="本地凭据库解锁口令（至少 12 位）" Style="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                            <PasswordBox x:Name="VaultPwdBox" Margin="0,0,0,10"/>
+
+                            <WrapPanel Margin="0,0,0,10">
+                                <Button Content="查询并加密保存" Margin="0,0,8,6" Click="SakuraQuerySave_Click"/>
+                                <Button Content="口令解锁查询" Margin="0,0,8,6" Click="SakuraUnlock_Click"/>
+                                <Button x:Name="SakuraInstallBtn" Content="部署官方客户端" Margin="0,0,8,6" Click="SakuraInstallClient_Click"/>
+                                <Button Content="清除已存凭据" Style="{StaticResource DangerButton}" Margin="0,0,8,6" Click="SakuraClearVault_Click"/>
+                            </WrapPanel>
+
+                            <TextBlock x:Name="SakuraBindingText" Text="当前绑定：无" Style="{StaticResource MutedText}" Margin="0,0,0,6"/>
+                            <ListBox x:Name="TunnelListBox" Height="120" Margin="0,0,0,10"/>
+
+                            <WrapPanel Margin="0,0,0,8">
+                                <Button Content="绑定所选 TCP 隧道" Margin="0,0,8,6" Click="SakuraBind_Click"/>
+                                <Button Content="解除绑定" Margin="0,0,8,6" Click="SakuraUnbind_Click"/>
+                                <Button Content="启用 SakuraFrp 会话" Style="{StaticResource PrimaryButton}" Margin="0,0,8,6" Click="SakuraArm_Click"/>
+                                <Button Content="停止穿透" Margin="0,0,8,6" Click="SakuraStop_Click"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="SakuraStatusText" Text="客户端状态：STOPPED" Style="{StaticResource MutedText}"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </StackPanel>
+
+            <!-- Right Column: Address Summary + Independent Probe Result -->
+            <StackPanel x:Name="ProbeGroup" Grid.Column="2">
+                <Border Style="{StaticResource MslCard}" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="当前配置方式与地址" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
+                        <TextBlock x:Name="AddressBox" Text="127.0.0.1:25565"
+                                   FontFamily="Cascadia Mono, Consolas" FontSize="13.5" FontWeight="Bold"
+                                   TextWrapping="Wrap" Margin="0,0,0,10"/>
+                        <Button Content="复制地址" Style="{StaticResource GhostButton}" Margin="0,0,0,12" Click="CopyAddress_Click"/>
+
+                        <Grid Margin="0,0,0,6">
+                            <TextBlock Text="配置方式" Style="{StaticResource MutedText}" VerticalAlignment="Center"/>
+                            <ContentControl x:Name="ConfigModeBadgeHost" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                            <TextBlock Text="游戏状态" Style="{StaticResource MutedText}" VerticalAlignment="Center"/>
+                            <ContentControl x:Name="GameStateBadgeHost" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <Grid>
+                            <TextBlock Text="探测结果" Style="{StaticResource MutedText}" VerticalAlignment="Center"/>
+                            <ContentControl x:Name="ProbeResultBadgeHost" HorizontalAlignment="Right"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource MslCard}">
+                    <StackPanel>
+                        <TextBlock Text="Minecraft 状态协议探测" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                        <TextBlock Text="修改探测目标后将自动清除旧结果；只有使用独立外部地址探测成功才标记「外部可达」。"
+                                   Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="82"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="ProbeHostBox" Grid.Column="0" Text="127.0.0.1" TextChanged="ProbeTarget_Changed"/>
+                            <TextBox x:Name="ProbePortBox" Grid.Column="2" Text="25565" TextChanged="ProbeTarget_Changed"/>
+                        </Grid>
+                        <Button Content="立即探测" BorderBrush="{DynamicResource Msl.TintBorder}"
+                                Foreground="{DynamicResource Msl.LinkFg}" Margin="0,0,0,10" Click="RunProbe_Click"/>
+                        <TextBlock x:Name="ProbeDetailText" Text="待探测" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</UserControl>

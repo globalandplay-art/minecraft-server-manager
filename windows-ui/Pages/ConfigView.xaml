@@ -1,0 +1,103 @@
+<UserControl x:Class="Msl.Desktop.Pages.ConfigView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Visible">
+        <StackPanel Margin="0,2,0,12">
+            <Border x:Name="ConfigGroup" Style="{StaticResource MslCard}" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="实例与 server.properties 配置（停服后可保存）" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="115"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="115"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="8"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="8"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="8"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="8"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="实例名称" VerticalAlignment="Center"/>
+                        <TextBox x:Name="NameBox" Grid.Row="0" Grid.Column="1" Margin="0,0,14,0"/>
+                        <TextBlock Grid.Row="0" Grid.Column="2" Text="游戏端口" VerticalAlignment="Center"/>
+                        <TextBox x:Name="PortBox" Grid.Row="0" Grid.Column="3"/>
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="最大内存 (MiB)" VerticalAlignment="Center"/>
+                        <TextBox x:Name="MemBox" Grid.Row="2" Grid.Column="1" Margin="0,0,14,0"/>
+                        <TextBlock Grid.Row="2" Grid.Column="2" Text="最大玩家数" VerticalAlignment="Center"/>
+                        <TextBox x:Name="MaxPlayersBox" Grid.Row="2" Grid.Column="3"/>
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" Text="服务器标语" VerticalAlignment="Center"/>
+                        <TextBox x:Name="MotdBox" Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3"/>
+
+                        <TextBlock Grid.Row="6" Grid.Column="0" Text="游戏模式" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="GamemodeBox" Grid.Row="6" Grid.Column="1" Margin="0,0,14,0">
+                            <ComboBoxItem Content="survival"/><ComboBoxItem Content="creative"/>
+                            <ComboBoxItem Content="adventure"/><ComboBoxItem Content="spectator"/>
+                        </ComboBox>
+                        <TextBlock Grid.Row="6" Grid.Column="2" Text="游戏难度" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="DifficultyBox" Grid.Row="6" Grid.Column="3">
+                            <ComboBoxItem Content="peaceful"/><ComboBoxItem Content="easy"/>
+                            <ComboBoxItem Content="normal"/><ComboBoxItem Content="hard"/>
+                        </ComboBox>
+
+                        <TextBlock Grid.Row="8" Grid.Column="0" Text="世界目录名" VerticalAlignment="Center"/>
+                        <TextBox x:Name="WorldBox" Grid.Row="8" Grid.Column="1" Margin="0,0,14,0"/>
+                        <TextBlock Grid.Row="8" Grid.Column="2" Text="世界种子" VerticalAlignment="Center"/>
+                        <TextBox x:Name="SeedBox" Grid.Row="8" Grid.Column="3"/>
+                    </Grid>
+
+                    <WrapPanel Margin="0,0,0,10">
+                        <CheckBox x:Name="PvpCheck" Content="允许 PVP" Margin="0,0,16,6"/>
+                        <CheckBox x:Name="WhitelistCheck" Content="启用白名单" Margin="0,0,16,6"/>
+                        <CheckBox x:Name="FlightCheck" Content="允许飞行" Margin="0,0,16,6"/>
+                        <CheckBox x:Name="HardcoreCheck" Content="极限模式" Margin="0,0,16,6"/>
+                        <CheckBox x:Name="OnlineCheck" Content="正版验证" Margin="0,0,16,6"/>
+                    </WrapPanel>
+
+                    <WrapPanel Margin="0,0,0,12">
+                        <CheckBox x:Name="AutoRestartCheck" Content="异常崩溃自动重启" Margin="0,0,16,6" VerticalAlignment="Center"/>
+                        <TextBlock Text="最大重启次数" VerticalAlignment="Center" Margin="0,0,6,6"/>
+                        <TextBox x:Name="MaxRestartBox" Width="56" Text="3" Margin="0,0,16,6"/>
+                        <TextBlock Text="最多保留备份数" VerticalAlignment="Center" Margin="0,0,6,6"/>
+                        <TextBox x:Name="RetentionBox" Width="56" Text="10" Margin="0,0,0,6"/>
+                    </WrapPanel>
+
+                    <TextBlock x:Name="ConfigStatusText" Text="配置状态：待加载" Style="{StaticResource MutedText}" Margin="0,0,0,8"/>
+
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="SaveConfigBtn" Content="保存全部配置" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" IsEnabled="False" Click="Save_Click"/>
+                        <Button x:Name="ReloadConfigBtn" Content="重新读取" Style="{StaticResource GhostButton}" Click="Reload_Click"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PlayerGroup" Style="{StaticResource MslCard}">
+                <StackPanel>
+                    <TextBlock Text="玩家与白名单快捷管理（运行中实时生效）" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
+                    <TextBox x:Name="PlayerBox" Margin="0,0,0,10" ToolTip="输入玩家游戏名"/>
+                    <WrapPanel Margin="0,0,0,10">
+                        <Button x:Name="WlAddBtn" Content="加白名单" Margin="0,0,8,6" Tag="whitelist add " Click="PlayerCmd_Click"/>
+                        <Button x:Name="WlRemBtn" Content="移白名单" Margin="0,0,8,6" Tag="whitelist remove " Click="PlayerCmd_Click"/>
+                        <Button x:Name="OpAddBtn" Content="授予 OP" Margin="0,0,8,6" Tag="op " Click="PlayerCmd_Click"/>
+                        <Button x:Name="OpRemBtn" Content="撤销 OP" Margin="0,0,8,6" Tag="deop " Click="PlayerCmd_Click"/>
+                        <Button x:Name="KickBtn" Content="踢出玩家" Margin="0,0,8,6" Tag="kick " Click="PlayerCmd_Click"/>
+                        <Button x:Name="BanBtn" Content="封禁玩家" Style="{StaticResource DangerButton}" Margin="0,0,8,6" Tag="ban " Click="PlayerCmd_Click"/>
+                    </WrapPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="SayBox" Grid.Column="0" Margin="0,0,8,0" ToolTip="发送全服公告"/>
+                        <Button x:Name="SayBtn" Grid.Column="1" Content="发送全服公告" Click="Say_Click"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

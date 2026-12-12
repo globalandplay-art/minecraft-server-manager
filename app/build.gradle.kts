@@ -1,12 +1,7 @@
 plugins { application }
 java { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }
-val javafxVersion = "21.0.6"
 dependencies {
     implementation(project(":core"))
-    for (mod in listOf("javafx-base", "javafx-graphics", "javafx-controls")) {
-        implementation("org.openjfx:$mod:$javafxVersion:win")
-        implementation("org.openjfx:$mod:$javafxVersion:linux")
-    }
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

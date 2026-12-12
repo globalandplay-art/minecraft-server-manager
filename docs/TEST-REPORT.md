@@ -70,3 +70,54 @@ Linux `clean build` 通过，16 项 JUnit 测试通过。新增测试以隔离�
 - NeoForge 首次安装的 FerriteCore 7.0.3 需要 21.1.218，测试机为 21.1.172，导致启动失败。随后补充 JAR 描述符的加载器范围预检。
 - NeoForge 复测：安装前拒绝 FerriteCore 7.0.3；改用 7.0.2 后加载成功，服务器进入就绪并正常停服存档。
 - 最终 Linux 干净构建及 20 项 JUnit 测试通过。一次并行构建发生编译结果写入冲突，停止并行后干净构建通过。
+
+## Windows x64 基线、联机收口、异步引擎、JavaFX UI 与运维能力 · 2026-12-10
+
+目标机为 Windows x64，Temurin JDK 21.0.13.10002-hotspot。
+
+- Gradle `clean build --write-locks` 通过（生成 `app/build/libs/MSL.jar`，体积约 15.3 MiB，内置 OpenJFX 21.0.6 Windows/Linux 原生库与深浅主题 CSS）。
+- 全部 JUnit 自动化测试通过（包含新增的 `LanTest`、`ModdedTest`、`ModpackTest`、`TaskManagerTest`、`BackupsAndConfigTest`），覆盖 IPv4/IPv6 地址分类与双栈格式化、Forge/NeoForge 版本映射与启动文件解析、`.mrpack` 校验与安全覆盖解压、异步任务状态与取消、世界备份与恢复前保护快照、`server.properties` 与运维策略保存。
+- 使用含中文与空格的隔离目录（`MSL 测试目录`、`MSL 综合验收`）运行打包 `MSL.jar`：
+  - 验证私有目录 Windows ACL 仅授权当前用户（`<HOST>\<USER>:(OI)(CI)(F)`）；
+  - 验证 Daemon 自动拉起、LocalRpc 鉴权调用（`list`、`lan-addresses`、`network-addresses`、`tasks`、`runtimes`）及 `shutdown` 正常退出；
+  - 验证 `network-addresses` 识别本机局域网私有 IPv4（`192.168.x.x`）与双栈候选项；
+  - 验证无需手动设置 `MSL_PAPER_CONTACT` 即可拉取 Paper 官方版本列表，以及动态拉取 Forge 与 NeoForge 官方版本列表。
+- JavaFX 桌面窗口交互点击、Windows 原生托盘唤起、真实 SakuraFrp 账号、跨设备局域网、公网 IPv4/IPv6 直连与正版客户端进服待在桌面会话中手工实测。
+
+## Windows 原生 C# (.NET 8 WPF) 前端与统一设计语言验收 · 2026-12-10
+
+- 后端恢复精简纯净 JAR（`.\gradlew.bat clean build --write-locks --offline --no-daemon` 通过），Windows 启动入口（`msl.bat`、`Desktop.open`、`packaging/windows/MSL.nsi`）接入 `windows-ui/publish/MSL.Desktop.exe`（.NET 8.0.428 发布）。
+- 通过 `msl.bat --data ... desktop --selftest ...` 实机验收：
+  1. 正常入口启动 WPF 并拉起本地 Java Daemon，读取隔离测试实例 A/B。
+  2. 从列表直接打开实例 B，工作台选择框、实例 ID、控制台日志和命令目标均立即指向 B（`PASS`）。
+  3. 连续切换「控制台 → 联机 → 世界与备份」，最终停留在 `backups`，顶部与左侧导航保持稳定，右侧内容从上向下入场。
+  4. 联机探测：无监听端口拒绝后，连接本地 Minecraft 状态协议桩返回「本机探测成功 · 127.0.0.1:7297」；更换探测目标立即回到灰色「待探测」，延迟返回的旧请求未覆盖新状态（`PASS`）。
+  5. 全部 8 种「浅色/深色 × 青空蓝/翡翠绿/暮光紫/琥珀橙」对比度核验全部 ≥ 4.5:1（全量最低 `4.69:1`，位于深色+暮光紫「选中后悬停 文字/底」；浅色最低 `5.02:1`，位于翡翠绿/琥珀橙「主按钮 白字/默认底」）。
+  6. 在 1260×800（100% 缩放）与 840×560 DIPs（150% 缩放等效视口）下检查「实例工作台」「联机」「个性化」截图，无遮挡或文字截断。
+- 仅源码/构建检查未做外部真机实测：真实公网 IPv4/IPv6 与 SakuraFrp 外网玩家入站、系统托盘物理鼠标双击与 Windows 150% 系统级 DPI 真实显示切换。
+
+## WPF 桌面端安全退出与跨实例交互逻辑验收 · 2026-12-10
+
+- **构建**：`dotnet publish windows-ui/Msl.Desktop.csproj -c Release --no-self-contained -o windows-ui/publish`（.NET 8 SDK 8.0.428）零警告、零错误构建通过。
+- **真实 WPF + 真实 Java Daemon（`MSL.Desktop.exe --acceptance` + 隔离 A/B 目录）**（7/7 通过）：
+  - `Real-01`：正常读取隔离目录中的 `实例A` 与 `实例B`。
+  - `Real-02`/`Real-03`/`Real-04`/`Real-05`/`Real-06`：验证标题栏 `×`（ToolTip「安全退出 MSL」）、`Alt+F4`（`Window.Close` 经 `Closing` 拦截）、设置页「安全停止所有服务器并退出 MSL」按钮、以及隐藏窗口后托盘退出回调（`RestoreFromTray` 先恢复可见性与任务栏再弹窗）；确认仅弹出 1 个「安全退出 MSL？」确认框、默认聚焦「取消」、连点保持单弹窗、`Esc`/取消均保留当前页面状态。
+  - `Real-07`：验证控制台命令草稿按实例 ID 隔离、切换到 B 时清空 B 的玩家名/公告输入且控制台/ID 指向 B，切回 A 恢复 A 草稿。
+- **真实 WPF 控件 + 可控模拟 `IRpcClient`（同进程 STA 驱动，7/7 通过）**：
+  - `Mock-01`/`Mock-02`：验证等待 `shutdown` 时禁用重复提交（`shutdown` 仅调用 1 次）、后台停服失败与 `TimeoutException` 均阻止退出并展示错误与重试入口、重试成功后 `_allowClose=true` 不再二次弹窗；切换数据目录在停服失败时留在当前会话并明确提示新默认目录已保存。
+  - `Mock-03`：验证配置页从 A 切 B 时立即禁用「保存全部配置」、A 延迟旧响应被忽略、B 读取失败展示「重新读取」重试、`A→B→A` 竞态屏蔽以及未保存表单切换确认框。
+  - `Mock-04`：验证备份页切换清空列表与禁用恢复/删除、删除确认框展示实例名与备份名、弹窗期间切换实例后取消本次提交（未发送 `backup-delete`）。
+  - `Mock-05`/`Mock-06`：验证模组市场切换项目、新建向导切换核心均立即清空版本列表并禁用安装；屏蔽旧项目/旧核心延迟返回且输入筛选词不回显旧版本。
+  - `Mock-07`：验证首次空实例 `[]` 渲染新建提示、断连错误卡片与「重试」恢复、轮询时实例未变保留下拉框展开状态、当前实例消失时解绑禁操作，以及后台任务取消提示「正在取消…」并在失败后恢复按钮与状态提示。
+- **Windows 启动入口与外观回归（`msl.bat --data ... desktop --selftest`）**：确认 `msl.bat` 拉起 WPF 与 Java Daemon、A→B 打开、`console -> network -> backups` 连切、回环探测与防串台以及 8 组配色对比度（全量 ≥ `4.69:1`）全部通过。
+- **未做真实物理输入/外网验证项**：真实操作系统原生右键托盘菜单物理点击、真实运行中的 Minecraft 服务端在安全退出时触发停服超时的长耗时等待、真实鼠标/键盘直接操作下系统级 `Win+Shift` 多缩放切换的肉眼复核。
+
+## PCL2 逐模块退场/入场与侧栏宽度缓动改造 · 2026-12-10
+
+- **构建**：`dotnet publish windows-ui/Msl.Desktop.csproj -c Release --no-self-contained -o ...` 零警告、零错误通过（注：因本地用户尚有 `MSL.Desktop.exe` 在运行，已先发布至独立验证目录完成全部实机与模拟验收；退出运行中的程序后可同步覆盖 `windows-ui/publish/`）。
+- **验证结果（`--acceptance`：15/15 通过；`--selftest`：全项通过）**：
+  - 新增 `Mock-08` 覆盖三大典型场景：
+    1. 设置页两分组（个性化 → Java 与数据目录）确认模块顺序与动效结束后 `Opacity = 1`、`TranslateTransform.Y = 0` 且释放全部时钟；
+    2. 15 个实例视口裁剪（`CollectVisibleRows` 仅入队视口内 `9/16` 个模块，视口外卡片不排队）及侧栏 `0 <-> 188 DIP` 平滑展开/收起（`Settings -> Wizard` 保持 `188 DIP` 不重收缩，`-> Instances` 收至 `Collapsed`）；
+    3. 控制台持续流式输出日志时连点「设置 → 新建与导入 → 实例」，旧页退场期间立即 `IsHitTestVisible = false` 防误触、最后点击目标生效、退场中断后正常恢复点击状态。
+  - 真实系统 125% / 150% DPI 物理显示器肉眼观感与关闭 Windows 系统动画开关后的手工点击仍待在桌面会话中直接复核。

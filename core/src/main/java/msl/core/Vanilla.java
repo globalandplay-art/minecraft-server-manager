@@ -20,6 +20,18 @@ public final class Vanilla implements ServerProvider {
         return versions;
     }
 
+    public List<Map<String, String>> versionCatalog() throws IOException, InterruptedException {
+        List<Map<String, String>> catalog = new ArrayList<>();
+        for (var item : manifest()) {
+            var entry = new LinkedHashMap<String, String>();
+            entry.put("id", item.required("id").asText());
+            entry.put("type", item.path("type").asText("release"));
+            entry.put("releaseTime", item.path("releaseTime").asText(""));
+            catalog.add(entry);
+        }
+        return catalog;
+    }
+
     @Override
     public Release download(String version) throws IOException, InterruptedException {
         var metadata = versionMetadata(version);

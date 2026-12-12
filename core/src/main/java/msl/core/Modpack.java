@@ -48,6 +48,7 @@ public final class Modpack {
         JsonNode index = readIndex(mrpack);
         Summary summary = summarize(index);
         String finalName = (name == null || name.isBlank()) ? summary.name() : name.trim();
+        Data.validateInstanceParams(finalName, port, memoryMiB);
         UUID id = UUID.randomUUID();
         Path stage = installation.prepareInstallStage(id, summary.provider(), finalName, summary.providerVersion(),
                 port, memoryMiB, java, acceptEula, (frac, stageText) -> {

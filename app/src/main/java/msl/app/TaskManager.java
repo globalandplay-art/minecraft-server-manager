@@ -32,22 +32,30 @@ final class TaskManager implements AutoCloseable {
     private static final class Entry {
         volatile Snapshot snapshot;
         volatile Future<?> future;
+        AutoCloseable cleanup;
         boolean started;
         boolean cancelRequested;
         boolean finished;
 
-        Entry(Snapshot snapshot) { this.snapshot = snapshot; }
+        Entry(Snapshot snapshot, AutoCloseable cleanup) {
+            this.snapshot = snapshot;
+            this.cleanup = cleanup;
+        }
     }
 
     Snapshot submit(String type, String title, Work work) {
-        return submitInternal(null, type, title, work);
+        return submitInternal(null, type, title, work, null);
+    }
+
+    Snapshot submit(String type, String title, Work work, AutoCloseable cleanup) {
+        return submitInternal(null, type, title, work, cleanup);
     }
 
     Snapshot submitUnique(String dedupKey, String type, String title, Work work) {
-        return submitInternal(dedupKey, type, title, work);
+        return submitInternal(dedupKey, type, title, work, null);
     }
 
-    private Snapshot submitInternal(String dedupKey, String type, String title, Work work) {
+    private Snapshot submitInternal(String dedupKey, String type, String title, Work work, AutoCloseable cleanup) {
         Entry entry;
         synchronized (submitLock) {
             if (dedupKey != null) {
@@ -55,6 +63,7 @@ final class TaskManager implements AutoCloseable {
                 if (existing != null) {
                     synchronized (existing) {
                         if (Set.of("QUEUED", "RUNNING").contains(existing.snapshot.state()) && !existing.cancelRequested) {
+                            closeQuietly(cleanup);
                             return existing.snapshot;
                         }
                     }
@@ -64,7 +73,7 @@ final class TaskManager implements AutoCloseable {
             String id = UUID.randomUUID().toString();
             String now = Instant.now().toString();
             var initial = new Snapshot(id, type, title, "QUEUED", 0.0, "排队中…", now, now, null, null);
-            entry = new Entry(initial);
+            entry = new Entry(initial, cleanup);
             tasks.put(id, entry);
             order.addFirst(id);
             if (dedupKey != null) {
@@ -72,27 +81,29 @@ final class TaskManager implements AutoCloseable {
             }
             trimHistory();
 
-            entry.future = executor.submit(() -> {
-                synchronized (entry) {
-                    if (entry.cancelRequested || Thread.currentThread().isInterrupted()) {
-                        updateLocked(entry, "CANCELLED", entry.snapshot.progress(), "任务已取消", null, "Cancelled");
-                        entry.finished = true;
-                        if (dedupKey != null) activeByKey.remove(dedupKey, entry);
-                        return;
-                    }
-                    entry.started = true;
-                    updateLocked(entry, "RUNNING", 0.02, "准备执行…", null, null);
-                }
-
-                try {
-                    Object outcome = work.run((progress, stage) -> {
-                        synchronized (entry) {
-                            if (entry.cancelRequested || entry.finished || Thread.currentThread().isInterrupted()) return;
-                            if (!"RUNNING".equals(entry.snapshot.state())) return;
-                            double clamped = progress < 0 ? -1.0 : Math.max(0.0, Math.min(1.0, progress));
-                            updateLocked(entry, "RUNNING", clamped, stage == null ? "" : stage, null, null);
+            try {
+                entry.future = executor.submit(() -> {
+                    synchronized (entry) {
+                        if (entry.cancelRequested || Thread.currentThread().isInterrupted()) {
+                            updateLocked(entry, "CANCELLED", entry.snapshot.progress(), "任务已取消", null, "Cancelled");
+                            entry.finished = true;
+                            releaseCleanupLocked(entry);
+                            if (dedupKey != null) activeByKey.remove(dedupKey, entry);
+                            return;
                         }
-                    });
+                        entry.started = true;
+                        updateLocked(entry, "RUNNING", 0.02, "准备执行…", null, null);
+                    }
+
+                    try {
+                        Object outcome = work.run((progress, stage) -> {
+                            synchronized (entry) {
+                                if (entry.cancelRequested || entry.finished || Thread.currentThread().isInterrupted()) return;
+                                if (!"RUNNING".equals(entry.snapshot.state())) return;
+                                double clamped = progress < 0 ? -1.0 : Math.max(0.0, Math.min(1.0, progress));
+                                updateLocked(entry, "RUNNING", clamped, stage == null ? "" : stage, null, null);
+                            }
+                        });
                     synchronized (entry) {
                         // Once work returned without throwing InterruptedException, its disk mutation has already committed.
                         // Report SUCCEEDED so UI never claims CANCELLED over a completed on-disk result.
@@ -116,13 +127,25 @@ final class TaskManager implements AutoCloseable {
                         }
                         entry.finished = true;
                     }
-                } finally {
-                    if (dedupKey != null) {
-                        activeByKey.remove(dedupKey, entry);
+                    } finally {
+                        synchronized (entry) {
+                            releaseCleanupLocked(entry);
+                        }
+                        if (dedupKey != null) {
+                            activeByKey.remove(dedupKey, entry);
+                        }
+                        trimHistory();
                     }
-                    trimHistory();
+                });
+            } catch (RuntimeException | Error submitErr) {
+                synchronized (entry) {
+                    releaseCleanupLocked(entry);
+                    updateLocked(entry, "FAILED", 0.0, "提交失败", null, submitErr.getMessage());
+                    entry.finished = true;
                 }
-            });
+                if (dedupKey != null) activeByKey.remove(dedupKey, entry);
+                throw submitErr;
+            }
             return entry.snapshot;
         }
     }
@@ -158,11 +181,25 @@ final class TaskManager implements AutoCloseable {
             if (!entry.started) {
                 updateLocked(entry, "CANCELLED", entry.snapshot.progress(), "任务已取消", null, "Cancelled");
                 entry.finished = true;
+                releaseCleanupLocked(entry);
             } else if (!"CANCELLING".equals(st)) {
                 updateLocked(entry, "CANCELLING", entry.snapshot.progress(), "正在取消…", null, null);
             }
             return entry.snapshot;
         }
+    }
+
+    private static void releaseCleanupLocked(Entry entry) {
+        AutoCloseable cleanup = entry.cleanup;
+        entry.cleanup = null;
+        closeQuietly(cleanup);
+    }
+
+    private static void closeQuietly(AutoCloseable cleanup) {
+        if (cleanup == null) return;
+        try {
+            cleanup.close();
+        } catch (Exception ignored) {}
     }
 
     private void updateLocked(Entry entry, String state, double progress, String stage, JsonNode result, String error) {

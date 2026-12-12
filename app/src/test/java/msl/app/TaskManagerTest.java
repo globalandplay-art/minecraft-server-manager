@@ -1,13 +1,123 @@
 package msl.app;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import msl.core.Data;
+import java.io.IOException;
+import java.nio.file.*;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TaskManagerTest {
+    @TempDir Path temp;
+
+    @Test void issue3_queuedAndRunningRestoreCancellationReleasesProtectionAccurately() throws Exception {
+        var data = new Data(temp.resolve("issue3-restore-lock"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Path world = Files.createDirectories(server.resolve("world"));
+        Files.writeString(world.resolve("level.dat"), "v1");
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "LockSrv", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+
+        var b1 = Backups.create(data, id, "b1", null);
+        var b2 = Backups.create(data, id, "b2", null);
+
+        // Scenario 1: Saturate all 3 TaskManager workers, enqueue restore as QUEUED, cancel it -> delete must succeed immediately
+        try (var manager = new TaskManager()) {
+            var workersBusy = new CountDownLatch(3);
+            var releaseWorkers = new CountDownLatch(1);
+            for (int i = 0; i < 3; i++) {
+                manager.submit("blocker", "Blocker " + i, r -> {
+                    workersBusy.countDown();
+                    releaseWorkers.await(10, TimeUnit.SECONDS);
+                    return "ok";
+                });
+            }
+            assertTrue(workersBusy.await(5, TimeUnit.SECONDS));
+
+            var guard = Backups.acquireRestoreProtection(data, id, b1.file());
+            var queuedTask = manager.submit("restore", "恢复备份 LockSrv", reporter -> {
+                try {
+                    return Backups.restoreWithProtectionHeld(data, id, b1.file(), reporter);
+                } finally {
+                    guard.close();
+                }
+            }, guard);
+            assertEquals("QUEUED", manager.get(queuedTask.id()).state());
+
+            var cancelled = manager.cancel(queuedTask.id());
+            assertEquals("CANCELLED", cancelled.state());
+
+            // Must be deletable immediately without restarting TaskManager/Daemon!
+            Backups.delete(data, id, b1.file());
+            releaseWorkers.countDown();
+        }
+
+        // Scenario 2 & 3: Running cancel keeps protection until cleanup finishes + refcount across 2 tasks on b2
+        try (var manager = new TaskManager()) {
+            var runningStarted = new CountDownLatch(1);
+            var cleanupFinished = new CountDownLatch(1);
+            var allowCleanupFinish = new CountDownLatch(1);
+
+            var gRunning = Backups.acquireRestoreProtection(data, id, b2.file());
+            var gSecond = Backups.acquireRestoreProtection(data, id, b2.file());
+
+            var runningTask = manager.submit("restore", "恢复运行中", reporter -> {
+                runningStarted.countDown();
+                try {
+                    Thread.sleep(5000);
+                } catch (InterruptedException ie) {
+                    // Simulate rollback/cleanup work still running after interrupt before rethrowing
+                    assertTrue(allowCleanupFinish.await(5, TimeUnit.SECONDS));
+                    Thread.currentThread().interrupt();
+                    throw ie;
+                } finally {
+                    cleanupFinished.countDown();
+                }
+                return "rolled-back";
+            }, gRunning);
+            assertTrue(runningStarted.await(5, TimeUnit.SECONDS));
+
+            // Wait until running task is RUNNING before cancelling
+            for (int i = 0; i < 50; i++) {
+                if ("RUNNING".equals(manager.get(runningTask.id()).state())) break;
+                Thread.sleep(20);
+            }
+
+            var cancellingSnap = manager.cancel(runningTask.id());
+            assertEquals("CANCELLING", cancellingSnap.state());
+
+            // While rollback/cleanup has not finished yet, delete must STILL be rejected
+            assertThrows(IOException.class, () -> Backups.delete(data, id, b2.file()));
+
+            // Let rollback/cleanup finish -> runningTask releases gRunning, but gSecond STILL protects b2
+            allowCleanupFinish.countDown();
+            assertTrue(cleanupFinished.await(5, TimeUnit.SECONDS));
+            for (int i = 0; i < 50; i++) {
+                if ("CANCELLED".equals(manager.get(runningTask.id()).state())) break;
+                Thread.sleep(20);
+            }
+            assertThrows(IOException.class, () -> Backups.delete(data, id, b2.file()),
+                    "Second holder must still keep archive protected after first task cancels");
+
+            // Idempotent double-close on gRunning must NOT release gSecond!
+            gRunning.close();
+            assertThrows(IOException.class, () -> Backups.delete(data, id, b2.file()),
+                    "Idempotent guard close must not decrement another holder's refcount");
+
+            // Releasing second holder now allows delete
+            gSecond.close();
+            Backups.delete(data, id, b2.file());
+        }
+    }
+
     @Test void p2_trimHistorySkipsActiveTasksAndBoundsTerminalHistory() throws Exception {
         try (var manager = new TaskManager()) {
             var activeStarted = new CountDownLatch(1);

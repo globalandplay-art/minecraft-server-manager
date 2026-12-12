@@ -39,15 +39,26 @@ public final class Data {
             var entry = AclEntry.newBuilder().setType(AclEntryType.ALLOW)
                     .setPrincipal(acl.getOwner()).setPermissions(EnumSet.allOf(AclEntryPermission.class))
                     .setFlags(AclEntryFlag.DIRECTORY_INHERIT, AclEntryFlag.FILE_INHERIT).build();
-            if (!existing) acl.setAcl(List.of(entry));
-            else {
+            if (!existing) {
+                acl.setAcl(List.of(entry));
+            } else {
+                boolean needsTighten = false;
                 for (var rule : acl.getAcl()) {
                     String principal = rule.principal().getName();
                     boolean localSystem = principal.equalsIgnoreCase("NT AUTHORITY\\SYSTEM");
                     boolean administrators = principal.equalsIgnoreCase("BUILTIN\\Administrators");
                     if (rule.type() == AclEntryType.ALLOW && !rule.principal().equals(acl.getOwner())
                             && !localSystem && !administrators) {
-                        throw new IOException("Data directory must have a private Windows ACL: " + path);
+                        needsTighten = true;
+                        break;
+                    }
+                }
+                if (needsTighten) {
+                    // Tighten inherited Windows permissions when the directory is owned by the current user.
+                    try {
+                        acl.setAcl(List.of(entry));
+                    } catch (IOException e) {
+                        throw new IOException("Data directory must have a private Windows ACL: " + path, e);
                     }
                 }
             }
@@ -105,14 +116,18 @@ public final class Data {
         }
     }
 
+    public static void validateInstanceParams(String name, int port, int memoryMiB) {
+        if (name == null || name.isBlank() || name.length() > 100 || name.codePoints().anyMatch(Character::isISOControl))
+            throw new IllegalArgumentException("Invalid instance name (must be 1-100 non-control characters)");
+        if (port < 1024 || port > 65535 || memoryMiB < 512 || memoryMiB > 65536)
+            throw new IllegalArgumentException("Port must be 1024–65535 and memory 512–65536 MiB");
+    }
+
     public record Instance(UUID id, String name, String provider, String version, int javaMajor,
                            String javaExecutable, int port, int memoryMiB) {
         public Instance {
             Objects.requireNonNull(id);
-            if (name == null || name.isBlank() || name.length() > 100 || name.codePoints().anyMatch(Character::isISOControl))
-                throw new IllegalArgumentException("Invalid instance name");
-            if (port < 1024 || port > 65535 || memoryMiB < 512 || memoryMiB > 65536)
-                throw new IllegalArgumentException("Port must be 1024–65535 and memory 512–65536 MiB");
+            validateInstanceParams(name, port, memoryMiB);
         }
     }
 }

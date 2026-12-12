@@ -7,8 +7,7 @@
 | [Gradle 8.14.3](https://gradle.org/releases/) | Apache-2.0 | Wrapper 与构建，发行包 SHA-256 校验 |
 | [Jackson 2.21.4](https://github.com/FasterXML/jackson) | Apache-2.0 | 本地 JSON 和官方元数据 |
 | [Commons Compress 1.28.0](https://commons.apache.org/proper/commons-compress/) | Apache-2.0 | Temurin TAR / ZIP 读取，路径与扩容限制 |
-| [FlatLaf 3.7.1](https://github.com/JFormDesigner/FlatLaf) | Apache-2.0 | Swing 主题 |
-| [MigLayout 11.4.2](https://github.com/mikaelgrev/miglayout) | BSD-3-Clause | Swing 布局 |
+| [.NET 8 Windows Desktop (WPF)](https://dotnet.microsoft.com/) | MIT | Windows 原生桌面前端（`windows-ui` -> `MSL.Desktop.exe`，复用本机或随包运行时） |
 | [JUnit 5.13.4](https://github.com/junit-team/junit5) | EPL-2.0 | 自动化测试 |
 | [Temurin](https://adoptium.net/temurin/) | GPL-2.0 with Classpath Exception，随发行包附各组件声明 | 按需下载 JRE，不随 MSL 分发 |
 | [Fabric Installer 1.1.2](https://github.com/FabricMC/fabric-installer) | Apache-2.0 | 校验后在安装暂存目录运行官方安装器 |

@@ -41,4 +41,24 @@ class LocalRpcTest {
             assertEquals(1, LocalRpc.call(endpoint, List.of("ping"), 2000).asInt());
         }
     }
+
+    @Test void daemonRejectsInvalidMrpackRpcParamsEvenWhenUiBypassed() throws Exception {
+        var data = new msl.core.Data(temp.resolve("rpc-mrpack-bounds"));
+        var daemon = new Daemon(data);
+        String pack = temp.resolve("unused.mrpack").toString();
+
+        for (List<String> invalidArgs : List.of(
+                List.of("import-mrpack-async", pack, "BadLowPort", "1023", "512", "auto", "--accept-eula"),
+                List.of("import-mrpack-async", pack, "BadHighPort", "65536", "512", "auto", "--accept-eula"),
+                List.of("import-mrpack-async", pack, "BadLowMem", "1024", "511", "auto", "--accept-eula"),
+                List.of("import-mrpack-async", pack, "BadHighMem", "1024", "65537", "auto", "--accept-eula"),
+                List.of("import-mrpack-async", pack, "", "25565", "1024", "auto", "--accept-eula"),
+                List.of("import-mrpack-async", pack, "BadNaNPort", "abc", "1024", "auto", "--accept-eula"),
+                List.of("import-mrpack-async", pack, "BadNaNMem", "25565", "xyz", "auto", "--accept-eula"),
+                List.of("import-mrpack-async", pack, "BadEmptyPort", "", "1024", "auto", "--accept-eula")
+        )) {
+            assertThrows(java.io.IOException.class, () -> daemon.handle(invalidArgs),
+                    "Daemon must reject bypassed invalid params: " + invalidArgs);
+        }
+    }
 }
