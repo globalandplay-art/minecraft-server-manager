@@ -2,11 +2,12 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ScrollViewer VerticalScrollBarVisibility="Visible">
-        <Grid Margin="0,2,0,12">
+        <Grid Margin="0,2,0,12" SizeChanged="NetworkLayoutChanged">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="16"/>
-                <ColumnDefinition Width="340"/>
+                <ColumnDefinition x:Name="PanelGap" Width="16"/>
+                <ColumnDefinition x:Name="ProbeColumn" Width="340"/>
             </Grid.ColumnDefinitions>
 
             <!-- Left Column: Configuration Mode Selection -->
@@ -85,30 +86,82 @@
                     <Border x:Name="SakuraPanel" Style="{StaticResource MslCard}" Visibility="Collapsed">
                         <StackPanel>
                             <TextBlock Text="SakuraFrp" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
-                            <TextBlock Text="凭据加密保存在本地私有目录，不会写入日志。"
+                            <TextBlock Text="填写口令可加密保存密钥。仅查询时可留空。"
                                        Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
                             <TextBlock Text="访问密钥" Style="{StaticResource MutedText}" Margin="0,0,0,4"/>
-                            <PasswordBox x:Name="SakuraKeyBox" Margin="0,0,0,8"/>
+                            <PasswordBox x:Name="SakuraKeyBox" PasswordChanged="CredentialsChanged" Margin="0,0,0,8"/>
                             <TextBlock Text="本地解锁口令（至少 12 位）" Style="{StaticResource MutedText}" Margin="0,0,0,4"/>
-                            <PasswordBox x:Name="VaultPwdBox" Margin="0,0,0,10"/>
+                            <PasswordBox x:Name="VaultPwdBox" PasswordChanged="CredentialsChanged" Margin="0,0,0,10"/>
 
                             <WrapPanel Margin="0,0,0,10">
-                                <Button Content="查询并保存" Margin="0,0,8,6" Click="SakuraQuerySave_Click"/>
-                                <Button Content="解锁查询" Margin="0,0,8,6" Click="SakuraUnlock_Click"/>
+                                <Button x:Name="FrpQuery" IsEnabled="False" Content="查询并保存" Margin="0,0,8,6" Click="SakuraQuerySave_Click"/>
+                                <Button x:Name="FrpUnlock" IsEnabled="False" Content="解锁查询" Margin="0,0,8,6" Click="SakuraUnlock_Click"/>
                                 <Button x:Name="SakuraInstallBtn" Content="部署客户端" Margin="0,0,8,6" Click="SakuraInstallClient_Click"/>
-                                <Button Content="清除凭据" Style="{StaticResource DangerButton}" Margin="0,0,8,6" Click="SakuraClearVault_Click"/>
+                                <Button x:Name="FrpClear" IsEnabled="False" Content="清除凭据" Style="{StaticResource DangerButton}" Margin="0,0,8,6" Click="SakuraClearVault_Click"/>
                             </WrapPanel>
 
-                            <TextBlock x:Name="SakuraBindingText" Text="当前绑定：无" Style="{StaticResource MutedText}" Margin="0,0,0,6"/>
-                            <ListBox x:Name="TunnelListBox" Height="120" Margin="0,0,0,10"/>
-
+                            <WrapPanel Margin="0,4,0,8">
+                                <TextBlock x:Name="TargetLabel" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                <Button Content="前往管理隧道" Style="{StaticResource GhostButton}" Click="ManageTunnels" ToolTip="在浏览器中打开 SakuraFrp 管理面板"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="SakuraBindingText" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+                            <ListBox x:Name="TunnelListBox" MaxHeight="236" Margin="0,8,0,4" SelectionChanged="TunnelChanged"
+                                     AutomationProperties.Name="SakuraFrp 隧道" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     Background="Transparent" BorderThickness="0" Visibility="Collapsed">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="ToolTip" Value="{Binding Detail}"/>
+                                        <Setter Property="ToolTipService.Placement" Value="Mouse"/>
+                                        <Setter Property="AutomationProperties.Name" Value="{Binding Detail}"/>
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Grid Background="Transparent" Margin="0,2" MouseMove="TrackLight" MouseLeave="HideLight">
+                                                        <Border x:Name="Tile" CornerRadius="4" Background="{DynamicResource Msl.SurfaceBg}"
+                                                                BorderBrush="{DynamicResource Msl.BorderSubtle}" BorderThickness="1"/>
+                                                        <Border x:Name="Glow" IsHitTestVisible="False" Background="{DynamicResource Msl.AccentBright}" CornerRadius="4" Opacity="0"/>
+                                                        <Grid Margin="12,8">
+                                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                            <StackPanel VerticalAlignment="Center">
+                                                                <TextBlock x:Name="Title" Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Msl.TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                                                <TextBlock Text="{Binding Route}" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+                                                            </StackPanel>
+                                                            <Border x:Name="Badge" Grid.Column="1" Background="{DynamicResource Msl.WarningBg}" CornerRadius="4" Padding="6,3" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                                <TextBlock x:Name="BadgeText" Text="{Binding Label}" Foreground="{DynamicResource Msl.WarningFg}" Style="{StaticResource MutedText}"/>
+                                                            </Border>
+                                                        </Grid>
+                                                    </Grid>
+                                                    <ControlTemplate.Triggers>
+                                                        <DataTrigger Binding="{Binding Compatible}" Value="True">
+                                                            <Setter TargetName="Badge" Property="Background" Value="{DynamicResource Msl.SuccessBg}"/>
+                                                            <Setter TargetName="BadgeText" Property="Foreground" Value="{DynamicResource Msl.SuccessFg}"/>
+                                                        </DataTrigger>
+                                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="{DynamicResource Msl.InputHoverBg}"/></Trigger>
+                                                        <Trigger Property="IsSelected" Value="True">
+                                                            <Setter TargetName="Tile" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
+                                                            <Setter TargetName="Title" Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
+                                                            <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Msl.AccentBright}"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/></Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                            </ListBox>
+                            <TextBlock x:Name="TunnelHint" TextWrapping="Wrap" Style="{StaticResource MutedText}" Margin="0,4,0,12" AutomationProperties.LiveSetting="Polite"/>
                             <WrapPanel Margin="0,0,0,8">
-                                <Button Content="绑定隧道" Margin="0,0,8,6" Click="SakuraBind_Click"/>
-                                <Button Content="解除绑定" Margin="0,0,8,6" Click="SakuraUnbind_Click"/>
-                                <Button Content="启动穿透" Style="{StaticResource PrimaryButton}" Margin="0,0,8,6" Click="SakuraArm_Click"/>
-                                <Button Content="停止穿透" Margin="0,0,8,6" Click="SakuraStop_Click"/>
+                                <Button x:Name="FrpBind" IsEnabled="False" Content="绑定隧道" Margin="0,0,8,6" Click="SakuraBind_Click"/>
+                                <Button x:Name="FrpUnbind" IsEnabled="False" Content="解除绑定" Margin="0,0,8,6" Click="SakuraUnbind_Click"/>
+                                <Button x:Name="FrpArm" IsEnabled="False" Content="启动穿透" Style="{StaticResource PrimaryButton}" Margin="0,0,8,6" Click="SakuraArm_Click"/>
+                                <Button x:Name="FrpStop" IsEnabled="False" Content="停止穿透" Margin="0,0,8,6" Click="SakuraStop_Click"/>
                             </WrapPanel>
-                            <TextBlock x:Name="SakuraStatusText" Text="客户端状态：已停止" Style="{StaticResource MutedText}"/>
+                            <WrapPanel>
+                                <TextBlock x:Name="SakuraStatusText" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0" Style="{StaticResource MutedText}"/>
+                                <Button Content="刷新状态" Style="{StaticResource GhostButton}" Click="RetryStatus"/>
+                            </WrapPanel>
                         </StackPanel>
                     </Border>
                 </Grid>

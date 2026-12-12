@@ -1123,7 +1123,7 @@ public static class AcceptanceSuite
 
                 var netView = FindAll<NetworkView>(w.WorkspacePageView).FirstOrDefault()!;
                 var sakuraStatusText = FindByName<TextBlock>(netView, "SakuraStatusText")!;
-                bool aRunningOk = sakuraStatusText.Text == "客户端状态：RUNNING";
+                bool aRunningOk = sakuraStatusText.Text == "客户端状态：运行中";
 
                 // Switch to B while B's sakura-status is pending -> immediately shows "正在查询…"
                 tcsSakuraB = new TaskCompletionSource<JsonNode?>();
@@ -1135,7 +1135,7 @@ public static class AcceptanceSuite
                 tcsSakuraB.SetException(new InvalidOperationException("守护进程超时"));
                 await Task.Delay(80);
                 await FlushUiAsync();
-                bool errorShowsUnknown = sakuraStatusText.Text.Contains("状态未知") && sakuraStatusText.Text.Contains("守护进程超时");
+                bool errorShowsUnknown = sakuraStatusText.Text.Contains("状态未知") && !sakuraStatusText.Text.Contains("守护进程超时");
 
                 // Concurrent sakura-status on A: older call resolves AFTER newer call -> newer wins
                 tcsSakuraB = null;
@@ -1153,7 +1153,8 @@ public static class AcceptanceSuite
                 oldCall.SetResult(new JsonObject { ["client"] = "RUNNING" });
                 await tOld;
                 await FlushUiAsync();
-                bool newestSakuraWon = sakuraStatusText.Text == "客户端状态：STOPPED";
+                bool newestSakuraWon = sakuraStatusText.Text == "客户端状态：已停止";
+                netView.CheckTunnelSelection();
 
                 // TaskItem CANCELLING -> renders disabled "正在取消…" button, then becomes inactive on CANCELLED
                 await w.PollTasksAsync();

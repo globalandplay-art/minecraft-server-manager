@@ -440,18 +440,20 @@ final class Daemon {
                 if (args.size() != 3) throw new IOException("Expected an unlocked SakuraFrp key");
                 UUID id = id(args);
                 data.require(id);
-                var binding = Data.read(data.instance(id).resolve("tunnel-binding.json"), JsonNode.class);
-                if (!"SakuraFrp".equals(binding.path("provider").asText()))
-                    throw new IOException("Bind a SakuraFrp tunnel first");
+                var binding = tunnelBinding(id);
+                if (binding == null || !"SakuraFrp".equals(binding.path("provider").asText())
+                        || !binding.path("id").asText().matches("[0-9]+"))
+                    throw new IOException("请先绑定有效的 SakuraFrp 隧道");
                 yield control(id, List.of("sakura-arm", binding.path("id").asText(), args.get(2)), 10_000);
             }
             case "sakura-arm-vault" -> {
                 if (args.size() != 3) throw new IOException("Expected instance UUID and vault password");
                 UUID id = id(args);
                 data.require(id);
-                var binding = Data.read(data.instance(id).resolve("tunnel-binding.json"), JsonNode.class);
-                if (!"SakuraFrp".equals(binding.path("provider").asText()))
-                    throw new IOException("Bind a SakuraFrp tunnel first");
+                var binding = tunnelBinding(id);
+                if (binding == null || !"SakuraFrp".equals(binding.path("provider").asText())
+                        || !binding.path("id").asText().matches("[0-9]+"))
+                    throw new IOException("请先绑定有效的 SakuraFrp 隧道");
                 char[] pwd = args.get(2).toCharArray();
                 char[] key = null;
                 try {
