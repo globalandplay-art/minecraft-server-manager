@@ -63,7 +63,22 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Build and test universal JAR
-        run: ./gradlew --no-daemon clean build
+        run: |
+          ./gradlew --no-daemon clean build
+          if jar tf app/build/libs/MSL.jar | grep -Eq '^(javafx/|msl/app/ui/)'; then
+            echo "Unexpected legacy UI classes found in MSL.jar" >&2
+            exit 1
+          fi
+
+      - name: Upload Java test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-java-test-reports
+          if-no-files-found: ignore
+          path: |
+            core/build/test-results/test/
+            app/build/test-results/test/
 
       - name: Publish Windows x64 WPF desktop app
         shell: bash
@@ -89,7 +104,14 @@ jobs:
             'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip'
           mkdir -p release-assets
           cp app/build/libs/MSL.jar release-assets/
-          packaging/windows/build.sh "$RUNNER_TEMP/msl-jre.zip" "$PWD/release-assets/MSL-Windows-x64-Setup.exe" "$RUNNER_TEMP/msl-desktop"
+          APP_VERSION="${RELEASE_TAG#v}" packaging/windows/build.sh "$RUNNER_TEMP/msl-jre.zip" "$PWD/release-assets/MSL-Windows-x64-Setup.exe" "$RUNNER_TEMP/msl-desktop"
+          # Reserved optional Windows Authenticode signing hook (e.g., SignPath Foundation).
+          # Never uses self-signed/fake certificates and never blocks unsigned builds.
+          SIGNING_STATUS="UNSIGNED (no trusted Authenticode code-signing certificate configured)"
+          if [[ -n "${SIGNPATH_API_TOKEN:-}" && -n "${SIGNPATH_ORGANIZATION_ID:-}" ]]; then
+            SIGNING_STATUS="SIGNING_HOOK_CONFIGURED_PENDING_INTEGRATION"
+          fi
+          echo "SIGNING_STATUS=$SIGNING_STATUS" >> "$GITHUB_ENV"
           cd release-assets
           sha256sum MSL-Windows-x64-Setup.exe > MSL-Windows-x64-Setup.exe.sha256
           zip -0 MSL-Windows-x64.zip MSL-Windows-x64-Setup.exe MSL-Windows-x64-Setup.exe.sha256
@@ -106,9 +128,10 @@ jobs:
           options=()
           if [[ "$RELEASE_TAG" == *-* ]]; then options+=(--prerelease); fi
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then options+=(--verify-tag); fi
-          cat > "$RUNNER_TEMP/msl-notes.md" <<'NOTES'
-          MSL universal Java 21 JAR and Windows x64 installer. The installer includes Temurin Java 21.
-          Download and extract the ZIP, then run the installer. This is an unsigned installer.
+          cat > "$RUNNER_TEMP/msl-notes.md" <<NOTES
+          MSL universal Java 21 JAR and Windows x64 installer. The installer includes Temurin Java 21 and the self-contained .NET 8 WPF desktop app.
+          Download and extract the ZIP, then run the installer.
+          Code signing status: ${SIGNING_STATUS}. Windows SmartScreen warnings are expected until a trusted Authenticode certificate (e.g., SignPath Foundation) is configured.
           See SHA256SUMS.txt for the published file checksums.
           NOTES
           gh release create "$RELEASE_TAG" release-assets/MSL.jar release-assets/MSL-Windows-x64.zip \

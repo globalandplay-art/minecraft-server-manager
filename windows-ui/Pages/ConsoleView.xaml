@@ -26,14 +26,16 @@
                 <ComboBoxItem Content="仅 ERROR"/>
             </ComboBox>
             <CheckBox x:Name="AutoScrollCheck" Grid.Column="2" Content="自动滚底" IsChecked="True" Margin="0,0,10,0"/>
-            <Button Grid.Column="3" Content="清空视图" Style="{StaticResource GhostButton}" Click="Clear_Click"/>
+            <Button Grid.Column="3" Content="清空视图" Style="{StaticResource GhostButton}" Click="Clear_Click"
+                    ToolTip="仅清空当前视图，不删除日志文件"/>
         </Grid>
 
-        <!-- Group 2: Console Log Output (#343D4A dark background + dark hover/selected row states, Req #2) -->
+        <!-- Group 2: Console Log Output -->
         <Border x:Name="BodyGroup" Grid.Row="1" Background="{DynamicResource Msl.ConsoleBg}"
-                BorderBrush="{DynamicResource Msl.BorderSubtle}" BorderThickness="1" CornerRadius="9" Padding="6">
+                BorderBrush="{DynamicResource Msl.BorderSubtle}" BorderThickness="1"
+                CornerRadius="{DynamicResource Msl.CardCornerRadius}" Padding="6">
             <ListBox x:Name="LogListBox" Background="Transparent" BorderThickness="0"
-                     FontFamily="Cascadia Mono, Consolas" FontSize="12.5"
+                     FontFamily="Cascadia Mono, Consolas" FontSize="13"
                      ScrollViewer.HorizontalScrollBarVisibility="Auto">
                 <ListBox.ItemContainerStyle>
                     <Style TargetType="ListBoxItem">
@@ -88,7 +90,7 @@
             <TextBox x:Name="CommandBox" Grid.Column="0" Margin="0,0,10,0"
                      PreviewKeyDown="CommandBox_KeyDown"
                      ToolTip="输入服务端命令（无需斜杠），回车发送，↑↓ 切换历史"/>
-            <Button Grid.Column="1" Content="发送指令" Style="{StaticResource PrimaryButton}" Click="Send_Click"/>
+            <Button Grid.Column="1" Content="发送" Style="{StaticResource PrimaryButton}" Click="Send_Click"/>
         </Grid>
     </Grid>
 </UserControl>

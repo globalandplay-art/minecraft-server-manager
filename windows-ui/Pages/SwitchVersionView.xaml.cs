@@ -271,8 +271,8 @@ public partial class SwitchVersionView : UserControl
         grid.Children.Add(icon);
 
         var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        textStack.Children.Add(new TextBlock { Text = entry.Id, FontSize = 13.5, FontWeight = FontWeights.SemiBold });
-        textStack.Children.Add(new TextBlock { Text = entry.DateText, FontSize = 11.5, Style = (Style)FindResource("MutedText"), Margin = new Thickness(0, 1, 0, 0) });
+        textStack.Children.Add(new TextBlock { Text = entry.Id, FontSize = 13, FontWeight = FontWeights.SemiBold });
+        textStack.Children.Add(new TextBlock { Text = entry.DateText, FontSize = 12, Style = (Style)FindResource("MutedText"), Margin = new Thickness(0, 1, 0, 0) });
         Grid.SetColumn(textStack, 1);
         grid.Children.Add(textStack);
 
@@ -329,7 +329,7 @@ public partial class SwitchVersionView : UserControl
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var nameBlock = new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            var nameBlock = new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(nameBlock, 0);
             grid.Children.Add(nameBlock);
 
@@ -337,7 +337,7 @@ public partial class SwitchVersionView : UserControl
             Grid.SetColumn(statusBlock, 1);
             grid.Children.Add(statusBlock);
 
-            var arrowBlock = new TextBlock { Text = core == "vanilla" ? "✓" : ">", Style = (Style)FindResource("MutedText"), FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            var arrowBlock = new TextBlock { Text = core == "vanilla" ? "✓" : ">", Style = (Style)FindResource("MutedText"), FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(arrowBlock, 2);
             grid.Children.Add(arrowBlock);
 

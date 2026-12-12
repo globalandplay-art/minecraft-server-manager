@@ -30,8 +30,8 @@ public static class StatusBadgeHelper
         var label = new TextBlock
         {
             Text = text,
-            FontSize = 11.5,
-            FontWeight = FontWeights.SemiBold,
+            FontSize = 12,
+            FontWeight = FontWeights.Normal,
             VerticalAlignment = VerticalAlignment.Center
         };
         label.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
@@ -39,8 +39,8 @@ public static class StatusBadgeHelper
 
         var border = new Border
         {
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(9, 3, 9, 3),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(8, 2, 8, 2),
             Child = sp
         };
         border.SetResourceReference(Border.BackgroundProperty, bgKey);
@@ -575,31 +575,32 @@ public static class OverlayHelper
             MinWidth = 360,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(22),
+            Padding = new Thickness(20),
             RenderTransform = new TranslateTransform()
         };
+        card.SetResourceReference(Border.CornerRadiusProperty, "Msl.CardCornerRadius");
         card.SetResourceReference(Border.BackgroundProperty, "Msl.CardBg");
         card.SetResourceReference(Border.BorderBrushProperty, "Msl.TintBorder");
+        card.SetResourceReference(Border.EffectProperty, "Msl.CardShadowEffect");
         card.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Msl.TextPrimary");
         KeyboardNavigation.SetTabNavigation(card, KeyboardNavigationMode.Cycle);
         KeyboardNavigation.SetControlTabNavigation(card, KeyboardNavigationMode.Cycle);
 
         var stack = new StackPanel();
-        var titleBlock = new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10) };
-        var bodyBlock = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+        var titleBlock = new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 10) };
+        var bodyBlock = new TextBlock { Text = message, FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
         bodyBlock.SetResourceReference(TextBlock.ForegroundProperty, "Msl.TextSecondary");
 
         var errorBorder = new Border
         {
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(10, 7, 10, 7),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(10, 6, 10, 6),
             Margin = new Thickness(0, 0, 0, 14),
             Visibility = Visibility.Collapsed
         };
         errorBorder.SetResourceReference(Border.BackgroundProperty, "Msl.ErrorBg");
-        var errorBlock = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, FontSize = 12.5 };
+        var errorBlock = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, FontSize = 12 };
         errorBlock.SetResourceReference(TextBlock.ForegroundProperty, "Msl.ErrorFg");
         errorBorder.Child = errorBlock;
 
@@ -655,5 +656,102 @@ public static class OverlayHelper
         Services.UiMotion.PlayDropIn(card);
         overlayHost.Dispatcher.BeginInvoke(() => cancelBtn.Focus(), System.Windows.Threading.DispatcherPriority.Input);
         return session;
+    }
+
+    public static void ShowInputDialog(
+        Grid overlayHost,
+        string title,
+        string prompt,
+        string placeholder,
+        string confirmLabel,
+        Action<string> onConfirm,
+        Action? onCancel = null)
+    {
+        var previousFocus = Keyboard.FocusedElement;
+        var backdrop = new Grid { Focusable = false };
+        backdrop.SetResourceReference(Panel.BackgroundProperty, "Msl.ModalBackdrop");
+
+        var card = new Border
+        {
+            MaxWidth = 440,
+            MinWidth = 360,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(20),
+            RenderTransform = new TranslateTransform()
+        };
+        card.SetResourceReference(Border.CornerRadiusProperty, "Msl.CardCornerRadius");
+        card.SetResourceReference(Border.BackgroundProperty, "Msl.CardBg");
+        card.SetResourceReference(Border.BorderBrushProperty, "Msl.TintBorder");
+        card.SetResourceReference(Border.EffectProperty, "Msl.CardShadowEffect");
+        card.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Msl.TextPrimary");
+        KeyboardNavigation.SetTabNavigation(card, KeyboardNavigationMode.Cycle);
+
+        var stack = new StackPanel();
+        var titleBlock = new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) };
+        var promptBlock = new TextBlock { Text = prompt, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
+        promptBlock.SetResourceReference(TextBlock.ForegroundProperty, "Msl.TextMuted");
+
+        var inputBox = new TextBox { Margin = new Thickness(0, 0, 0, 16), ToolTip = placeholder };
+
+        var cancelBtn = new Button { Content = "取消", Margin = new Thickness(0, 0, 8, 0) };
+        if (Application.Current.TryFindResource("GhostButton") is Style gs) cancelBtn.Style = gs;
+
+        var okBtn = new Button { Content = confirmLabel };
+        if (Application.Current.TryFindResource("PrimaryButton") is Style ps) okBtn.Style = ps;
+
+        bool closed = false;
+        void Close(bool restore)
+        {
+            if (closed) return;
+            closed = true;
+            overlayHost.Children.Remove(backdrop);
+            if (restore && previousFocus != null)
+            {
+                overlayHost.Dispatcher.BeginInvoke(() => Keyboard.Focus(previousFocus),
+                    System.Windows.Threading.DispatcherPriority.Input);
+            }
+        }
+
+        void Submit()
+        {
+            string val = inputBox.Text.Trim();
+            Close(false);
+            onConfirm(val);
+        }
+
+        cancelBtn.Click += (_, _) => { Close(true); onCancel?.Invoke(); };
+        okBtn.Click += (_, _) => Submit();
+        backdrop.MouseLeftButtonDown += (s, e) => { if (e.Source == backdrop) { Close(true); onCancel?.Invoke(); } };
+        card.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                Close(true);
+                onCancel?.Invoke();
+            }
+            else if (e.Key == Key.Enter && InputMethod.Current?.ImeState != InputMethodState.On)
+            {
+                e.Handled = true;
+                Submit();
+            }
+        };
+
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        btnRow.Children.Add(cancelBtn);
+        btnRow.Children.Add(okBtn);
+
+        stack.Children.Add(titleBlock);
+        stack.Children.Add(promptBlock);
+        stack.Children.Add(inputBox);
+        stack.Children.Add(btnRow);
+        card.Child = stack;
+        backdrop.Children.Add(card);
+        overlayHost.Children.Add(backdrop);
+
+        Services.UiMotion.PlayDropIn(card);
+        overlayHost.Dispatcher.BeginInvoke(() => inputBox.Focus(), System.Windows.Threading.DispatcherPriority.Input);
     }
 }

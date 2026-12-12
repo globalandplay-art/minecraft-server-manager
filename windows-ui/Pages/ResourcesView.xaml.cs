@@ -21,8 +21,16 @@ public partial class ResourcesView : UserControl
     private string? _loadedVersionProjectId;
     private string? _loadedVersionInstanceId;
 
+    private List<HitRow> _allMarketHits = [];
+
     private sealed record InstalledRow(string File, bool Enabled, long Size, string ProjectId, string Title, string VersionNumber, bool CanRollback)
     {
+        public string DisplayTitle => string.IsNullOrWhiteSpace(Title) ? File : Title;
+        public string FileSubLabel => string.IsNullOrWhiteSpace(Title) ? "" : $"|  {File}  ·  v{VersionNumber}";
+        public string StatusLabel => Enabled ? "已启用" : "已禁用";
+        public Visibility RollbackVisibility => CanRollback ? Visibility.Visible : Visibility.Collapsed;
+        public string MetaLine => $"{Size / 1024.0:F1} KiB{(string.IsNullOrEmpty(ProjectId) ? "  ·  本地 JAR" : "  ·  Modrinth")}";
+
         public override string ToString()
         {
             string tag = Enabled ? "[已启用] " : "[已禁用] ";
@@ -31,8 +39,30 @@ public partial class ResourcesView : UserControl
         }
     }
 
-    private sealed record HitRow(string ProjectId, string Title, string Desc, long Downloads, string ServerSide)
+    private sealed record HitRow(string ProjectId, string Slug, string Title, string Desc, long Downloads, string ServerSide, string Categories, string UpdatedAt, string IconUrl, string LoaderLabel)
     {
+        public string InitialBadge => string.IsNullOrWhiteSpace(Title) ? "M" : Title[..1].ToUpperInvariant();
+        public string SlugSuffix => string.IsNullOrWhiteSpace(Slug) ? "" : $"|  {Slug}";
+        public string CategoryLabel => string.IsNullOrWhiteSpace(Categories) ? TranslateSide(ServerSide) : Categories;
+        public string MetaLine
+        {
+            get
+            {
+                string dl = Downloads >= 1_000_000 ? $"{Downloads / 1_000_000.0:F1}M 下载"
+                    : Downloads >= 10_000 ? $"{Downloads / 10_000.0:F1} 万下载"
+                    : $"{Downloads} 下载";
+                string upd = UpdatedAt.Length >= 10 ? $"更新于 {UpdatedAt[..10]}" : "Modrinth";
+                return $"{LoaderLabel}  ·  {dl}  ·  {upd}  ·  {TranslateSide(ServerSide)}";
+            }
+        }
+
+        private static string TranslateSide(string s) => s switch
+        {
+            "required" => "服务端必需",
+            "optional" => "服务端可选",
+            _ => "Modrinth"
+        };
+
         public override string ToString() => $"{Title} [{ServerSide}] · {Downloads} 下载 — {Desc}";
     }
 
@@ -66,6 +96,7 @@ public partial class ResourcesView : UserControl
         _loadedVersionProjectId = null;
         _loadedVersionInstanceId = null;
         _pendingUpdates.Clear();
+        _allMarketHits = [];
 
         InstalledListBox.SelectedItem = null;
         InstalledListBox.ItemsSource = null;
@@ -336,20 +367,43 @@ public partial class ResourcesView : UserControl
             var hits = new List<HitRow>();
             if (res is JsonArray arr)
             {
+                string loaderLabel = $"{_current.ProviderLabel} {mc}";
                 foreach (var h in arr)
                 {
                     if (h == null) continue;
+                    var cats = new List<string>();
+                    if (h["display_categories"] is JsonArray dc)
+                    {
+                        foreach (var c in dc)
+                        {
+                            string? cv = c?.GetValue<string>();
+                            if (!string.IsNullOrWhiteSpace(cv)) cats.Add(cv);
+                        }
+                    }
+                    else if (h["categories"] is JsonArray ca)
+                    {
+                        foreach (var c in ca)
+                        {
+                            string? cv = c?.GetValue<string>();
+                            if (!string.IsNullOrWhiteSpace(cv)) cats.Add(cv);
+                        }
+                    }
                     hits.Add(new HitRow(
                         h["project_id"]?.GetValue<string>() ?? "",
+                        h["slug"]?.GetValue<string>() ?? "",
                         h["title"]?.GetValue<string>() ?? "",
                         h["description"]?.GetValue<string>() ?? "",
                         h["downloads"]?.GetValue<long>() ?? 0,
-                        h["server_side"]?.GetValue<string>() ?? "unknown"
+                        h["server_side"]?.GetValue<string>() ?? "unknown",
+                        string.Join(" / ", cats.Take(2)),
+                        h["date_modified"]?.GetValue<string>() ?? "",
+                        h["icon_url"]?.GetValue<string>() ?? "",
+                        loaderLabel
                     ));
                 }
             }
-            SearchListBox.ItemsSource = hits;
-            MarketHintText.Text = $"找到 {hits.Count} 条兼容结果，点击项目加载版本。";
+            _allMarketHits = hits;
+            ApplyMarketFilter();
         }
         catch (Exception ex)
         {
@@ -357,6 +411,39 @@ public partial class ResourcesView : UserControl
             MarketHintText.Text = "Modrinth 搜索失败：" + ex.Message;
             _notify("Modrinth 搜索失败：" + ex.Message, true);
         }
+    }
+
+    private void Category_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SearchListBox == null) return;
+        ApplyMarketFilter();
+    }
+
+    private void ResetMarket_Click(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Clear();
+        CategoryCombo.SelectedIndex = 0;
+        _allMarketHits = [];
+        SearchListBox.SelectedItem = null;
+        SearchListBox.ItemsSource = null;
+        ReleaseCombo.SelectedItem = null;
+        ReleaseCombo.ItemsSource = null;
+        _loadedVersionProjectId = null;
+        _loadedVersionInstanceId = null;
+        UpdateMarketInstallButton();
+        MarketHintText.Text = _current == null
+            ? "未绑定实例。"
+            : $"当前实例：{_current.ProviderLabel} {_current.Version} · 输入关键词后点击搜索";
+    }
+
+    private void ApplyMarketFilter()
+    {
+        string filterTag = (CategoryCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+        var filtered = string.IsNullOrWhiteSpace(filterTag)
+            ? _allMarketHits
+            : _allMarketHits.Where(h => h.Categories.Contains(filterTag, StringComparison.OrdinalIgnoreCase)).ToList();
+        SearchListBox.ItemsSource = filtered;
+        MarketHintText.Text = $"找到 {filtered.Count} 条兼容结果，点击项目加载版本。";
     }
 
     private async void Hit_Selected(object sender, SelectionChangedEventArgs e)

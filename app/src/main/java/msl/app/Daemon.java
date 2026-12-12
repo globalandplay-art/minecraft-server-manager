@@ -3,6 +3,7 @@ package msl.app;
 import com.fasterxml.jackson.databind.JsonNode;
 import msl.core.*;
 import java.io.*;
+import java.time.Instant;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.util.*;
@@ -15,7 +16,13 @@ final class Daemon {
     private final CountDownLatch exit = new CountDownLatch(1);
     private final Object mutations = new Object();
     private final TaskManager tasks = new TaskManager();
-    private boolean shuttingDown;
+    private final Map<UUID, Long> lastAutoBackupMillis = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile boolean shuttingDown;
+    private static final Set<String> ASYNC_MUTATION_OPS = Set.of(
+            "install-async", "switch-version-async", "import-copy-async", "resources-install-async",
+            "import-mrpack-async", "backup-create-async", "backup-restore-async", "backup-delete",
+            "install-sakura-client-async"
+    );
 
     Daemon(Data data) { this.data = data; }
 
@@ -30,9 +37,10 @@ final class Daemon {
             try (var rpc = new LocalRpc(identity(data), this::handle)) {
                 rpc.publish(endpoint);
                 reaper.scheduleWithFixedDelay(this::recoverOrphanTunnels, 0, 5, TimeUnit.SECONDS);
+                reaper.scheduleWithFixedDelay(this::runScheduledBackups, 15, 30, TimeUnit.SECONDS);
                 exit.await();
             } finally {
-                tasks.close();
+                tasks.shutdownGracefully(java.time.Duration.ofSeconds(10));
                 reaper.shutdownNow();
                 Files.deleteIfExists(endpoint);
             }
@@ -53,7 +61,77 @@ final class Daemon {
         }
     }
 
+    void runScheduledBackups() {
+        runScheduledBackups(System.currentTimeMillis());
+    }
+
+    void runScheduledBackups(long nowMillis) {
+        if (shuttingDown) return;
+        try {
+            for (var instance : data.list()) {
+                if (shuttingDown) return;
+                UUID id = instance.id();
+                Path dir = data.instance(id);
+                var ops = InstanceConfig.readOps(dir);
+                if (!ops.autoBackupEnabled()) {
+                    lastAutoBackupMillis.remove(id);
+                    continue;
+                }
+                long intervalMs = ops.autoBackupIntervalMinutes() * 60_000L;
+                long anchor = lastAutoBackupMillis.computeIfAbsent(id, k -> latestBackupMillis(id, nowMillis));
+                if (nowMillis - anchor >= intervalMs) {
+                    lastAutoBackupMillis.put(id, nowMillis);
+                    try {
+                        tasks.submitUnique("backup-create:" + id, "backup", "定时备份 " + instance.name(),
+                                reporter -> Backups.create(data, id, "定时自动备份", reporter));
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private long latestBackupMillis(UUID id, long fallbackNow) {
+        try {
+            var list = Backups.list(data, id);
+            if (!list.isEmpty()) {
+                return Instant.parse(list.getFirst().createdAt()).toEpochMilli();
+            }
+        } catch (Exception ignored) {
+        }
+        return fallbackNow;
+    }
+
+    private Map<String, Object> backupPolicyMap(UUID id, InstanceConfig.Ops ops) {
+        long now = System.currentTimeMillis();
+        String nextAt = "";
+        if (ops.autoBackupEnabled()) {
+            long anchor = lastAutoBackupMillis.computeIfAbsent(id, k -> latestBackupMillis(id, now));
+            long nextMs = anchor + ops.autoBackupIntervalMinutes() * 60_000L;
+            if (nextMs < now) nextMs = now;
+            nextAt = Instant.ofEpochMilli(nextMs).toString();
+        }
+        return Map.of(
+                "backupRetention", ops.backupRetention(),
+                "autoBackupEnabled", ops.autoBackupEnabled(),
+                "autoBackupIntervalMinutes", ops.autoBackupIntervalMinutes(),
+                "nextBackupAt", nextAt
+        );
+    }
+
     Object handle(List<String> args) throws Exception {
+        if (shuttingDown && ASYNC_MUTATION_OPS.contains(args.getFirst())) {
+            throw new IOException("Daemon is shutting down");
+        }
+        try {
+            return handleCommand(args);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            throw new IOException("Daemon is shutting down", e);
+        }
+    }
+
+    private Object handleCommand(List<String> args) throws Exception {
         return switch (args.getFirst()) {
             case "ping" -> "MSL";
             case "lan-addresses" -> Lan.addresses();
@@ -69,6 +147,7 @@ final class Daemon {
                 yield tasks.cancel(args.get(1));
             }
             case "install-async" -> {
+                if (shuttingDown) throw new IOException("Daemon is shutting down");
                 if (args.size() != 8) throw new IOException("Usage: install-async KIND NAME VERSION PORT MEMORY JAVA EULA");
                 String kind = args.get(1), name = args.get(2), version = args.get(3);
                 int port = parseValidatedPort(args.get(4));
@@ -77,10 +156,12 @@ final class Daemon {
                 String java = "auto".equals(args.get(6)) ? "" : args.get(6);
                 if (!Set.of("--accept-eula", "--review-eula").contains(args.get(7))) throw new IOException("Specify EULA choice");
                 boolean acceptEula = "--accept-eula".equals(args.get(7));
-                yield tasks.submit("install", "安装 " + name + " (" + kind + " " + version + ")", reporter ->
+                String dedupKey = "install:" + kind + ":" + name + ":" + version + ":" + port;
+                yield tasks.submitUnique(dedupKey, "install", "安装 " + name + " (" + kind + " " + version + ")", reporter ->
                         new Installation(data).install(kind, name, version, port, memory, java, acceptEula, reporter::update));
             }
             case "switch-version-async" -> {
+                if (shuttingDown) throw new IOException("Daemon is shutting down");
                 if (args.size() < 4 || args.size() > 5) throw new IOException("Usage: switch-version-async UUID KIND VERSION [JAVA]");
                 UUID id = id(args);
                 String kind = args.get(2), version = args.get(3);
@@ -90,10 +171,11 @@ final class Daemon {
                 if (st instanceof Map<?, ?> map && Set.of("RUNNING", "STARTING", "STOPPING").contains(String.valueOf(map.get("state")))) {
                     throw new IOException("请先停止服务器后再更换版本");
                 }
-                yield tasks.submit("switch-version", "更换版本 " + inst.name() + " (" + kind + " " + version + ")", reporter ->
+                yield tasks.submitUnique("switch-version:" + id, "switch-version", "更换版本 " + inst.name() + " (" + kind + " " + version + ")", reporter ->
                         new Installation(data).switchVersion(id, kind, version, java, reporter::update));
             }
             case "import-copy-async" -> {
+                if (shuttingDown) throw new IOException("Daemon is shutting down");
                 if (args.size() != 7 || !"--trusted-stopped".equals(args.get(6)))
                     throw new IOException("Confirm the source server is stopped and trusted using --trusted-stopped");
                 Path src = Path.of(args.get(1));
@@ -107,7 +189,7 @@ final class Daemon {
                 } catch (NumberFormatException e) {
                     throw new IOException("Java 主版本必须为整数");
                 }
-                yield tasks.submit("import", "导入实例 " + name, reporter -> {
+                yield tasks.submitUnique("import-copy:" + name + ":" + port, "import", "导入实例 " + name, reporter -> {
                     reporter.update(0.2, "正在校验并复制服务端目录…");
                     var created = new Installation(data).importCopy(src, name, port, memory, major);
                     reporter.update(1.0, "导入完成");
@@ -115,11 +197,13 @@ final class Daemon {
                 });
             }
             case "resources-install-async" -> {
+                if (shuttingDown) throw new IOException("Daemon is shutting down");
                 if (args.size() < 6 || args.size() > 7) throw new IOException("Usage: resources-install-async UUID TYPE PROJECT VERSION CONFIRM [--with-deps]");
                 var installArgs = new ArrayList<String>();
                 installArgs.add("resources-install");
                 installArgs.addAll(args.subList(1, args.size()));
-                yield tasks.submit("resource", "安装资源 " + args.get(3), reporter -> {
+                String dedupKey = "resource-install:" + args.get(1) + ":" + args.get(3) + ":" + args.get(4);
+                yield tasks.submitUnique(dedupKey, "resource", "安装资源 " + args.get(3), reporter -> {
                     reporter.update(0.2, "正在从 Modrinth 校验并下载…");
                     Object result = Resources.manage(data, installArgs);
                     reporter.update(1.0, "安装完成");
@@ -131,6 +215,7 @@ final class Daemon {
                 yield Modpack.inspect(Path.of(args.get(1)));
             }
             case "import-mrpack-async" -> {
+                if (shuttingDown) throw new IOException("Daemon is shutting down");
                 if (args.size() != 7) throw new IOException("Usage: import-mrpack-async FILE NAME PORT MEMORY JAVA EULA");
                 Path file = Path.of(args.get(1));
                 String name = args.get(2);
@@ -140,7 +225,7 @@ final class Daemon {
                 String java = "auto".equals(args.get(5)) ? "" : args.get(5);
                 if (!Set.of("--accept-eula", "--review-eula").contains(args.get(6))) throw new IOException("Specify EULA choice");
                 boolean acceptEula = "--accept-eula".equals(args.get(6));
-                yield tasks.submit("modpack", "导入整合包 " + name, reporter ->
+                yield tasks.submitUnique("import-mrpack:" + name + ":" + port, "modpack", "导入整合包 " + name, reporter ->
                         Modpack.importMrpack(data, file, name, port, memory, java, acceptEula, reporter::update));
             }
             case "backup-list" -> Backups.list(data, id(args));
@@ -149,12 +234,14 @@ final class Daemon {
                 yield Backups.previewRestore(data, id(args), args.get(2));
             }
             case "backup-create-async" -> {
+                if (shuttingDown) throw new IOException("Daemon is shutting down");
                 UUID id = id(args);
                 String note = args.size() >= 3 ? args.get(2) : "";
                 var inst = data.require(id);
-                yield tasks.submit("backup", "备份世界 " + inst.name(), reporter -> Backups.create(data, id, note, reporter));
+                yield tasks.submitUnique("backup-create:" + id, "backup", "备份世界 " + inst.name(), reporter -> Backups.create(data, id, note, reporter));
             }
             case "backup-restore-async" -> {
+                if (shuttingDown) throw new IOException("Daemon is shutting down");
                 if (args.size() < 3 || args.size() > 4) {
                     throw new IOException("Usage: backup-restore-async UUID BACKUP_FILE [EXPECTED_FINGERPRINT]");
                 }
@@ -173,7 +260,7 @@ final class Daemon {
                             throw new IOException("归档文件或恢复目标范围在确认后已发生变化，请刷新后重新确认");
                         }
                     }
-                    yield tasks.submit("restore", "恢复备份 " + inst.name(),
+                    yield tasks.submitUnique("backup-restore:" + id + ":" + file, "restore", "恢复备份 " + inst.name(),
                             reporter -> Backups.restoreWithProtectionHeld(data, id, file, expectedFp, reporter),
                             guard);
                 } catch (IOException | RuntimeException | Error e) {
@@ -184,6 +271,27 @@ final class Daemon {
             case "backup-delete" -> {
                 if (args.size() != 3) throw new IOException("Usage: backup-delete UUID BACKUP_FILE");
                 yield Backups.delete(data, id(args), args.get(2));
+            }
+            case "backup-policy-get" -> {
+                UUID id = id(args);
+                data.require(id);
+                yield backupPolicyMap(id, InstanceConfig.readOps(data.instance(id)));
+            }
+            case "backup-policy-save" -> {
+                if (args.size() != 5) {
+                    throw new IOException("Usage: backup-policy-save UUID RETENTION ENABLED INTERVAL_MIN");
+                }
+                UUID id = id(args);
+                int retention = Integer.parseInt(args.get(2));
+                boolean enabled = Boolean.parseBoolean(args.get(3));
+                int interval = Integer.parseInt(args.get(4));
+                var next = InstanceConfig.saveBackupPolicy(data, id, retention, enabled, interval);
+                if (enabled) {
+                    lastAutoBackupMillis.put(id, System.currentTimeMillis());
+                } else {
+                    lastAutoBackupMillis.remove(id);
+                }
+                yield backupPolicyMap(id, next);
             }
             case "config-get" -> InstanceConfig.read(data, id(args));
             case "resources-updates" -> Resources.manage(data, args);
@@ -440,19 +548,36 @@ final class Daemon {
     }
 
     private Object shutdown() throws Exception {
+        if (exit.getCount() == 0) {
+            return "MSL stopped";
+        }
         shuttingDown = true;
-        shutdownStatus = Map.of("phase", "SAVING", "detail", "正在检查运行中的服务端…",
+        shutdownStatus = Map.of("phase", "SAVING", "detail", "正在检查并停止运行中的服务端…",
                 "done", 0, "total", 0, "error", "");
         try {
             batch(false);
-            shutdownStatus = Map.of("phase", "DONE", "detail", "所有服务端已保存并停止",
+            shutdownStatus = Map.of("phase", "SAVING", "detail", "正在等待后台任务完成取消、清理或回滚…",
+                    "done", 0, "total", 0, "error", "");
+            TaskManager.ShutdownResult taskShutdown = tasks.shutdownGracefully(java.time.Duration.ofSeconds(15));
+            if (!taskShutdown.completed()) {
+                String pendingNames = taskShutdown.pendingTasks().stream()
+                        .map(s -> s.title() + " [" + s.state() + "]")
+                        .limit(5)
+                        .collect(java.util.stream.Collectors.joining("、"));
+                String msg = "后台仍有 " + taskShutdown.pendingTasks().size()
+                        + " 个任务超出安全等待时限未结束（" + pendingNames + "），已保留可恢复事务日志";
+                shutdownStatus = Map.of("phase", "FAILED", "detail", "等待后台任务结束超时",
+                        "done", 0, "total", 0, "error", msg);
+                throw new IOException(msg);
+            }
+            shutdownStatus = Map.of("phase", "DONE", "detail", "所有服务端及后台任务已安全停止",
                     "done", 0, "total", 0, "error", "");
             exit.countDown();
             return "MSL stopped";
         } catch (Exception e) {
             shuttingDown = false;
-            shutdownStatus = Map.of("phase", "FAILED", "detail", "停服失败",
-                    "done", 0, "total", 0, "error", Objects.toString(e.getMessage(), "停服失败"));
+            shutdownStatus = Map.of("phase", "FAILED", "detail", "安全关闭失败",
+                    "done", 0, "total", 0, "error", Objects.toString(e.getMessage(), "安全关闭失败"));
             throw e;
         }
     }
@@ -463,6 +588,19 @@ final class Daemon {
         Backups.assertNoPendingRestore(dir);
         if (Files.exists(dir.resolve("active.json"), LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Instance is already active or needs manual ownership recovery");
+        try (var ch = FileChannel.open(dir.resolve("supervisor.lock"), StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+            java.nio.channels.FileLock probe;
+            try {
+                probe = ch.tryLock();
+            } catch (java.nio.channels.OverlappingFileLockException e) {
+                throw new IOException("实例正在执行备份、恢复或版本切换，请稍后再启动", e);
+            }
+            if (probe == null) {
+                throw new IOException("实例正在执行备份、恢复或版本切换，请稍后再启动");
+            }
+            probe.release();
+        }
         Path startup = dir.resolve("supervisor.log");
         Files.deleteIfExists(startup);
         Process launcher = Main.spawn(data, startup, "supervisor", id.toString());

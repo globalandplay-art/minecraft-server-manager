@@ -10,7 +10,7 @@
         TextElement.Foreground="{DynamicResource Msl.TextPrimary}"
         Background="Transparent">
     <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="66"
+        <shell:WindowChrome CaptionHeight="62"
                             ResizeBorderThickness="16"
                             GlassFrameThickness="0"
                             CornerRadius="0"
@@ -35,7 +35,7 @@
                     BorderThickness="0">
                 <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="52"/>
+                        <RowDefinition Height="48"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
@@ -80,20 +80,20 @@
                                          Checked="TopNav_Checked"/>
                         </StackPanel>
 
-                        <!-- Window Caption Controls -->
+                        <!-- Window Caption Controls (PCL2 V2.0: 28x28 DIP) -->
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                                     shell:WindowChrome.IsHitTestVisibleInChrome="True">
                             <Button x:Name="MinimizeBtn" Style="{StaticResource TitleBarCaptionBtnStyle}"
-                                    Width="36" Height="32" Padding="0" Margin="0,0,2,0"
-                                    Click="Minimize_Click" ToolTip="最小化">
+                                    Width="28" Height="28" Padding="0" Margin="0,0,4,0"
+                                    Click="Minimize_Click" ToolTip="最小化" AutomationProperties.Name="最小化">
                                 <Path Width="10" Height="10" Data="M1,5 L9,5"
                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                       StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                       SnapsToDevicePixels="True"/>
                             </Button>
                             <Button x:Name="CloseBtn" Style="{StaticResource TitleBarCaptionBtnStyle}"
-                                    Width="36" Height="32" Padding="0"
-                                    Click="Close_Click" ToolTip="安全退出 MSL">
+                                    Width="28" Height="28" Padding="0"
+                                    Click="Close_Click" ToolTip="安全退出 MSL" AutomationProperties.Name="安全退出 MSL">
                                 <Path Width="10" Height="10" Data="M1.5,1.5 L8.5,8.5 M8.5,1.5 L1.5,8.5"
                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                       StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
@@ -113,7 +113,7 @@
                             Background="{DynamicResource Msl.SidebarBg}"
                             BorderBrush="{DynamicResource Msl.BorderSubtle}"
                             BorderThickness="0,0,1,0" Padding="10,12,8,10">
-                        <DockPanel x:Name="LeftSidebarInner" Width="170" HorizontalAlignment="Left">
+                        <DockPanel x:Name="LeftSidebarInner" Width="150" HorizontalAlignment="Left">
                             <!-- Bottom-left unified Task & Message icon trigger -->
                             <StackPanel DockPanel.Dock="Bottom" Margin="0,4,2,0">
                                 <Border Height="1" Background="{DynamicResource Msl.BorderSubtle}"
@@ -135,7 +135,7 @@
                                                          HorizontalAlignment="Right" VerticalAlignment="Top"
                                                          Fill="{DynamicResource Msl.BrandMain}" Visibility="Collapsed"/>
                                             </Grid>
-                                            <TextBlock x:Name="TaskBadgeLabel" Text="" FontSize="11.5" FontWeight="SemiBold"
+                                            <TextBlock x:Name="TaskBadgeLabel" Text="" FontSize="12" FontWeight="SemiBold"
                                                        Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                         </StackPanel>
                                     </Button>
@@ -184,7 +184,7 @@
 
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                     <TextBlock Text="任务与消息" Style="{StaticResource PageTitle}"/>
-                                    <TextBlock x:Name="TaskFeedDaemonText" Text="已就绪 · 正在连接本地后台守护进程…"
+                                    <TextBlock x:Name="TaskFeedDaemonText" Text="就绪"
                                                Style="{StaticResource MutedText}" Margin="0,3,0,0"/>
                                 </StackPanel>
 

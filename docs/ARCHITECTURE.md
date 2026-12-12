@@ -1,9 +1,16 @@
 # 架构
 
-Java 21 的 `core` 模块管理实例数据、官方下载、Java 运行时和 Minecraft 状态查询。`app` 模块提供 Desktop、Daemon、CLI 和每个实例一个 Supervisor。它们共用同一 JAR。Desktop 和 CLI 通过带认证的回环接口访问 Daemon。Supervisor 独立运行并持有 Minecraft 的 stdin 和日志。
+MSL 采用前后端分离的本地进程架构：
 
-实例 UUID 对应独立目录，实例配置以原子写入的 JSON 为事实来源。SQLite 索引将在任务、备份和历史查询引入时加入。Daemon 重启时从实例目录查找 Supervisor，经专属控制端点验证实例身份。启动事务先写入运行标记，再启动子进程。Supervisor 遗失时保守阻止重启，防止重复使用世界存档。
+1. **Java 21 后端（`core` + `app`，打包为单一 `MSL.jar`）**
+   - `core` 模块：实例数据存储（`Data`，私有目录 POSIX 0700 / Windows ACL、原子写入、防符号链接/NTFS 联接点删除）、多线程分段下载与并发去重引擎（`Downloads`）、服务端提供者（`Vanilla` / `Paper` / `Fabric` / `Modded`）、Java 运行时管理（`JavaRuntime`）、`.mrpack` 整合包事务导入（`Modpack`）、Modrinth 客户端（`Modrinth`）、加密凭据库（`CredentialVault`）及 Minecraft 状态探测（`MinecraftStatus`）。
+   - `app` 模块：本地守护进程（`Daemon`）、按实例隔离的进程监控器（`Supervisor`）、带随机令牌与进程身份校验的回环 RPC（`LocalRpc`）、异步任务管理器（`TaskManager`，支持任务去重与取消）、事务性世界备份与恢复引擎（`Backups`，含保护快照、恢复事务日志、严格白名单范围校验与崩溃回滚）、资源管理（`Resources`）及 CLI 入口（`Main`）。
+2. **Windows 原生桌面前端（`windows-ui`，C# .NET 8 WPF）**
+   - 零第三方 NuGet 依赖，通过 `LocalRpcClient` 经回环 TCP 与本地 Java `Daemon` 通信（支持统一命令超时管理与自动拉起守护进程）。
+   - 内置 MSL 现代风与 PCL2 经典风两套布局/动效及浅色/深色 × 4 组主题配色，提供 `--selftest` 与 `--acceptance` 自动化验收入口。
 
-安装通过统一 ServerProvider 接口解析可信工件和 Java 要求。首个实现使用 Mojang 官方清单，下载后先验证大小及摘要，再提交实例。Java 安装于独立运行时缓存。后续加载器可返回安装步骤及启动描述，无需以统一的 JAR 启动方式假设 Forge/NeoForge。
+## 关键安全与可靠性设计
 
-公网入口、配包格式和游戏管理协议先研究并独立验证，在具备可用实现后接入。
+- **进程与状态隔离**：每个服务器实例拥有独立 UUID 目录与 `supervisor.lock` 文件锁；备份、恢复、版本切换、资源安装及启动之间通过 `supervisor.lock` 与 `active.json` 互斥，防止并发损坏世界存档。
+- **事务性备份恢复**：恢复前先完成不可信元数据、ZIP 条目、路径穿越、Windows 保留设备名、大小写冲突、压缩比及符号链接/目录联接点的全量校验，再生成恢复前保护快照并写入 `restore-journal.json`；任何交换失败或崩溃均可通过事务日志自动回滚。
+- **安装与下载完整性**：所有官方下载受域名白名单、大小上限和 SHA-1/SHA-256/SHA-512 校验约束；长耗时安装统一采用 20 分钟 RPC 超时与异步任务去重。

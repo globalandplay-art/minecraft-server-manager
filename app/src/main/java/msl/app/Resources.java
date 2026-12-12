@@ -69,9 +69,17 @@ final class Resources {
             return checkUpdates(data, dir, instance);
         }
         try (var channel = FileChannel.open(dir.resolve("supervisor.lock"), StandardOpenOption.CREATE,
-                StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS); var lock = channel.tryLock()) {
-            if (lock == null || Files.exists(dir.resolve("active.json"), LinkOption.NOFOLLOW_LINKS))
-                throw new IOException("Stop the instance before managing JARs");
+                StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+            java.nio.channels.FileLock lock;
+            try {
+                lock = channel.tryLock();
+            } catch (java.nio.channels.OverlappingFileLockException e) {
+                throw new IOException("实例正在执行其他维护任务（备份、恢复或版本切换），请稍后再管理资源", e);
+            }
+            try (lock) {
+                if (lock == null || Files.exists(dir.resolve("active.json"), LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("Stop the instance before managing JARs");
+                Backups.assertNoPendingRestore(dir);
             if (!Files.exists(resources, LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(resources);
             if (!Files.isDirectory(resources, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid resources folder");
             return switch (args.getFirst()) {
@@ -276,6 +284,7 @@ final class Resources {
                 }
                 default -> throw new IOException("Unsupported resource operation");
             };
+            }
         }
     }
 

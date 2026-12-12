@@ -203,7 +203,7 @@ public partial class MainWindow : Window
             ("console", "控制台"),
             ("network", "联机"),
             ("resources", "模组与插件"),
-            ("backups", "世界与备份"),
+            ("backups", "世界管理"),
             ("config", "配置与玩家")
         };
         foreach (var (key, label) in wsItems)
@@ -226,8 +226,8 @@ public partial class MainWindow : Window
         var wzItems = new (string Key, string Label)[]
         {
             ("official", "官方源新建"),
-            ("mrpack", "导入 .mrpack 整合包"),
-            ("copy", "复制导入现有目录")
+            ("mrpack", "导入整合包"),
+            ("copy", "导入本地目录")
         };
         foreach (var (key, label) in wzItems)
         {
@@ -413,7 +413,7 @@ public partial class MainWindow : Window
     private void ShowWizardView()
     {
         if (_activePrimary == "wizard" && ContentHost.Children.Count > 0) return;
-        TransitionPrimary("wizard", 188, () => _wizardNavs.Values, () =>
+        TransitionPrimary("wizard", 168, () => _wizardNavs.Values, () =>
         {
             _suppressSideNavSwitch = true;
             if (_wizardNavs.TryGetValue(_activeWizardTab, out var rb)) rb.IsChecked = true;
@@ -425,7 +425,7 @@ public partial class MainWindow : Window
     private void ShowSettingsView()
     {
         if (_activePrimary == "settings" && ContentHost.Children.Count > 0) return;
-        TransitionPrimary("settings", 188, () => _settingsNavs.Values, () =>
+        TransitionPrimary("settings", 168, () => _settingsNavs.Values, () =>
         {
             _suppressSideNavSwitch = true;
             if (_settingsNavs.TryGetValue(_activeSettingsTab, out var rb)) rb.IsChecked = true;
@@ -456,7 +456,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        TransitionPrimary("workspace", 188, () => _workspaceNavs.Values, () =>
+        TransitionPrimary("workspace", 168, () => _workspaceNavs.Values, () =>
         {
             _activeWorkspaceTab = "console";
             _workspacePage.BindInstance(item, forceImmediate: true);
@@ -548,7 +548,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SetLeftNav(bool visible, IEnumerable<UIElement>? items, double targetWidth = 188, bool playEnter = false)
+    private void SetLeftNav(bool visible, IEnumerable<UIElement>? items, double targetWidth = 168, bool playEnter = false)
     {
         if (!visible || items == null)
         {
@@ -671,6 +671,7 @@ public partial class MainWindow : Window
             var tasks = new List<TaskItem>();
             bool newlyStarted = false;
             bool newlyCompleted = false;
+            bool backupChanged = false;
             int runningCount = 0;
 
             foreach (var n in arr)
@@ -695,6 +696,7 @@ public partial class MainWindow : Window
                 else if (task.State == "SUCCEEDED" && _completedTasks.Add(task.Id))
                 {
                     newlyCompleted = true;
+                    backupChanged |= task.Type is "backup" or "restore";
                 }
             }
 
@@ -706,6 +708,7 @@ public partial class MainWindow : Window
             {
                 FlashTaskTrigger(markUnread: true);
             }
+            if (backupChanged) _workspacePage.RefreshBackupHistory();
             if (newlyCompleted)
             {
                 await RefreshAllAsync();
@@ -1003,7 +1006,7 @@ public partial class MainWindow : Window
         ContentHost.IsHitTestVisible = true;
         TopNavPanel.IsHitTestVisible = true;
 
-        double targetSidebarWidth = _activePrimary == "instances" ? 460 : 188;
+        double targetSidebarWidth = _activePrimary == "instances" ? 460 : 168;
         _sidebarWidth = targetSidebarWidth;
 
         if (!animateRestore || !UiMotion.AnimationsEnabled)

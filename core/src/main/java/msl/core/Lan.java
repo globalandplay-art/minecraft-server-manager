@@ -57,9 +57,18 @@ public final class Lan {
             byte[] raw = address.getAddress();
             int a = raw[0] & 0xFF;
             int b = raw[1] & 0xFF;
-            // Exclude CGNAT 100.64.0.0/10, 0.0.0.0/8, 192.0.2.0/24, 198.18.0.0/15, 240.0.0.0/4
-            if (a == 0 || a >= 240 || (a == 100 && b >= 64 && b <= 127)
-                    || (a == 198 && (b == 18 || b == 19))) {
+            int c = raw[2] & 0xFF;
+            // Exclude IANA special-purpose IPv4 ranges (RFC 6890):
+            // 0.0.0.0/8, 100.64.0.0/10 (CGNAT), 192.0.0.0/24, 192.0.2.0/24 (TEST-NET-1),
+            // 192.88.99.0/24 (6to4 relay deprecated), 198.18.0.0/15 (Benchmarking),
+            // 198.51.100.0/24 (TEST-NET-2), 203.0.113.0/24 (TEST-NET-3), 240.0.0.0/4 (Reserved)
+            if (a == 0 || a >= 240
+                    || (a == 100 && b >= 64 && b <= 127)
+                    || (a == 192 && b == 0 && (c == 0 || c == 2))
+                    || (a == 192 && b == 88 && c == 99)
+                    || (a == 198 && (b == 18 || b == 19))
+                    || (a == 198 && b == 51 && c == 100)
+                    || (a == 203 && b == 0 && c == 113)) {
                 return null;
             }
             return "PUBLIC_IPV4";
@@ -67,12 +76,29 @@ public final class Lan {
         if (address instanceof Inet6Address ipv6) {
             if (ipv6.isSiteLocalAddress() || ipv6.isIPv4CompatibleAddress()) return null;
             byte[] raw = ipv6.getAddress();
+            // Handle IPv4-mapped IPv6 ::ffff:0:0/96 explicitly by delegating to IPv4 classification
+            boolean ipv4Mapped = true;
+            for (int i = 0; i < 10; i++) {
+                if (raw[i] != 0) { ipv4Mapped = false; break; }
+            }
+            if (ipv4Mapped && (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF) {
+                try {
+                    return classify(InetAddress.getByAddress(Arrays.copyOfRange(raw, 12, 16)));
+                } catch (UnknownHostException e) {
+                    return null;
+                }
+            }
             int b0 = raw[0] & 0xFF;
             int b1 = raw[1] & 0xFF;
+            int b2 = raw[2] & 0xFF;
+            int b3 = raw[3] & 0xFF;
             // Exclude ULA fc00::/7
             if ((b0 & 0xFE) == 0xFC) return null;
-            // Exclude documentation 2001:db8::/32
-            if (b0 == 0x20 && b1 == 0x01 && (raw[2] & 0xFF) == 0x0D && (raw[3] & 0xFF) == 0xB8) return null;
+            // Exclude documentation 2001:db8::/32 and 3fff::/20 (RFC 9637)
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0D && b3 == 0xB8) return null;
+            if (b0 == 0x3F && (b1 & 0xF0) == 0xF0) return null;
+            // Exclude Benchmarking 2001:2::/48 and ORCHID/Teredo special prefixes
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && (b3 == 0x00 || b3 == 0x02)) return null;
             // Require Global Unicast 2000::/3
             if ((b0 & 0xE0) != 0x20) return null;
             return "PUBLIC_IPV6";

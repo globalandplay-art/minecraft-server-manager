@@ -5,7 +5,8 @@
         <StackPanel Margin="0,2,0,12">
             <Border x:Name="ConfigGroup" Style="{StaticResource MslCard}" Margin="0,0,0,12">
                 <StackPanel>
-                    <TextBlock Text="实例与 server.properties 配置（停服后可保存）" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+                    <TextBlock Text="服务器配置" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"
+                               ToolTip="对应实例的 server.properties 与运行参数"/>
                     <Grid Margin="0,0,0,10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="115"/>
@@ -36,13 +37,17 @@
 
                         <TextBlock Grid.Row="6" Grid.Column="0" Text="游戏模式" VerticalAlignment="Center"/>
                         <ComboBox x:Name="GamemodeBox" Grid.Row="6" Grid.Column="1" Margin="0,0,14,0">
-                            <ComboBoxItem Content="survival"/><ComboBoxItem Content="creative"/>
-                            <ComboBoxItem Content="adventure"/><ComboBoxItem Content="spectator"/>
+                            <ComboBoxItem Content="生存" Tag="survival"/>
+                            <ComboBoxItem Content="创造" Tag="creative"/>
+                            <ComboBoxItem Content="冒险" Tag="adventure"/>
+                            <ComboBoxItem Content="旁观" Tag="spectator"/>
                         </ComboBox>
                         <TextBlock Grid.Row="6" Grid.Column="2" Text="游戏难度" VerticalAlignment="Center"/>
                         <ComboBox x:Name="DifficultyBox" Grid.Row="6" Grid.Column="3">
-                            <ComboBoxItem Content="peaceful"/><ComboBoxItem Content="easy"/>
-                            <ComboBoxItem Content="normal"/><ComboBoxItem Content="hard"/>
+                            <ComboBoxItem Content="和平" Tag="peaceful"/>
+                            <ComboBoxItem Content="简单" Tag="easy"/>
+                            <ComboBoxItem Content="普通" Tag="normal"/>
+                            <ComboBoxItem Content="困难" Tag="hard"/>
                         </ComboBox>
 
                         <TextBlock Grid.Row="8" Grid.Column="0" Text="世界目录名" VerticalAlignment="Center"/>
@@ -61,25 +66,33 @@
 
                     <WrapPanel Margin="0,0,0,12">
                         <CheckBox x:Name="AutoRestartCheck" Content="异常崩溃自动重启" Margin="0,0,16,6" VerticalAlignment="Center"/>
-                        <TextBlock Text="最大重启次数" VerticalAlignment="Center" Margin="0,0,6,6"/>
-                        <TextBox x:Name="MaxRestartBox" Width="56" Text="3" Margin="0,0,16,6"/>
-                        <TextBlock Text="最多保留备份数" VerticalAlignment="Center" Margin="0,0,6,6"/>
-                        <TextBox x:Name="RetentionBox" Width="56" Text="10" Margin="0,0,0,6"/>
+                        <TextBlock Text="最大重启次数" VerticalAlignment="Center" Margin="0,0,8,6"/>
+                        <TextBox x:Name="MaxRestartBox" Width="80" Text="3" Margin="0,0,0,6"/>
                     </WrapPanel>
 
-                    <TextBlock x:Name="ConfigStatusText" Text="配置状态：待加载" Style="{StaticResource MutedText}" Margin="0,0,0,8"/>
-
-                    <StackPanel Orientation="Horizontal">
-                        <Button x:Name="SaveConfigBtn" Content="保存全部配置" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" IsEnabled="False" Click="Save_Click"/>
-                        <Button x:Name="ReloadConfigBtn" Content="重新读取" Style="{StaticResource GhostButton}" Click="Reload_Click"/>
-                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ConfigStatusText" Grid.Column="0" Text="待加载" Style="{StaticResource MutedText}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
+                        <Button x:Name="ReloadConfigBtn" Grid.Column="1" Content="重新读取" Style="{StaticResource GhostButton}"
+                                Margin="0,0,8,0" Click="Reload_Click"/>
+                        <Button x:Name="SaveConfigBtn" Grid.Column="2" Content="保存更改" Style="{StaticResource PrimaryButton}"
+                                IsEnabled="False" Click="Save_Click"/>
+                    </Grid>
                 </StackPanel>
             </Border>
 
             <Border x:Name="PlayerGroup" Style="{StaticResource MslCard}">
                 <StackPanel>
-                    <TextBlock Text="玩家与白名单快捷管理（运行中实时生效）" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
-                    <TextBox x:Name="PlayerBox" Margin="0,0,0,10" ToolTip="输入玩家游戏名"/>
+                    <TextBlock Text="玩家管理" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"
+                               ToolTip="运行中发送指令实时生效"/>
+                    <TextBlock x:Name="PlayerHint" Text="启动服务器后可管理玩家和发送公告" Style="{StaticResource MutedText}" Margin="0,0,0,8"/>
+                    <TextBlock Text="玩家名称" Margin="0,0,0,4"/>
+                    <TextBox AutomationProperties.Name="玩家名称" x:Name="PlayerBox" Margin="0,0,0,10" ToolTip="输入玩家游戏名"/>
                     <WrapPanel Margin="0,0,0,10">
                         <Button x:Name="WlAddBtn" Content="加白名单" Margin="0,0,8,6" Tag="whitelist add " Click="PlayerCmd_Click"/>
                         <Button x:Name="WlRemBtn" Content="移白名单" Margin="0,0,8,6" Tag="whitelist remove " Click="PlayerCmd_Click"/>
@@ -93,8 +106,9 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="SayBox" Grid.Column="0" Margin="0,0,8,0" ToolTip="发送全服公告"/>
-                        <Button x:Name="SayBtn" Grid.Column="1" Content="发送全服公告" Click="Say_Click"/>
+                        <TextBlock Text="全服公告" VerticalAlignment="Center" Width="70" HorizontalAlignment="Left"/>
+                        <TextBox AutomationProperties.Name="全服公告" x:Name="SayBox" Grid.Column="0" Margin="76,0,8,0" ToolTip="输入公告内容"/>
+                        <Button x:Name="SayBtn" Grid.Column="1" Content="发送公告" Click="Say_Click"/>
                     </Grid>
                 </StackPanel>
             </Border>

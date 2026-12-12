@@ -247,14 +247,14 @@ class BackupsAndConfigTest {
         Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
         Data.write(dir.resolve("instance.json"), new Data.Instance(id, "Limits", "vanilla", "1.21.1", 21, "java", 25565, 2048));
 
-        // Exact boundary: 2 entries, 10 bytes
+        // Exact boundary: 3 entries (world/ directory + a.txt + b.txt), 10 bytes
         Files.writeString(world.resolve("a.txt"), "12345");
         Files.writeString(world.resolve("b.txt"), "67890");
-        var exactLimits = new Backups.Limits(2, 10);
+        var exactLimits = new Backups.Limits(3, 10);
         var okBackup = Backups.create(data, id, "exact", null, exactLimits);
         Backups.restore(data, id, okBackup.file(), null, exactLimits, Backups.DEFAULT_MOVER);
 
-        // Exceed entry count (3 > 2)
+        // Exceed entry count (4 > 3)
         Files.writeString(world.resolve("c.txt"), "x");
         assertThrows(IOException.class, () -> Backups.create(data, id, "too-many", null, exactLimits));
 
@@ -707,6 +707,197 @@ class BackupsAndConfigTest {
         }
     }
 
+    @Test void p0_rejectsTamperedMetadataNonWorldOverwriteAndEvilWorldNames() throws Exception {
+        var data = new Data(temp.resolve("data-p0-sec-meta"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Path world = Files.createDirectories(server.resolve("world"));
+        Path plugins = Files.createDirectories(server.resolve("plugins"));
+        Path mods = Files.createDirectories(server.resolve("mods"));
+        Files.writeString(world.resolve("level.dat"), "safe-world");
+        Files.writeString(plugins.resolve("Keep.jar"), "real-plugin");
+        Files.writeString(mods.resolve("KeepMod.jar"), "real-mod");
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Data.write(dir.resolve("instance.json"), new Data.Instance(id, "SecMeta", "paper", "1.21.1", 21, "java", 25565, 2048));
+        Path backupsDir = Files.createDirectories(dir.resolve("backups"));
+
+        // 1. Tampered metadata + zip trying to overwrite plugins/ directly
+        Path evilPlugins = backupsDir.resolve("evil-plugins.zip");
+        writeZip(evilPlugins, Map.of("plugins/Evil.jar", "pwned"));
+        Data.write(backupsDir.resolve("evil-plugins.zip.json"),
+                new Backups.BackupEntry("evil-plugins.zip", "2026-12-12T00:00:00Z", "plugins", Files.size(evilPlugins), "", List.of("plugins")));
+        assertThrows(IOException.class, () -> Backups.restore(data, id, "evil-plugins.zip", null));
+        assertEquals("real-plugin", Files.readString(plugins.resolve("Keep.jar")));
+        assertFalse(Files.exists(plugins.resolve("Evil.jar")));
+
+        // 2. Tampered metadata smuggling plugins/ alongside world/
+        Path smuggled = backupsDir.resolve("smuggled.zip");
+        writeZip(smuggled, Map.of("world/level.dat", "new-world", "plugins/Evil.jar", "pwned"));
+        Data.write(backupsDir.resolve("smuggled.zip.json"),
+                new Backups.BackupEntry("smuggled.zip", "2026-12-12T00:00:00Z", "world", Files.size(smuggled), "", List.of("world", "plugins")));
+        assertThrows(IOException.class, () -> Backups.restore(data, id, "smuggled.zip", null));
+        assertEquals("safe-world", Files.readString(world.resolve("level.dat")));
+        assertFalse(Files.exists(plugins.resolve("Evil.jar")));
+
+        // 3. Tampered worldName with traversal or mismatch
+        Path evilWorldName = backupsDir.resolve("evil-worldname.zip");
+        writeZip(evilWorldName, Map.of("world/level.dat", "x"));
+        Data.write(backupsDir.resolve("evil-worldname.zip.json"),
+                new Backups.BackupEntry("evil-worldname.zip", "2026-12-12T00:00:00Z", "../../escape", Files.size(evilWorldName), "", List.of("world")));
+        assertThrows(IOException.class, () -> Backups.restore(data, id, "evil-worldname.zip", null));
+
+        // 4. Corrupt metadata JSON
+        Path corruptMetaZip = backupsDir.resolve("corrupt-meta.zip");
+        writeZip(corruptMetaZip, Map.of("world/level.dat", "x"));
+        Files.writeString(backupsDir.resolve("corrupt-meta.zip.json"), "{broken-json");
+        assertThrows(IOException.class, () -> Backups.restore(data, id, "corrupt-meta.zip", null));
+
+        assertEquals("safe-world", Files.readString(world.resolve("level.dat")));
+        assertEquals("real-plugin", Files.readString(plugins.resolve("Keep.jar")));
+        assertEquals("real-mod", Files.readString(mods.resolve("KeepMod.jar")));
+    }
+
+    @Test void p0_rejectsTraversalAbsolutePathsWindowsDevicesCaseConflictsAndZipBomb() throws Exception {
+        var data = new Data(temp.resolve("data-p0-sec-paths"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Path world = Files.createDirectories(server.resolve("world"));
+        Files.writeString(world.resolve("level.dat"), "intact");
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Data.write(dir.resolve("instance.json"), new Data.Instance(id, "SecPaths", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+        Path backupsDir = Files.createDirectories(dir.resolve("backups"));
+
+        // Traversal, absolute, UNC, Windows reserved device names
+        List<String> badEntries = List.of(
+                "world/../evil.txt",
+                "../world/level.dat",
+                "/etc/passwd",
+                "C:/Windows/win.ini",
+                "\\\\server\\share\\file.txt",
+                "world/CON.txt",
+                "world/NUL",
+                "world/COM1.dat",
+                "world/bad*name.txt",
+                "world/trailing. "
+        );
+        int idx = 0;
+        for (String bad : badEntries) {
+            String fname = "bad-" + (++idx) + ".zip";
+            writeZip(backupsDir.resolve(fname), Map.of(bad, "evil"));
+            assertThrows(IOException.class, () -> Backups.restore(data, id, fname, null), "Should reject: " + bad);
+        }
+
+        // Case-insensitive path collision
+        Path caseConflict = backupsDir.resolve("case-conflict.zip");
+        try (var zos = new ZipOutputStream(Files.newOutputStream(caseConflict))) {
+            zos.putNextEntry(new ZipEntry("world/Level.dat"));
+            zos.write("A".getBytes());
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("world/level.dat"));
+            zos.write("B".getBytes());
+            zos.closeEntry();
+        }
+        assertThrows(IOException.class, () -> Backups.restore(data, id, "case-conflict.zip", null));
+
+        // File vs directory collision
+        Path dirFileConflict = backupsDir.resolve("dir-file-conflict.zip");
+        try (var zos = new ZipOutputStream(Files.newOutputStream(dirFileConflict))) {
+            zos.putNextEntry(new ZipEntry("world/region"));
+            zos.write("file".getBytes());
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("world/region/r.0.0.mca"));
+            zos.write("nested".getBytes());
+            zos.closeEntry();
+        }
+        assertThrows(IOException.class, () -> Backups.restore(data, id, "dir-file-conflict.zip", null));
+
+        // Abnormal compression ratio (ZIP bomb: 2 MiB zeros compresses to ~2 KB => ratio > 500x)
+        Path bomb = backupsDir.resolve("zip-bomb.zip");
+        try (var zos = new ZipOutputStream(Files.newOutputStream(bomb))) {
+            zos.setLevel(Deflater.BEST_COMPRESSION);
+            zos.putNextEntry(new ZipEntry("world/zeros.dat"));
+            byte[] zeros = new byte[2 * 1024 * 1024];
+            zos.write(zeros);
+            zos.closeEntry();
+        }
+        assertThrows(IOException.class, () -> Backups.restore(data, id, "zip-bomb.zip", null,
+                new Backups.Limits(100, 16L * 1024 * 1024, 50.0), Backups.DEFAULT_MOVER));
+
+        assertEquals("intact", Files.readString(world.resolve("level.dat")));
+    }
+
+    @Test void p0_rejectsSymlinkOrJunctionTargetAndPreservesOutsideFiles() throws Exception {
+        var data = new Data(temp.resolve("data-p0-sec-link"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Path outside = Files.createDirectories(temp.resolve("outside-secret"));
+        Files.writeString(outside.resolve("secret.txt"), "do-not-touch");
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Data.write(dir.resolve("instance.json"), new Data.Instance(id, "SecLink", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+
+        Path worldPath = server.resolve("world");
+        boolean linkCreated = false;
+        if (System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) {
+            try {
+                Process p = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J", worldPath.toString(), outside.toString())
+                        .redirectErrorStream(true).start();
+                linkCreated = (p.waitFor() == 0) && Files.exists(worldPath, LinkOption.NOFOLLOW_LINKS);
+            } catch (IOException ignored) {
+            }
+            if (!linkCreated) {
+                try {
+                    Files.createSymbolicLink(worldPath, outside);
+                    linkCreated = Files.exists(worldPath, LinkOption.NOFOLLOW_LINKS);
+                } catch (IOException | UnsupportedOperationException | SecurityException ignored) {
+                }
+            }
+        } else {
+            Files.createSymbolicLink(worldPath, outside);
+            linkCreated = true;
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(linkCreated, "OS/sandbox blocks junction & symlink creation");
+        assertTrue(Data.isLinkOrReparsePoint(worldPath));
+
+        Path validZip = dir.resolve("backups").resolve("valid.zip");
+        writeZip(validZip, Map.of("world/level.dat", "restored"));
+        assertThrows(IOException.class, () -> Backups.restore(data, id, "valid.zip", null));
+        assertEquals("do-not-touch", Files.readString(outside.resolve("secret.txt")));
+
+        // Verify Data.discardStage removes the link itself without touching outside target
+        Data.discardStage(worldPath);
+        assertFalse(Files.exists(worldPath, LinkOption.NOFOLLOW_LINKS));
+        assertEquals("do-not-touch", Files.readString(outside.resolve("secret.txt")));
+    }
+
+    @Test void p0_cancelledRestoreLeavesWorldIntactAndCleansStage() throws Exception {
+        var data = new Data(temp.resolve("data-p0-cancel"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Path world = Files.createDirectories(server.resolve("world"));
+        Files.writeString(world.resolve("level.dat"), "before-cancel");
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Data.write(dir.resolve("instance.json"), new Data.Instance(id, "CancelTest", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+
+        var snap = Backups.create(data, id, "snap", null);
+        Files.writeString(world.resolve("level.dat"), "current-live");
+
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(IOException.class, () -> Backups.restore(data, id, snap.file(), null));
+        } finally {
+            Thread.interrupted(); // clear interrupt flag
+        }
+        assertEquals("current-live", Files.readString(world.resolve("level.dat")));
+        assertFalse(Backups.hasPendingRestore(dir));
+        try (var s = Files.list(dir)) {
+            assertTrue(s.noneMatch(p -> p.getFileName().toString().startsWith(".restore-stage-")));
+        }
+    }
+
     private static String readServerProp(Path file, String key) throws IOException {
         var props = new Properties();
         try (var in = Files.newInputStream(file)) { props.load(in); }
@@ -759,5 +950,203 @@ class BackupsAndConfigTest {
             }
         }
         return result;
+    }
+
+    @Test void hardened_positiveWorldAuthRejectsForgedDirsAndBadJournalWhileAllowingTrustedHistory() throws Exception {
+        var data = new Data(temp.resolve("hardened-auth"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "AuthSrv", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+
+        Path world = Files.createDirectories(server.resolve("world"));
+        Files.writeString(world.resolve("level.dat"), "main-world");
+        Path customUnregistered = Files.createDirectories(server.resolve("custom_unregistered"));
+        Files.writeString(customUnregistered.resolve("secret.txt"), "keep-me");
+        Path plugins = Files.createDirectories(server.resolve("plugins"));
+        Files.writeString(plugins.resolve("AuthPlugin.jar"), "keep-plugin");
+
+        // 1. Forged backup declaring unregistered directory must be rejected even if .zip + .json self-consistent
+        Path forgedZip = dir.resolve("backups").resolve("forged-custom.zip");
+        writeZip(forgedZip, Map.of("custom_unregistered/secret.txt", "overwritten"));
+        Data.write(dir.resolve("backups").resolve("forged-custom.zip.json"),
+                new Backups.BackupEntry("forged-custom.zip", java.time.Instant.now().toString(),
+                        "custom_unregistered", Files.size(forgedZip), "forged", List.of("custom_unregistered")));
+
+        var forgedPreview = Backups.previewRestore(data, id, "forged-custom.zip");
+        assertFalse(forgedPreview.resolvable());
+        assertThrows(IOException.class, () -> Backups.restore(data, id, "forged-custom.zip", null));
+        assertEquals("keep-me", Files.readString(customUnregistered.resolve("secret.txt")));
+        assertEquals("keep-plugin", Files.readString(plugins.resolve("AuthPlugin.jar")));
+
+        // 2. Malicious restore-journal.json pointing to unregistered/reserved dir must be rejected on reconcile
+        Path badHold = Files.createDirectories(dir.resolve(".restore-hold-bad"));
+        Files.createDirectories(badHold.resolve("plugins"));
+        Files.writeString(badHold.resolve("plugins/Evil.jar"), "evil");
+        Data.write(dir.resolve("restore-journal.json"), Map.of(
+                "state", "SWAPPING",
+                "backupFile", "forged-custom.zip",
+                "stageDir", ".restore-stage-bad",
+                "holdDir", badHold.getFileName().toString(),
+                "managedDirs", List.of("plugins"),
+                "restoreDirs", List.of("plugins"),
+                "originalExistingDirs", List.of("plugins"),
+                "createdAt", java.time.Instant.now().toString()
+        ));
+        assertThrows(IOException.class, () -> Backups.reconcilePendingRestore(data, id));
+        assertEquals("keep-plugin", Files.readString(plugins.resolve("AuthPlugin.jar")));
+        Files.deleteIfExists(dir.resolve("restore-journal.json"));
+        Data.discardStage(badHold);
+
+        // 3. Explicitly registered / configured historical world CAN be restored safely even after switching level-name
+        Files.writeString(server.resolve("server.properties"), "level-name=hist_world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Path histDir = Files.createDirectories(server.resolve("hist_world"));
+        Files.writeString(histDir.resolve("level.dat"), "hist-v1");
+        var histBackup = Backups.create(data, id, "Hist v1", null);
+        Files.writeString(histDir.resolve("level.dat"), "hist-v2");
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+
+        var histPreview = Backups.previewRestore(data, id, histBackup.file());
+        assertTrue(histPreview.resolvable());
+        assertEquals("hist_world", histPreview.targetWorld());
+        Backups.restore(data, id, histBackup.file(), null);
+        assertEquals("hist-v1", Files.readString(histDir.resolve("level.dat")));
+        assertEquals("keep-me", Files.readString(customUnregistered.resolve("secret.txt")));
+    }
+
+    @Test void hardened_consistentCompressionDirEntryLimitsAndContentFingerprintToctou() throws Exception {
+        var data = new Data(temp.resolve("hardened-zip-fp"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "ZipHardened", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+
+        // 1. High-compression 2 MiB world data must round-trip cleanly (create -> preview -> restore)
+        Path world = Files.createDirectories(server.resolve("world"));
+        byte[] highlyCompressible = new byte[2 * 1024 * 1024];
+        Files.write(world.resolve("region_zeros.dat"), highlyCompressible);
+        var highBackup = Backups.create(data, id, "HighRatio", null);
+        assertTrue(Files.size(dir.resolve("backups").resolve(highBackup.file())) < 8192);
+        Files.writeString(world.resolve("region_zeros.dat"), "dirty");
+        Backups.restore(data, id, highBackup.file(), null);
+        assertEquals(2 * 1024 * 1024, Files.size(world.resolve("region_zeros.dat")));
+
+        // 2. Entry limit MUST include directory entries (3 dirs under limit=2 must reject & clean stage)
+        Path dirOnlyZip = dir.resolve("backups").resolve("three-dirs.zip");
+        try (var zos = new ZipOutputStream(Files.newOutputStream(dirOnlyZip))) {
+            zos.putNextEntry(new ZipEntry("world/a/"));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("world/b/"));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("world/c/"));
+            zos.closeEntry();
+        }
+        assertThrows(IOException.class, () -> Backups.restore(
+                data, id, "three-dirs.zip", null, new Backups.Limits(2, 1024 * 1024), Backups.DEFAULT_MOVER));
+        try (var rootList = Files.list(dir)) {
+            assertFalse(rootList.anyMatch(p -> p.getFileName().toString().startsWith(".restore-stage-")));
+        }
+
+        // 3. Same size & same mtime with different ZIP content MUST produce distinct fingerprints & fail TOCTOU check
+        Path fpZip = dir.resolve("backups").resolve("same-stat.zip");
+        writeZip(fpZip, Map.of("world/level.dat", "AAA"));
+        Data.write(dir.resolve("backups").resolve("same-stat.zip.json"),
+                new Backups.BackupEntry("same-stat.zip", java.time.Instant.now().toString(),
+                        "world", Files.size(fpZip), "fp", List.of("world")));
+        var mtime = Files.getLastModifiedTime(fpZip);
+        long sizeBefore = Files.size(fpZip);
+        var fp1 = Backups.previewRestore(data, id, "same-stat.zip").fingerprint();
+
+        writeZip(fpZip, Map.of("world/level.dat", "BBB"));
+        Files.setLastModifiedTime(fpZip, mtime);
+        assertEquals(sizeBefore, Files.size(fpZip));
+        var fp2 = Backups.previewRestore(data, id, "same-stat.zip").fingerprint();
+        assertNotEquals(fp1, fp2);
+
+        // Passing stale fp1 after content replacement must reject restore
+        IOException toctouEx = assertThrows(IOException.class, () -> Backups.restore(
+                data, id, "same-stat.zip", fp1, null, Backups.Limits.DEFAULT, Backups.DEFAULT_MOVER, Backups.DEFAULT_VERIFIER));
+        assertTrue(toctouEx.getMessage().contains("发生变化"));
+    }
+
+    @Test void liveHotBackupCallsPrepareAndAlwaysFinishesSaveOn() throws Exception {
+        var data = new Data(temp.resolve("live-hot-backup"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "HotSrv", "paper", "1.21.4", 21, "java", 25565, 2048));
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Path world = Files.createDirectories(server.resolve("world"));
+        Files.writeString(world.resolve("level.dat"), "live-world-v1");
+        Files.writeString(world.resolve("session.lock"), "active-lock");
+
+        // Simulate running server via active.json
+        Files.writeString(dir.resolve("active.json"), "{\"pid\":99999}");
+
+        var events = new ArrayList<String>();
+        Backups.LiveBackupHook hook = new Backups.LiveBackupHook() {
+            @Override
+            public void prepare(Path instanceDir, UUID instId) {
+                events.add("prepare");
+            }
+
+            @Override
+            public void finish(Path instanceDir, UUID instId) {
+                events.add("finish");
+            }
+        };
+
+        var entry = Backups.create(data, id, "热备份测试", null, Backups.Limits.DEFAULT, hook);
+        assertEquals(List.of("prepare", "finish"), events);
+        assertEquals("热备份测试", entry.note());
+        assertEquals(1, Backups.list(data, id).size());
+
+        // Restore must still be strictly blocked while active.json exists
+        assertThrows(IOException.class, () -> Backups.restore(data, id, entry.file(), null));
+
+        // Even if snapshot fails (e.g. byte limit exceeded), finish (save-on) must still run
+        events.clear();
+        assertThrows(IOException.class, () -> Backups.create(
+                data, id, "fail", null, new Backups.Limits(100, 1), hook));
+        assertEquals(List.of("prepare", "finish"), events);
+    }
+
+    @Test void scheduledBackupPolicyAndAutoTrigger() throws Exception {
+        var data = new Data(temp.resolve("sched-backup"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "SchedSrv", "vanilla", "1.21.4", 21, "java", 25565, 2048));
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Path world = Files.createDirectories(server.resolve("world"));
+        Files.writeString(world.resolve("level.dat"), "sched-v1");
+
+        var daemon = new Daemon(data);
+        @SuppressWarnings("unchecked")
+        var saved = (Map<String, Object>) daemon.handle(List.of("backup-policy-save", id.toString(), "2", "true", "15"));
+        assertEquals(2, saved.get("backupRetention"));
+        assertEquals(true, saved.get("autoBackupEnabled"));
+        assertEquals(15, saved.get("autoBackupIntervalMinutes"));
+
+        // Before 15 minutes have elapsed, scheduler does not trigger
+        long now = System.currentTimeMillis();
+        daemon.runScheduledBackups(now + 5 * 60_000L);
+        assertEquals(0, Backups.list(data, id).size());
+
+        // After >= 15 minutes, scheduler submits automatic backup
+        daemon.runScheduledBackups(now + 16 * 60_000L);
+        long deadline = System.currentTimeMillis() + 5_000L;
+        while (Backups.list(data, id).isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+        }
+        var backups = Backups.list(data, id);
+        assertEquals(1, backups.size());
+        assertEquals("定时自动备份", backups.getFirst().note());
     }
 }

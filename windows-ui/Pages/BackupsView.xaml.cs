@@ -20,12 +20,28 @@ public partial class BackupsView : UserControl
 
     public sealed record BackupRow(string File, string CreatedAt, string WorldName, long SizeBytes, string Note, IReadOnlyList<string> WorldDirs)
     {
+        public string FormattedTime => DateTimeOffset.TryParse(CreatedAt, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal, out var time)
+            ? time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : CreatedAt;
+        public string DisplayTitle => string.IsNullOrWhiteSpace(Note) ? FormattedTime : Note;
+        public string SourceTag => Note.Contains("自动") ? "自动备份" : "手动备份";
+        public string SizeDisplay => SizeBytes >= 1024 * 1024
+            ? $"{SizeBytes / (1024.0 * 1024.0):F2} MB"
+            : $"{SizeBytes / 1024.0:F1} KiB";
+        public string MetaSummary
+        {
+            get
+            {
+                string dims = WorldDirs.Count > 0 ? string.Join("、", WorldDirs) : WorldName;
+                return string.IsNullOrWhiteSpace(Note) ? dims : $"{FormattedTime}  ·  {dims}";
+            }
+        }
+
         public override string ToString()
         {
-            string ts = CreatedAt.Length >= 19 ? CreatedAt[..19].Replace('T', ' ') : CreatedAt;
             string dims = WorldDirs.Count > 0 ? $" [{string.Join(", ", WorldDirs)}]" : "";
             string notePart = string.IsNullOrWhiteSpace(Note) ? "" : $" · 备注：{Note}";
-            return $"{ts}  |  {WorldName}{dims}  |  {SizeBytes / 1024.0:F1} KiB{notePart}  ({File})";
+            return $"{FormattedTime}  |  {WorldName}{dims}  |  {SizeDisplay}{notePart}  ({File})";
         }
     }
 
@@ -36,55 +52,88 @@ public partial class BackupsView : UserControl
         _notify = notify;
         _onTaskSubmitted = onTaskSubmitted;
         _overlayHost = overlayHost;
+        WorldBlockIconHost.Content = StatusBadgeHelper.CreateVersionBlockIcon("release", 32);
         UpdateActionButtons();
     }
 
-    public IReadOnlyList<FrameworkElement> GetAnimationModules() => [InfoGroup, ToolbarGroup, BackupListBox];
+    public IReadOnlyList<FrameworkElement> GetAnimationModules() => [CurrentWorldCard, HistoryCard, PolicyExpander];
 
     public void BindInstance(InstanceItem? item, bool forceSwitch)
     {
         bool switched = forceSwitch || _current?.Id != item?.Id;
         _current = item;
-        if (!switched) return;
+        if (!switched)
+        {
+            UpdateActionButtons();
+            return;
+        }
 
         _loadedInstanceId = null;
         _loadSeq++;
-        NoteBox.Clear();
         BackupListBox.SelectedItem = null;
         BackupListBox.ItemsSource = null;
+        BackupListBox.Visibility = Visibility.Collapsed;
+        EmptyBackupText.Visibility = Visibility.Visible;
+        EmptyBackupText.Text = "正在读取…";
+        BackupCountText.Text = "";
         UpdateActionButtons();
 
         if (item == null)
         {
-            InfoGroup.Text = "未选择实例，请先在列表或上方选择器中选择实例。";
+            CurrentWorldNameText.Text = "当前世界";
+            InfoGroup.Text = "请先选择一个服务器实例";
+            EmptyBackupText.Text = "暂无世界备份";
             return;
         }
 
-        InfoGroup.Text = $"正在读取「{item.Name}」的备份列表…（备份与恢复要求服务器处于停服状态）";
+        CurrentWorldNameText.Text = $"{item.Name} · 当前世界";
+        InfoGroup.Text = "正在读取备份信息…";
         _ = RefreshAsync();
     }
 
     private void BackupList_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateActionButtons();
 
+    private void AutoBackupCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (AutoBackupIntervalCombo == null || IntervalLabel == null || IntervalPanel == null) return;
+        IntervalLabel.Visibility = IntervalPanel.Visibility = AutoBackupCheck.IsChecked == true
+            ? Visibility.Visible : Visibility.Collapsed;
+        bool loadedForCurrent = _current != null && _loadedInstanceId == _current.Id;
+        AutoBackupIntervalCombo.IsEnabled = loadedForCurrent && AutoBackupCheck.IsChecked == true;
+    }
+
     private void UpdateActionButtons()
     {
         bool hasInstance = _current != null;
+        bool isRunning = _current?.IsActive == true;
         bool loadedForCurrent = hasInstance && _loadedInstanceId == _current!.Id;
         bool hasSelection = loadedForCurrent && BackupListBox.SelectedItem is BackupRow;
+
         CreateBackupBtn.IsEnabled = hasInstance;
         RefreshBackupBtn.IsEnabled = hasInstance;
-        RestoreBackupBtn.IsEnabled = hasSelection;
+        SavePolicyBtn.IsEnabled = loadedForCurrent;
+        RetentionBox.IsEnabled = loadedForCurrent;
+        AutoBackupCheck.IsEnabled = loadedForCurrent;
+        AutoBackupIntervalCombo.IsEnabled = loadedForCurrent && AutoBackupCheck.IsChecked == true;
+        RunningRestoreHint.Visibility = (isRunning && hasSelection) ? Visibility.Visible : Visibility.Collapsed;
+        RestoreBackupBtn.IsEnabled = hasSelection && !isRunning;
         DeleteBackupBtn.IsEnabled = hasSelection;
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => _ = RefreshAsync();
 
-    public async Task RefreshAsync()
+    public void RefreshHistoryAfterTask()
+    {
+        if (_current != null) _ = RefreshAsync(historyOnly: _loadedInstanceId == _current.Id);
+    }
+
+    public async Task RefreshAsync(bool historyOnly = false)
     {
         if (_current == null) return;
         string targetId = _current.Id;
         string targetName = _current.Name;
         long seq = ++_loadSeq;
+        string? selectedFile = historyOnly ? (BackupListBox.SelectedItem as BackupRow)?.File : null;
 
         _loadedInstanceId = null;
         BackupListBox.SelectedItem = null;
@@ -122,9 +171,37 @@ public partial class BackupsView : UserControl
                 }
             }
             BackupListBox.ItemsSource = rows;
+            if (selectedFile != null) BackupListBox.SelectedItem = rows.FirstOrDefault(r => r.File == selectedFile);
+            BackupListBox.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            EmptyBackupText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            EmptyBackupText.Text = "暂无世界备份";
+            BackupCountText.Text = rows.Count > 0 ? $"共 {rows.Count} 份" : "";
             _loadedInstanceId = targetId;
-            InfoGroup.Text = $"「{targetName}」共 {rows.Count} 份世界备份（恢复前会自动为当前世界创建保护快照）。";
+            if (rows.Count > 0)
+            {
+                CurrentWorldNameText.Text = $"{rows[0].WorldName}";
+                InfoGroup.Text = $"最后备份：{rows[0].FormattedTime}";
+            }
+            else
+            {
+                CurrentWorldNameText.Text = $"{targetName} · 当前世界";
+                InfoGroup.Text = "点击「立即备份」保存当前世界";
+            }
             UpdateActionButtons();
+
+            try
+            {
+                if (historyOnly) return;
+                var policy = await _rpc.CallAsync(["backup-policy-get", targetId]);
+                if (seq == _loadSeq && _current?.Id == targetId && policy != null)
+                {
+                    ApplyPolicyUi(policy);
+                }
+            }
+            catch
+            {
+                // Ignore policy load errors if older daemon
+            }
         }
         catch (Exception ex)
         {
@@ -136,15 +213,110 @@ public partial class BackupsView : UserControl
         }
     }
 
-    private async void Create_Click(object sender, RoutedEventArgs e)
+    private void ApplyPolicyUi(JsonNode policy)
+    {
+        int retention = policy["backupRetention"]?.GetValue<int>() ?? 10;
+        bool enabled = policy["autoBackupEnabled"]?.GetValue<bool>() ?? false;
+        int interval = policy["autoBackupIntervalMinutes"]?.GetValue<int>() ?? 60;
+        string nextAt = policy["nextBackupAt"]?.GetValue<string>() ?? "";
+
+        RetentionBox.Text = retention.ToString();
+        AutoBackupCheck.IsChecked = enabled;
+        SelectIntervalItem(interval);
+
+        if (enabled && !string.IsNullOrWhiteSpace(nextAt) && DateTimeOffset.TryParse(nextAt, out var dt))
+        {
+            PolicyStatusText.Text = $"下次自动备份：{dt.LocalDateTime:MM-dd HH:mm}";
+        }
+        else
+        {
+            PolicyStatusText.Text = "";
+        }
+        AutoBackupIntervalCombo.IsEnabled = _current != null && _loadedInstanceId == _current.Id && enabled;
+    }
+
+    private void SelectIntervalItem(int minutes)
+    {
+        foreach (var obj in AutoBackupIntervalCombo.Items)
+        {
+            if (obj is ComboBoxItem cbi && int.TryParse(cbi.Tag?.ToString(), out int tagVal) && tagVal == minutes)
+            {
+                AutoBackupIntervalCombo.SelectedItem = cbi;
+                return;
+            }
+        }
+        AutoBackupIntervalCombo.SelectedIndex = 2; // 60 min fallback
+    }
+
+    private async void SavePolicy_Click(object sender, RoutedEventArgs e)
+    {
+        if (_current == null || _loadedInstanceId != _current.Id) return;
+        if (!int.TryParse(RetentionBox.Text.Trim(), out int retention) || retention < 1 || retention > 100)
+        {
+            _notify("保留份数须为 1 至 100 之间的整数", true);
+            return;
+        }
+        bool enabled = AutoBackupCheck.IsChecked == true;
+        int interval = 60;
+        if (AutoBackupIntervalCombo.SelectedItem is ComboBoxItem cbi && int.TryParse(cbi.Tag?.ToString(), out int tagVal))
+        {
+            interval = tagVal;
+        }
+        string targetId = _current.Id;
+        SavePolicyBtn.IsEnabled = false;
+        try
+        {
+            var policy = await _rpc.CallAsync([
+                "backup-policy-save",
+                targetId,
+                retention.ToString(),
+                enabled ? "true" : "false",
+                interval.ToString()
+            ]);
+            if (_current?.Id == targetId && policy != null)
+            {
+                ApplyPolicyUi(policy);
+            }
+            _notify("已保存备份保留与定时策略", false);
+        }
+        catch (Exception ex)
+        {
+            _notify("保存备份策略失败：" + ex.Message, true);
+        }
+        finally
+        {
+            UpdateActionButtons();
+        }
+    }
+
+    private void Create_Click(object sender, RoutedEventArgs e)
     {
         if (_current == null) return;
         string targetId = _current.Id;
+        string targetName = _current.Name;
+
+        if (_overlayHost != null)
+        {
+            OverlayHelper.ShowInputDialog(
+                _overlayHost,
+                "创建世界备份",
+                $"为「{targetName}」创建世界备份。备注可选，留空将使用当前时间。",
+                "例如：更新模组前",
+                "立即备份",
+                note => _ = SubmitCreateBackupAsync(targetId, note));
+        }
+        else
+        {
+            _ = SubmitCreateBackupAsync(targetId, "");
+        }
+    }
+
+    private async Task SubmitCreateBackupAsync(string targetId, string note)
+    {
         try
         {
-            var res = await _rpc.CallAsync(["backup-create-async", targetId, NoteBox.Text.Trim()]);
-            if (_current?.Id == targetId) NoteBox.Clear();
-            _notify("已加入后台备份队列：" + (res?["title"]?.GetValue<string>() ?? ""), false);
+            var res = await _rpc.CallAsync(["backup-create-async", targetId, note]);
+            _notify("已开始备份：" + (res?["title"]?.GetValue<string>() ?? ""), false);
             _onTaskSubmitted();
         }
         catch (Exception ex) { _notify("创建备份失败：" + ex.Message, true); }

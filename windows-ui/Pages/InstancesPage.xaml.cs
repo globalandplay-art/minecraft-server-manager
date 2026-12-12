@@ -303,10 +303,7 @@ public partial class InstancesPage : UserControl
         }
         else
         {
-            // Section III table: row-end Start button uses deep-blue text/outline rather than heavy solid primary fill
-            var startBtn = new Button { Content = "启动" };
-            startBtn.SetResourceReference(Control.ForegroundProperty, "Msl.LinkFg");
-            startBtn.SetResourceReference(Control.BorderBrushProperty, "Msl.TintBorder");
+            var startBtn = new Button { Content = "启动", Style = (Style)FindResource("PrimaryButton") };
             startBtn.Click += (_, e) => { e.Handled = true; _runInstanceAction(item.Id, "start"); };
             actionPanel.Children.Add(startBtn);
         }
@@ -322,25 +319,14 @@ public partial class InstancesPage : UserControl
             Padding = new Thickness(14, 12, 14, 12),
             Cursor = Cursors.Hand
         };
+        MslHoverEffect.SetIsEnabled(row, true);
+        MslHoverEffect.SetRadius(row, 140);
+        MslHoverEffect.SetBorderHighlightEnabled(row, true);
         if (isSelected)
         {
             row.SetResourceReference(Border.BackgroundProperty, "Msl.SelectedBg");
             row.SetResourceReference(Border.BorderBrushProperty, "Msl.TintBorder");
         }
-        row.MouseEnter += (_, _) =>
-        {
-            string id = (row.Tag as InstanceRowHandle)?.Item.Id ?? item.Id;
-            bool sel = _lastFocusedInstanceId == id;
-            if (!sel) row.SetResourceReference(Border.BackgroundProperty, "Msl.InputHoverBg");
-            row.SetResourceReference(Border.BorderBrushProperty, sel ? "Msl.FocusBorder" : "Msl.TintBorder");
-        };
-        row.MouseLeave += (_, _) =>
-        {
-            string id = (row.Tag as InstanceRowHandle)?.Item.Id ?? item.Id;
-            bool sel = _lastFocusedInstanceId == id;
-            row.SetResourceReference(Border.BackgroundProperty, sel ? "Msl.SelectedBg" : "Msl.CardBg");
-            row.SetResourceReference(Border.BorderBrushProperty, sel ? "Msl.TintBorder" : "Msl.BorderSubtle");
-        };
         row.MouseLeftButtonUp += (_, _) =>
         {
             var current = (row.Tag as InstanceRowHandle)?.Item ?? item;

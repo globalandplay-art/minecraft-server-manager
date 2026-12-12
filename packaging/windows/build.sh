@@ -105,6 +105,7 @@ fi
 
 mkdir -p -- "$(dirname -- "$output")"
 "${MAKENSIS:-makensis}" -V3 \
+    -DAPP_VERSION="${APP_VERSION:-0.1.0-dev}" \
     -DAPP_JAR="$jar" \
     -DRUNTIME_DIR="$runtime" \
     -DDESKTOP_DIR="$desktop" \

@@ -151,12 +151,20 @@ public final class Main {
                 }
             }
         }
-        return LocalRpc.call(path, Daemon.identity(data), args, switch (args.getFirst()) {
-            case "install", "install-fabric", "install-paper" -> 20 * 60_000;
+        return LocalRpc.call(path, Daemon.identity(data), args, rpcTimeoutMs(args.getFirst()));
+    }
+
+    static int rpcTimeoutMs(String command) {
+        if (command == null) return 60_000;
+        return switch (command) {
+            case "install", "install-fabric", "install-paper", "install-forge", "install-neoforge",
+                 "import-copy", "import-mrpack", "switch-version",
+                 "backup-create", "backup-restore",
+                 "resources-install", "resources-update" -> 20 * 60_000;
             case "shutdown", "start-all", "stop-all" -> 30 * 60_000;
             case "stop", "restart" -> 150_000;
             default -> 60_000;
-        });
+        };
     }
 
     private static void console(Data data, String id) throws Exception {

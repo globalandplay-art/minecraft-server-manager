@@ -63,10 +63,22 @@ public sealed class LocalRpcClient : IRpcClient
     public async Task<JsonNode?> CallAsync(IReadOnlyList<string> args, int timeoutMs = 60_000, CancellationToken ct = default)
     {
         if (args.Count == 0) throw new ArgumentException("RPC args cannot be empty");
+        int effectiveTimeout = timeoutMs == 60_000 ? DefaultTimeoutMs(args[0]) : timeoutMs;
         await EnsureDaemonAsync(args[0] == "shutdown", ct).ConfigureAwait(false);
         var endpoint = await ReadEndpointAsync(EndpointPath, DaemonIdentity, ct).ConfigureAwait(false);
-        return await SendAsync(endpoint, args, timeoutMs, ct).ConfigureAwait(false);
+        return await SendAsync(endpoint, args, effectiveTimeout, ct).ConfigureAwait(false);
     }
+
+    public static int DefaultTimeoutMs(string command) => command switch
+    {
+        "install" or "install-fabric" or "install-paper" or "install-forge" or "install-neoforge"
+            or "import-copy" or "import-mrpack" or "switch-version"
+            or "backup-create" or "backup-restore"
+            or "resources-install" or "resources-update" => 20 * 60_000,
+        "shutdown" or "start-all" or "stop-all" => 30 * 60_000,
+        "stop" or "restart" => 150_000,
+        _ => 60_000
+    };
 
     private async Task EnsureDaemonAsync(bool isShutdown, CancellationToken ct)
     {
@@ -368,31 +380,38 @@ public sealed class LocalRpcClient : IRpcClient
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeoutMs);
 
-        using var tcp = new TcpClient();
-        await tcp.ConnectAsync(IPAddress.Loopback, endpoint.Port, cts.Token).ConfigureAwait(false);
-        tcp.ReceiveTimeout = timeoutMs;
-        tcp.SendTimeout = timeoutMs;
+        try
+        {
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(IPAddress.Loopback, endpoint.Port, cts.Token).ConfigureAwait(false);
+            tcp.ReceiveTimeout = timeoutMs;
+            tcp.SendTimeout = timeoutMs;
 
-        await using var stream = tcp.GetStream();
-        var reqBytes = JsonSerializer.SerializeToUtf8Bytes(new RpcRequest(endpoint.Identity, endpoint.Key, args));
-        if (reqBytes.Length > MaxMessage) throw new LocalRpcException("控制消息过大");
+            await using var stream = tcp.GetStream();
+            var reqBytes = JsonSerializer.SerializeToUtf8Bytes(new RpcRequest(endpoint.Identity, endpoint.Key, args));
+            if (reqBytes.Length > MaxMessage) throw new LocalRpcException("控制消息过大");
 
-        byte[] lenBuf = new byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(lenBuf, reqBytes.Length);
-        await stream.WriteAsync(lenBuf, cts.Token).ConfigureAwait(false);
-        await stream.WriteAsync(reqBytes, cts.Token).ConfigureAwait(false);
-        await stream.FlushAsync(cts.Token).ConfigureAwait(false);
+            byte[] lenBuf = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(lenBuf, reqBytes.Length);
+            await stream.WriteAsync(lenBuf, cts.Token).ConfigureAwait(false);
+            await stream.WriteAsync(reqBytes, cts.Token).ConfigureAwait(false);
+            await stream.FlushAsync(cts.Token).ConfigureAwait(false);
 
-        await ReadExactAsync(stream, lenBuf, cts.Token).ConfigureAwait(false);
-        int respLen = BinaryPrimitives.ReadInt32BigEndian(lenBuf);
-        if (respLen < 1 || respLen > MaxMessage) throw new IOException("Invalid control message length");
+            await ReadExactAsync(stream, lenBuf, cts.Token).ConfigureAwait(false);
+            int respLen = BinaryPrimitives.ReadInt32BigEndian(lenBuf);
+            if (respLen < 1 || respLen > MaxMessage) throw new IOException("Invalid control message length");
 
-        byte[] respBytes = new byte[respLen];
-        await ReadExactAsync(stream, respBytes, cts.Token).ConfigureAwait(false);
-        var resp = JsonSerializer.Deserialize<RpcResponse>(respBytes)
-            ?? throw new IOException("Empty RPC response");
-        if (!string.IsNullOrEmpty(resp.Error)) throw new LocalRpcException(resp.Error);
-        return resp.Result;
+            byte[] respBytes = new byte[respLen];
+            await ReadExactAsync(stream, respBytes, cts.Token).ConfigureAwait(false);
+            var resp = JsonSerializer.Deserialize<RpcResponse>(respBytes)
+                ?? throw new IOException("Empty RPC response");
+            if (!string.IsNullOrEmpty(resp.Error)) throw new LocalRpcException(resp.Error);
+            return resp.Result;
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"本地 RPC 调用超时（命令：{args[0]}，时限 {Math.Max(1, timeoutMs / 1000)} 秒）", ex);
+        }
     }
 
     private static async Task ReadExactAsync(NetworkStream stream, byte[] buffer, CancellationToken ct)

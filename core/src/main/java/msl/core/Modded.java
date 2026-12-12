@@ -92,23 +92,37 @@ public final class Modded implements ServerProvider {
     }
 
     @Override public void prepare(Release release, Path server, Path executable) throws IOException, InterruptedException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Loader installation cancelled before start");
+        }
         Path log = server.resolve("loader-install.log");
         Process process = new ProcessBuilder(executable.toString(), "-jar", release.jar().toString(), "--installServer")
                 .directory(server.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
-            if (!process.waitFor(10, TimeUnit.MINUTES)) throw new IOException("Loader installer timed out");
+            if (!process.waitFor(10, TimeUnit.MINUTES)) {
+                throw new IOException("Loader installer timed out after 10 minutes (see loader-install.log)");
+            }
             if (process.exitValue() != 0) {
                 try (var in = Files.newInputStream(log)) {
                     long skip = Math.max(0, Files.size(log) - 4000);
                     in.skipNBytes(skip);
-                    throw new IOException("Loader installer failed: " + new String(in.readNBytes(4000), java.nio.charset.StandardCharsets.UTF_8));
+                    throw new IOException("Loader installer failed (exit " + process.exitValue() + "): "
+                            + new String(in.readNBytes(4000), java.nio.charset.StandardCharsets.UTF_8));
                 }
             }
             launchFile(server, release.version(), neo);
         } finally {
             if (process.isAlive()) {
+                try {
+                    process.descendants().forEach(ProcessHandle::destroyForcibly);
+                } catch (UnsupportedOperationException ignored) {}
                 process.destroyForcibly();
-                process.waitFor(10, TimeUnit.SECONDS);
+                boolean interrupted = Thread.interrupted();
+                try {
+                    process.waitFor(10, TimeUnit.SECONDS);
+                } finally {
+                    if (interrupted) Thread.currentThread().interrupt();
+                }
             }
         }
     }

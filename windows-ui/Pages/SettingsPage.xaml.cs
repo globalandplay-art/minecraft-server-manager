@@ -189,7 +189,7 @@ public partial class SettingsPage : UserControl
 
             var txt = new StackPanel();
             txt.Children.Add(new TextBlock { Text = palette.Name, FontWeight = FontWeights.Bold });
-            txt.Children.Add(new TextBlock { Text = palette.Description, Style = (Style)FindResource("MutedText"), FontSize = 11 });
+            txt.Children.Add(new TextBlock { Text = palette.Description, Style = (Style)FindResource("MutedText"), FontSize = 12 });
             row.Children.Add(txt);
 
             rb.Content = row;

@@ -167,7 +167,7 @@ public partial class ConsoleView : UserControl
         var tb = new TextBlock
         {
             FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-            FontSize = 12.5,
+            FontSize = 13,
             TextWrapping = TextWrapping.NoWrap
         };
         tb.SetResourceReference(TextBlock.ForegroundProperty, "Msl.ConsoleText");

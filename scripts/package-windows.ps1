@@ -1,6 +1,7 @@
 ﻿param(
     [string]$OutputDir = "dist\MSL-Windows-x64",
-    [string]$ZipPath = "dist\MSL-Windows-x64.zip",
+    [string]$ZipPath = "",
+    [string]$VersionTag = "",
     [string]$DotnetExe = "dotnet",
     [string]$JavaHome = "",
     [switch]$SelfContained,
@@ -12,6 +13,13 @@
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+
+if ([string]::IsNullOrWhiteSpace($VersionTag)) {
+    $VersionTag = Get-Date -Format "yyyy-MM-dd_HH-mm"
+}
+if ([string]::IsNullOrWhiteSpace($ZipPath)) {
+    $ZipPath = "dist\MSL-Windows-x64-$VersionTag.zip"
+}
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
@@ -124,6 +132,7 @@ MSL · Minecraft Server Manager (Windows)
 1. 双击 MSL.Desktop.exe 即可直接启动（已自动探测同目录下的 MSL.jar 与 runtime\bin\java.exe）。
 2. 默认实例数据目录：%LOCALAPPDATA%\MSL-Data（可在「设置 -> Java 与数据目录」中更改）。
 3. 打包模式：$modeLabel
+4. 迭代版本：$VersionTag
 "@
         Set-Content -Path (Join-Path $stageFull "README.txt") -Value $readme -Encoding UTF8
 

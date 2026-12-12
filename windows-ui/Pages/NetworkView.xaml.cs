@@ -40,6 +40,9 @@ public partial class NetworkView : UserControl
 
     public void BindInstance(InstanceItem? item, bool forceSwitch)
     {
+        
+        ApplyLocal.IsEnabled = ApplyLan.IsEnabled = ApplyDirect.IsEnabled = item?.State == "STOPPED";
+        BindHint.Visibility = item != null && item.State != "STOPPED" ? Visibility.Visible : Visibility.Collapsed;
         if (item == null)
         {
             _current = null;

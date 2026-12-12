@@ -16,10 +16,37 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+      - if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
       - if: runner.os == 'Linux'
         run: ./gradlew --no-daemon clean build
       - if: runner.os == 'Windows'
         run: .\gradlew.bat --no-daemon clean build
+      - name: Build and verify Windows WPF desktop AcceptanceSuite
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish windows-ui/Msl.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o "$env:RUNNER_TEMP\wpf-ci-pub"
+          if ($LASTEXITCODE -ne 0) { throw "WPF publish failed with exit code $LASTEXITCODE" }
+          Copy-Item app/build/libs/MSL.jar "$env:RUNNER_TEMP\wpf-ci-pub\MSL.jar" -Force
+          $accData = Join-Path $env:RUNNER_TEMP ("msl-acc-data-" + [Guid]::NewGuid())
+          $accOut = Join-Path $env:RUNNER_TEMP ("msl-acc-out-" + [Guid]::NewGuid())
+          New-Item -ItemType Directory -Force -Path "$accData\instances\52b3088a-e2b3-42c1-ac99-dc3b17dba770\server", "$accData\instances\2c94a94c-fa70-4e75-a262-a6406a6bef71\server" | Out-Null
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText("$accData\instances\52b3088a-e2b3-42c1-ac99-dc3b17dba770\instance.json", '{"id":"52b3088a-e2b3-42c1-ac99-dc3b17dba770","name":"实例A","provider":"vanilla","version":"1.21.1","javaMajor":21,"javaExecutable":"java","port":25565,"memoryMiB":1024}', $utf8NoBom)
+          [System.IO.File]::WriteAllText("$accData\instances\2c94a94c-fa70-4e75-a262-a6406a6bef71\instance.json", '{"id":"2c94a94c-fa70-4e75-a262-a6406a6bef71","name":"实例B","provider":"paper","version":"1.21.1@1","javaMajor":21,"javaExecutable":"java","port":25566,"memoryMiB":1024}', $utf8NoBom)
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\wpf-ci-pub\MSL.Desktop.exe" -ArgumentList @('--data', $accData, '--acceptance', $accOut) -PassThru
+          if (-not $p.WaitForExit(180000)) {
+            $p.Kill()
+            throw "WPF AcceptanceSuite timed out"
+          }
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path "$accOut\acceptance.txt") { Get-Content "$accOut\acceptance.txt" }
+            throw "WPF AcceptanceSuite failed with exit code $($p.ExitCode)"
+          }
       - name: Verify packaged CLI and local daemon
         shell: pwsh
         run: |
@@ -34,6 +61,16 @@ jobs:
             java -jar app/build/libs/MSL.jar --data $data shutdown
             if ($LASTEXITCODE -ne 0) { throw "Local daemon shutdown failed" }
           }
+      - name: Upload Java and WPF test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ matrix.os }}
+          if-no-files-found: ignore
+          path: |
+            core/build/test-results/test/
+            app/build/test-results/test/
+            ${{ runner.temp }}/msl-acc-out-*/
       - uses: actions/upload-artifact@v4
         with:
           name: MSL-${{ matrix.os }}

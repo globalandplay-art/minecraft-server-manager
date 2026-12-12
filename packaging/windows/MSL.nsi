@@ -21,6 +21,9 @@ SetCompressor /SOLID lzma
   !error "SETUP_FILE must be defined (output setup executable path)"
 !endif
 
+!ifndef APP_VERSION
+  !define APP_VERSION "0.1.0-dev"
+!endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MSL"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -54,6 +57,9 @@ Section "MSL"
 !endif
   SetOutPath "$INSTDIR"
   File "${__FILEDIR__}/msl.cmd"
+  ; Clean previous bundled runtime on upgrade so stale JRE files are never left behind.
+  ; User server instances, worlds, backups, and credentials in %LOCALAPPDATA%\MSL-Data are NOT touched.
+  RMDir /r "$INSTDIR\runtime"
   SetOutPath "$INSTDIR\runtime"
   File /r "${RUNTIME_DIR}/*"
   SetOutPath "$INSTDIR"
@@ -62,7 +68,7 @@ Section "MSL"
   CreateShortcut "$SMPROGRAMS\MSL\MSL.lnk" "$INSTDIR\MSL.Desktop.exe" '--jar "$INSTDIR\MSL.jar" --java "$INSTDIR\runtime\bin\java.exe"' "$INSTDIR\MSL.Desktop.exe" 0
   CreateShortcut "$SMPROGRAMS\MSL\卸载 MSL.lnk" "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "MSL"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "0.1.0-dev"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1

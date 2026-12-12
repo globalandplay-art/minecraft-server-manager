@@ -26,6 +26,8 @@ final class Supervisor {
         return this;
     }
     private volatile boolean worldReady;
+    private final Object saveFlushLock = new Object();
+    private int saveFlushSeq;
     private BufferedWriter input;
     private SakuraSession sakura;
     private String gameAddress;
@@ -174,6 +176,12 @@ final class Supervisor {
              var reader = process.inputReader(StandardCharsets.UTF_8)) {
             for (String line; (line = reader.readLine()) != null;) {
                 if (line.contains("Done (") && line.contains("For help, type")) worldReady = true;
+                if (line.contains("Saved the game") || line.contains("Saved the world")) {
+                    synchronized (saveFlushLock) {
+                        saveFlushSeq++;
+                        saveFlushLock.notifyAll();
+                    }
+                }
                 out.write(line);
                 out.newLine();
                 out.flush();
@@ -247,6 +255,42 @@ final class Supervisor {
                     send(command);
                 }
                 yield "Command sent";
+            }
+            case "prepare-backup" -> {
+                int seqBefore;
+                synchronized (this) {
+                    if (stopping || process == null || !process.isAlive()) {
+                        throw new IOException("服务器未在运行中");
+                    }
+                    if (!worldReady) {
+                        throw new IOException("服务器正在启动中，请等待世界加载完成后再热备份");
+                    }
+                    synchronized (saveFlushLock) {
+                        seqBefore = saveFlushSeq;
+                    }
+                    send("save-off");
+                    send("save-all flush");
+                }
+                long deadline = System.currentTimeMillis() + 4_000L;
+                synchronized (saveFlushLock) {
+                    while (saveFlushSeq == seqBefore && process != null && process.isAlive() && !stopping) {
+                        long rem = deadline - System.currentTimeMillis();
+                        if (rem <= 0) break;
+                        saveFlushLock.wait(rem);
+                    }
+                }
+                if (stopping || process == null || !process.isAlive()) {
+                    throw new IOException("服务器正在停止，已中止热备份准备");
+                }
+                yield "Backup prepared";
+            }
+            case "finish-backup" -> {
+                synchronized (this) {
+                    if (!stopping && process != null && process.isAlive()) {
+                        send("save-on");
+                    }
+                }
+                yield "Backup finished";
             }
             case "stop" -> {
                 boolean wasAlive;

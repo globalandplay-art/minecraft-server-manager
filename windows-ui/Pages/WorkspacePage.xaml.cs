@@ -66,8 +66,10 @@ public partial class WorkspacePage : UserControl
         _networkView = new NetworkView(rpc, notify, refreshInstances, onTaskSubmitted);
         _resourcesView = new ResourcesView(rpc, notify, onTaskSubmitted);
         _backupsView = new BackupsView(rpc, notify, onTaskSubmitted, overlayHost);
-        _configView = new ConfigView(rpc, notify, refreshInstances, sendServerCommand);
+        _configView = new ConfigView(rpc, notify, refreshInstances, sendServerCommand, overlayHost);
     }
+
+    public void RefreshBackupHistory() => _backupsView.RefreshHistoryAfterTask();
 
     public void UpdateInstanceList(IReadOnlyList<InstanceItem> items)
     {
@@ -188,26 +190,48 @@ public partial class WorkspacePage : UserControl
         }
 
         CoreIconHost.Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, 28);
-        CoreBadgeHost.Content = StatusBadgeHelper.CreateBadge(
-            $"{item.ProviderLabel} {item.Version}", null, "Msl.NeutralBadgeBg", "Msl.NeutralBadgeFg");
         var st = StatusBadgeHelper.DescribeState(item.State);
         StateBadgeHost.Content = StatusBadgeHelper.CreateBadge(st.Text, st.Glyph, st.BgKey, st.FgKey);
         BoundIdHint.Text = item.DisplayAddress;
 
-        EulaBtn.Visibility = item.EulaAccepted ? Visibility.Collapsed : Visibility.Visible;
-        RecoverBtn.Visibility = item.State == "DEGRADED" ? Visibility.Visible : Visibility.Collapsed;
-        StartBtn.Style = (Style)FindResource(typeof(Button));
-        if (item.IsActive)
+        bool needsEula = !item.EulaAccepted;
+        bool isDegraded = item.State == "DEGRADED";
+        bool isStarting = item.State == "STARTING";
+        bool isStopping = item.State == "STOPPING";
+
+        EulaBtn.Visibility = needsEula ? Visibility.Visible : Visibility.Collapsed;
+        RecoverBtn.Visibility = isDegraded ? Visibility.Visible : Visibility.Collapsed;
+
+        if (isStarting)
         {
+            StartBtn.Style = (Style)FindResource(typeof(Button));
+            StartBtn.Content = "正在启动…";
+            StartBtn.IsEnabled = false;
+            RestartBtn.Visibility = Visibility.Collapsed;
+        }
+        else if (isStopping)
+        {
+            StartBtn.Style = (Style)FindResource(typeof(Button));
+            StartBtn.Content = "正在停止…";
+            StartBtn.IsEnabled = false;
+            RestartBtn.Visibility = Visibility.Collapsed;
+        }
+        else if (item.IsActive)
+        {
+            StartBtn.Style = (Style)FindResource(typeof(Button));
             StartBtn.Content = "停止";
-            StartBtn.IsEnabled = !IsInstanceTransitioning && item.State != "STOPPING";
+            StartBtn.IsEnabled = !IsInstanceTransitioning;
+            RestartBtn.Visibility = Visibility.Visible;
+            RestartBtn.IsEnabled = !IsInstanceTransitioning;
         }
         else
         {
+            StartBtn.Style = (Style)FindResource(needsEula || isDegraded ? typeof(Button) : "PrimaryButton");
             StartBtn.Content = "启动";
-            StartBtn.IsEnabled = !IsInstanceTransitioning && item.EulaAccepted && item.State != "DEGRADED";
+            StartBtn.IsEnabled = !IsInstanceTransitioning && item.EulaAccepted && !isDegraded;
+            RestartBtn.Visibility = Visibility.Collapsed;
+            RestartBtn.IsEnabled = false;
         }
-        RestartBtn.IsEnabled = !IsInstanceTransitioning && item.IsActive && item.State != "STOPPING";
         EulaBtn.IsEnabled = !IsInstanceTransitioning;
         RecoverBtn.IsEnabled = !IsInstanceTransitioning;
         TabContentHost.IsEnabled = !IsInstanceTransitioning;

@@ -837,12 +837,12 @@ public static class AcceptanceSuite
                     Math.Abs(m.Opacity - 1.0) < 0.01 &&
                     (m.RenderTransform is not TranslateTransform tt || Math.Abs(tt.Y) < 0.01));
 
-                // Sidebar stays 188 when switching Settings -> Wizard, expands to 460 when returning to Instances
-                bool sidebarOpenAt188 = leftSidebar.Visibility == Visibility.Visible && Math.Abs(leftSidebar.ActualWidth - 188) < 2.0;
+                // Sidebar stays 168 when switching Settings -> Wizard, expands to 460 when returning to Instances
+                bool sidebarOpenAt188 = leftSidebar.Visibility == Visibility.Visible && Math.Abs(leftSidebar.ActualWidth - 168) < 2.0;
                 w.RunSelfTestStep("wizard");
                 await Task.Delay(550);
                 await FlushUiAsync();
-                bool sidebarKept188 = leftSidebar.Visibility == Visibility.Visible && Math.Abs(leftSidebar.ActualWidth - 188) < 2.0;
+                bool sidebarKept188 = leftSidebar.Visibility == Visibility.Visible && Math.Abs(leftSidebar.ActualWidth - 168) < 2.0;
 
                 // Scenario C: Streaming logs on Workspace -> verify "更换版本" removed + Vanilla disables "模组与插件" + rapid 3-menu click
                 var vanillaInst = new InstanceItem(
@@ -977,7 +977,7 @@ public static class AcceptanceSuite
                     await FlushUiAsync();
                     double contentTx = contentHost.RenderTransform is TranslateTransform ctt ? ctt.X : 0;
                     bool midShrinkWizardOk = ReferenceEquals(contentHost.Children[0], w.WizardPageView)
-                        && Math.Abs(leftSidebar.ActualWidth - 188) < 2.0
+                        && Math.Abs(leftSidebar.ActualWidth - 168) < 2.0
                         && Math.Abs(contentTx) < 0.5
                         && w.WizardPageView.GetAnimationModules().All(m => Math.Abs(m.Opacity - 1.0) < 0.01);
 
@@ -1046,7 +1046,7 @@ public static class AcceptanceSuite
                     string taskRestoreDiag = $"open={w.IsTaskFeedOpen},child={chChild?.GetType().Name},sbW={leftSidebar.ActualWidth:F1},sbVis={leftSidebar.Visibility}";
                     bool taskOverlayRestoredSettings = !w.IsTaskFeedOpen
                         && ReferenceEquals(chChild, w.SettingsPageView)
-                        && Math.Abs(leftSidebar.ActualWidth - 188) < 2.0;
+                        && Math.Abs(leftSidebar.ActualWidth - 168) < 2.0;
 
                     // 9e. Incremental instance state update during entrance preserves Border instance in LeftNavPanel
                     w.RunSelfTestStep("instances");
@@ -1225,8 +1225,8 @@ public static class AcceptanceSuite
                 }
 
                 ThemeManager.Apply(res, ThemeModePreference.Light, AccentSchemeId.SkyBlue, UiDesignStyle.Pcl2Classic);
-                bool pclTokensOk = res["Msl.CardCornerRadius"] is CornerRadius cr1 && cr1.TopLeft == 6
-                    && res["Msl.TopNavCornerRadius"] is CornerRadius tn1 && tn1.TopLeft == 16
+                bool pclTokensOk = res["Msl.CardCornerRadius"] is CornerRadius cr1 && cr1.TopLeft == 5
+                    && res["Msl.TopNavCornerRadius"] is CornerRadius tn1 && Math.Abs(tn1.TopLeft - 13.5) < 0.01
                     && res["Msl.TopNavUnderlineVisibility"] is Visibility v1 && v1 == Visibility.Collapsed
                     && res["Msl.CardShadowEffect"] is System.Windows.Media.Effects.DropShadowEffect;
 

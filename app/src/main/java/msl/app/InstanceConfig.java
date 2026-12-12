@@ -8,14 +8,23 @@ import java.nio.file.*;
 import java.util.*;
 
 final class InstanceConfig {
-    record Ops(boolean autoRestart, int maxAutoRestarts, int backupRetention) {
+    record Ops(boolean autoRestart, int maxAutoRestarts, int backupRetention,
+               boolean autoBackupEnabled, int autoBackupIntervalMinutes) {
         Ops {
             maxAutoRestarts = Math.max(0, Math.min(5, maxAutoRestarts));
             backupRetention = Math.max(1, Math.min(100, backupRetention));
+            if (autoBackupIntervalMinutes <= 0) autoBackupIntervalMinutes = 60;
+            autoBackupIntervalMinutes = Math.max(5, Math.min(1440, autoBackupIntervalMinutes));
         }
 
-        static Ops defaults() { return new Ops(false, 3, 10); }
+        Ops(boolean autoRestart, int maxAutoRestarts, int backupRetention) {
+            this(autoRestart, maxAutoRestarts, backupRetention, false, 60);
+        }
+
+        static Ops defaults() { return new Ops(false, 3, 10, false, 60); }
     }
+
+    private static final Object OPS_LOCK = new Object();
 
     private static final List<String> EDITABLE_PROPS = List.of(
             "motd", "max-players", "gamemode", "difficulty", "pvp", "white-list",
@@ -64,6 +73,18 @@ final class InstanceConfig {
         return Map.of("instance", instance, "properties", curated, "ops", readOps(dir));
     }
 
+    static Ops saveBackupPolicy(Data data, UUID id, int backupRetention, boolean autoBackupEnabled, int autoBackupIntervalMinutes) throws IOException {
+        data.require(id);
+        Path dir = data.instance(id);
+        synchronized (OPS_LOCK) {
+            Ops current = readOps(dir);
+            Ops next = new Ops(current.autoRestart(), current.maxAutoRestarts(), backupRetention,
+                    autoBackupEnabled, autoBackupIntervalMinutes);
+            Data.write(dir.resolve("ops.json"), next);
+            return next;
+        }
+    }
+
     static Map<String, Object> save(Data data, UUID id, String jsonPayload) throws IOException {
         var existing = data.require(id);
         Path dir = data.instance(id);
@@ -97,9 +118,8 @@ final class InstanceConfig {
                 for (String key : EDITABLE_PROPS) {
                     if (!propsNode.has(key)) continue;
                     String val = propsNode.get(key).asText("").trim();
-                    if (key.equals("level-name") && (val.isEmpty() || val.equals(".") || val.equals("..")
-                            || val.contains("/") || val.contains("\\") || val.contains(":"))) {
-                        throw new IOException("世界名称必须是单个合法目录名");
+                    if (key.equals("level-name")) {
+                        Backups.validateWorldDirName(val, "level-name");
                     }
                     if (key.equals("max-players") || key.equals("spawn-protection")
                             || key.equals("view-distance") || key.equals("simulation-distance")) {
@@ -128,7 +148,9 @@ final class InstanceConfig {
                 nextOps = new Ops(
                         opsNode.path("autoRestart").asBoolean(currentOps.autoRestart()),
                         opsNode.path("maxAutoRestarts").asInt(currentOps.maxAutoRestarts()),
-                        opsNode.path("backupRetention").asInt(currentOps.backupRetention()));
+                        opsNode.path("backupRetention").asInt(currentOps.backupRetention()),
+                        opsNode.path("autoBackupEnabled").asBoolean(currentOps.autoBackupEnabled()),
+                        opsNode.path("autoBackupIntervalMinutes").asInt(currentOps.autoBackupIntervalMinutes()));
             }
             byte[] nextInstanceBytes = Data.JSON.writeValueAsBytes(updated);
             byte[] nextOpsBytes = nextOps != null ? Data.JSON.writeValueAsBytes(nextOps) : null;
@@ -156,6 +178,10 @@ final class InstanceConfig {
                     if (nextOpsBytes != null) {
                         Data.atomic(opsFile, nextOpsBytes);
                         wroteOps = true;
+                    }
+                    String savedWorld = props.getProperty("level-name", "world").trim();
+                    if (!savedWorld.isEmpty()) {
+                        Backups.registerTrustedWorld(dir, dir.resolve("server"), savedWorld);
                     }
                     return read(data, id);
                 } catch (IOException | RuntimeException | Error e) {

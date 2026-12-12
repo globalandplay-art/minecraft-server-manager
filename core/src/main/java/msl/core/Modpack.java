@@ -228,8 +228,14 @@ public final class Modpack {
         }
     }
 
+    private static final Set<String> WINDOWS_RESERVED_DEVICES = Set.of(
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9");
+
     static Path safeResolve(Path root, String relative) throws IOException {
-        if (relative == null || relative.isBlank() || relative.startsWith("/") || relative.contains("\\") || relative.contains(":")) {
+        if (relative == null || relative.isBlank() || relative.startsWith("/") || relative.startsWith("\\")
+                || relative.contains("\\") || relative.contains(":") || relative.indexOf('\0') >= 0) {
             throw new IOException("Unsafe path in modpack: " + relative);
         }
         Path current = root.toAbsolutePath().normalize();
@@ -238,6 +244,18 @@ public final class Modpack {
             if (part.isEmpty()) continue;
             if (part.equals(".") || part.equals("..") || part.endsWith(".") || part.endsWith(" ")) {
                 throw new IOException("Unsafe path segment in modpack: " + relative);
+            }
+            for (int i = 0; i < part.length(); i++) {
+                char c = part.charAt(i);
+                if (c < 0x20 || c == 0x7F || "<>\"|?*:\\/".indexOf(c) >= 0) {
+                    throw new IOException("Illegal filename character in modpack: " + relative);
+                }
+            }
+            String upper = part.toUpperCase(Locale.ROOT);
+            int dot = upper.indexOf('.');
+            String stem = dot >= 0 ? upper.substring(0, dot) : upper;
+            if (WINDOWS_RESERVED_DEVICES.contains(stem)) {
+                throw new IOException("Windows reserved device name in modpack: " + relative);
             }
             current = current.resolve(part);
         }

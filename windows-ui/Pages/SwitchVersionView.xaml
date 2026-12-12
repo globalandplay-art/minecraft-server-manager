@@ -13,7 +13,7 @@
                     </Grid.ColumnDefinitions>
                     <ContentControl x:Name="CurrentCoreIconHost" Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center"/>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock x:Name="CurrentTitleText" Text="当前版本：未绑定" FontSize="14.5" FontWeight="Bold"/>
+                        <TextBlock x:Name="CurrentTitleText" Text="当前版本：未绑定" Style="{StaticResource SectionTitle}"/>
                         <TextBlock x:Name="CurrentHintText" Text="更换版本将更新服务端核心并自动适配 Java 运行时，世界存档、配置与模组/插件将完整保留。"
                                    Style="{StaticResource MutedText}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
@@ -96,7 +96,7 @@
                             <Path Width="14" Height="14" Data="M2,7 A5,5 0 1,1 11.5,9 M11.5,5 L11.5,9 L7.5,9"
                                   Stroke="White" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                                   VerticalAlignment="Center" Margin="0,0,8,0"/>
-                            <TextBlock Text="开始更换版本" Foreground="White" FontWeight="Bold" FontSize="14" VerticalAlignment="Center"/>
+                            <TextBlock Text="开始更换版本" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
                 </StackPanel>

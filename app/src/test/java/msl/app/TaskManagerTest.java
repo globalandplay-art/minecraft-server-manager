@@ -270,4 +270,216 @@ class TaskManagerTest {
             assertEquals(1, dedupCount.get());
         }
     }
+
+    @Test void p1_unifiedRpcTimeoutsCoverForgeNeoForgeAndLongOperations() {
+        int twentyMin = 20 * 60_000;
+        int thirtyMin = 30 * 60_000;
+        for (String cmd : Set.of("install", "install-fabric", "install-paper", "install-forge", "install-neoforge",
+                "import-copy", "import-mrpack", "switch-version", "backup-create", "backup-restore",
+                "resources-install", "resources-update")) {
+            assertEquals(twentyMin, Main.rpcTimeoutMs(cmd), "Expected 20min RPC timeout for " + cmd);
+        }
+        for (String cmd : Set.of("shutdown", "start-all", "stop-all")) {
+            assertEquals(thirtyMin, Main.rpcTimeoutMs(cmd), "Expected 30min RPC timeout for " + cmd);
+        }
+        assertEquals(150_000, Main.rpcTimeoutMs("stop"));
+        assertEquals(150_000, Main.rpcTimeoutMs("restart"));
+        assertEquals(60_000, Main.rpcTimeoutMs("list"));
+        assertEquals(60_000, Main.rpcTimeoutMs("status"));
+    }
+
+    @Test void p1_submitUniqueWithCleanupClosesDuplicateGuardImmediately() throws Exception {
+        try (var manager = new TaskManager()) {
+            var gate = new CountDownLatch(1);
+            var firstClosed = new AtomicBoolean(false);
+            var secondClosed = new AtomicBoolean(false);
+            var t1 = manager.submitUnique("restore:dup", "restore", "First", r -> {
+                gate.await(5, TimeUnit.SECONDS);
+                return "ok";
+            }, () -> firstClosed.set(true));
+            var t2 = manager.submitUnique("restore:dup", "restore", "Second", r -> "dup",
+                    () -> secondClosed.set(true));
+            assertEquals(t1.id(), t2.id());
+            assertTrue(secondClosed.get(), "Duplicate submission cleanup must be released immediately");
+            assertFalse(firstClosed.get(), "Active task cleanup must remain held while running");
+            gate.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!"SUCCEEDED".equals(manager.get(t1.id()).state()) && System.nanoTime() < deadline) {
+                Thread.sleep(15);
+            }
+            assertTrue(firstClosed.get());
+        }
+    }
+
+    @Test void hardened_dedupHoldsDuringCancellingAndRollbackUntilCleanupFinishes() throws Exception {
+        try (var manager = new TaskManager()) {
+            var started = new CountDownLatch(1);
+            var rollingBack = new CountDownLatch(1);
+            var allowRollbackFinish = new CountDownLatch(1);
+            var firstCleanupDone = new AtomicBoolean(false);
+            var secondStarted = new AtomicBoolean(false);
+
+            var first = manager.submitUnique("inst:A:restore", "restore", "Restore 1", r -> {
+                started.countDown();
+                try {
+                    Thread.sleep(30_000);
+                } catch (InterruptedException e) {
+                    rollingBack.countDown();
+                    assertTrue(allowRollbackFinish.await(5, TimeUnit.SECONDS));
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+                return "done";
+            }, () -> firstCleanupDone.set(true));
+
+            assertTrue(started.await(3, TimeUnit.SECONDS));
+            var cancelling = manager.cancel(first.id());
+            assertEquals("CANCELLING", cancelling.state());
+            assertTrue(rollingBack.await(3, TimeUnit.SECONDS));
+
+            // While task A is in CANCELLING / rollback, duplicate submissions MUST NOT start a second worker
+            var duplicate = manager.submitUnique("inst:A:restore", "restore", "Restore 2", r -> {
+                secondStarted.set(true);
+                return "dup";
+            });
+            assertEquals(first.id(), duplicate.id());
+            assertFalse(secondStarted.get());
+
+            // Different instance key MUST still execute in parallel without blocking
+            var otherDone = new CountDownLatch(1);
+            var other = manager.submitUnique("inst:B:restore", "restore", "Restore B", r -> {
+                otherDone.countDown();
+                return "other-ok";
+            });
+            assertNotEquals(first.id(), other.id());
+            assertTrue(otherDone.await(3, TimeUnit.SECONDS));
+
+            // Finish rollback & cleanup -> now resubmission is allowed cleanly
+            allowRollbackFinish.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while ((!"CANCELLED".equals(manager.get(first.id()).state()) || !firstCleanupDone.get())
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(15);
+            }
+            assertTrue(firstCleanupDone.get());
+
+            var thirdRan = new CountDownLatch(1);
+            var third = manager.submitUnique("inst:A:restore", "restore", "Restore 3", r -> {
+                thirdRan.countDown();
+                return "restarted";
+            });
+            assertNotEquals(first.id(), third.id());
+            assertTrue(thirdRan.await(3, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test void hardened_gracefulShutdownWaitsForRollbackCleansQueuedAndHandlesTimeout() throws Exception {
+        // 1. Graceful shutdown waits for running rollback and cleans queued tasks exactly once
+        var manager = new TaskManager();
+        var workersRunning = new CountDownLatch(3);
+        var rollingBack = new CountDownLatch(3);
+        var releaseRollback = new CountDownLatch(1);
+        var queuedRan = new AtomicBoolean(false);
+        var queuedCleanupCount = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        for (int i = 0; i < 3; i++) {
+            manager.submit("block", "Worker " + i, r -> {
+                workersRunning.countDown();
+                try {
+                    Thread.sleep(30_000);
+                } catch (InterruptedException e) {
+                    rollingBack.countDown();
+                    releaseRollback.await(5, TimeUnit.SECONDS);
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+                return "ok";
+            });
+        }
+        assertTrue(workersRunning.await(3, TimeUnit.SECONDS));
+
+        var queued = manager.submitUnique("queued:op", "test", "Queued op", r -> {
+            queuedRan.set(true);
+            return "bad";
+        }, queuedCleanupCount::incrementAndGet);
+        assertEquals("QUEUED", manager.get(queued.id()).state());
+
+        var shutdownFuture = java.util.concurrent.CompletableFuture.supplyAsync(
+                () -> manager.shutdownGracefully(java.time.Duration.ofSeconds(5)));
+
+        assertTrue(rollingBack.await(3, TimeUnit.SECONDS));
+        // Shutdown must reject new task submissions immediately
+        assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                () -> manager.submit("test", "Rejected", r -> "no"));
+        // Queued task must already be cancelled & cleaned up once without running
+        assertFalse(queuedRan.get());
+        assertEquals("CANCELLED", manager.get(queued.id()).state());
+        assertEquals(1, queuedCleanupCount.get());
+        // Shutdown must STILL be waiting because rollback hasn't finished yet
+        Thread.sleep(80);
+        assertFalse(shutdownFuture.isDone(), "shutdownGracefully must wait while rollback is open");
+
+        releaseRollback.countDown();
+        var res = shutdownFuture.get(5, TimeUnit.SECONDS);
+        assertTrue(res.completed());
+        assertTrue(res.pendingTasks().isEmpty());
+        // Repeated close/shutdown must be idempotent and keep cleanup count = 1
+        var res2 = manager.shutdownGracefully(java.time.Duration.ofSeconds(1));
+        assertTrue(res2.completed());
+        assertEquals(1, queuedCleanupCount.get());
+
+        // 2. Shutdown timeout explicitly reports pending task without claiming completion
+        var slowMgr = new TaskManager();
+        var slowStarted = new CountDownLatch(1);
+        var slowRelease = new CountDownLatch(1);
+        try {
+            slowMgr.submit("slow", "Uninterruptible step", r -> {
+                slowStarted.countDown();
+                while (slowRelease.getCount() > 0) {
+                    try { slowRelease.await(2, TimeUnit.SECONDS); }
+                    catch (InterruptedException ignored) {}
+                }
+                return "done";
+            });
+            assertTrue(slowStarted.await(3, TimeUnit.SECONDS));
+            var timeoutRes = slowMgr.shutdownGracefully(java.time.Duration.ofMillis(120));
+            assertFalse(timeoutRes.completed());
+            assertEquals(1, timeoutRes.pendingTasks().size());
+        } finally {
+            slowRelease.countDown();
+            slowMgr.close();
+        }
+    }
+
+    @Test void hardened_assertionErrorTransitionsToFailedAndReleasesCleanupAndDedup() throws Exception {
+        try (var manager = new TaskManager()) {
+            var cleanupLatch = new CountDownLatch(1);
+            var task = manager.submitUnique("err:key", "test", "Error job", r -> {
+                throw new AssertionError("synthetic failure");
+            }, () -> {
+                cleanupLatch.countDown();
+                throw new RuntimeException("cleanup boom");
+            });
+
+            assertTrue(cleanupLatch.await(3, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while ("RUNNING".equals(manager.get(task.id()).state()) || "QUEUED".equals(manager.get(task.id()).state())) {
+                if (System.nanoTime() >= deadline) break;
+                Thread.sleep(15);
+            }
+            var snap = manager.get(task.id());
+            assertEquals("FAILED", snap.state());
+            assertTrue(snap.error().contains("AssertionError"));
+            assertTrue(snap.error().contains("cleanup boom"));
+
+            // Dedup key must be released so subsequent submission runs normally
+            var nextRan = new CountDownLatch(1);
+            var next = manager.submitUnique("err:key", "test", "Recovered job", r -> {
+                nextRan.countDown();
+                return "ok";
+            });
+            assertNotEquals(task.id(), next.id());
+            assertTrue(nextRan.await(3, TimeUnit.SECONDS));
+        }
+    }
 }

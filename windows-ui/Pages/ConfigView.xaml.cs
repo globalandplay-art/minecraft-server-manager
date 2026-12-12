@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using Msl.Desktop.Models;
+using Msl.Desktop.Controls;
 using Msl.Desktop.Services;
 
 namespace Msl.Desktop.Pages;
@@ -33,15 +34,27 @@ public partial class ConfigView : UserControl
     public string? LoadedInstanceId => _loadedInstanceId;
     public string? BoundInstanceId => _current?.Id;
 
-    public ConfigView(IRpcClient rpc, Action<string, bool> notify, Func<Task> refreshInstances, Action<string, string> sendCommand)
+    private readonly Grid? _dialogHost;
+    private bool _saving;
+    private void UpdateSave()
+    {
+        SaveConfigBtn.IsEnabled = !_saving && HasUnsavedChanges && _current?.State == "STOPPED";
+        if (_current == null || _loadedInstanceId != _current.Id) return;
+        ConfigStatusText.Text = _current.State != "STOPPED"
+            ? (_isDirty ? "修改已保留，停服后可保存" : "停服后可保存更改")
+            : _isDirty ? "有未保存的修改" : "配置已载入";
+    }
+
+    public ConfigView(IRpcClient rpc, Action<string, bool> notify, Func<Task> refreshInstances, Action<string, string> sendCommand, Grid? dialogHost = null)
     {
         InitializeComponent();
         _rpc = rpc;
+        _dialogHost = dialogHost;
         _notify = notify;
         _refreshInstances = refreshInstances;
         _sendCommand = sendCommand;
 
-        foreach (var tb in new[] { NameBox, PortBox, MemBox, MaxPlayersBox, MotdBox, WorldBox, SeedBox, MaxRestartBox, RetentionBox })
+        foreach (var tb in new[] { NameBox, PortBox, MemBox, MaxPlayersBox, MotdBox, WorldBox, SeedBox, MaxRestartBox })
         {
             tb.TextChanged += (_, _) => MarkDirty();
         }
@@ -63,7 +76,7 @@ public partial class ConfigView : UserControl
         _isDirty = true;
         _editRevision++;
         _savedDraftRevisions[_loadedInstanceId] = _editRevision;
-        ConfigStatusText.Text = "有未保存的修改（请及时保存或重新读取）";
+        UpdateSave();
     }
 
     public void PreserveCurrentDraft()
@@ -102,7 +115,7 @@ public partial class ConfigView : UserControl
             PreserveCurrentDraft();
         }
         _current = item;
-        if (!switched) return;
+        if (!switched) { UpdateSave(); UpdatePlayerActionState(); return; }
 
         // Immediately end previous instance's submittable state and clear transient player/say targets
         _loadedInstanceId = null;
@@ -128,8 +141,8 @@ public partial class ConfigView : UserControl
             _loadedInstanceId = item.Id;
             _isDirty = true;
             _editRevision = _savedDraftRevisions.TryGetValue(item.Id, out var rev) ? rev : (_editRevision + 1);
-            SaveConfigBtn.IsEnabled = true;
-            ConfigStatusText.Text = $"已恢复实例「{item.Name}」的未保存草稿";
+            UpdateSave();
+            
             return;
         }
 
@@ -158,7 +171,8 @@ public partial class ConfigView : UserControl
 
     private void UpdatePlayerActionState()
     {
-        bool hasInstance = _current != null;
+        bool hasInstance = _current?.State == "RUNNING";
+        PlayerHint.Visibility = hasInstance ? Visibility.Collapsed : Visibility.Visible;
         bool hasPlayer = hasInstance && !string.IsNullOrWhiteSpace(PlayerBox.Text);
         WlAddBtn.IsEnabled = hasPlayer;
         WlRemBtn.IsEnabled = hasPlayer;
@@ -171,7 +185,20 @@ public partial class ConfigView : UserControl
 
     private void Reload_Click(object sender, RoutedEventArgs e)
     {
-        if (_current != null) _savedDrafts.Remove(_current.Id);
+        if (_current == null || _saving) return;
+        var id = _current.Id;
+        if (HasUnsavedChanges)
+        {
+            if (_dialogHost == null) return;
+            OverlayHelper.ShowConfirm(_dialogHost, "重新读取配置？", $"将放弃「{_current.Name}」尚未保存的修改。", "放弃并读取", true, () =>
+            {
+                if (_current?.Id != id || _saving) return;
+                _savedDrafts.Remove(id);
+                _ = LoadAsync();
+            });
+            return;
+        }
+        _savedDrafts.Remove(id);
         _ = LoadAsync();
     }
 
@@ -213,14 +240,17 @@ public partial class ConfigView : UserControl
 
             AutoRestartCheck.IsChecked = ops?["autoRestart"]?.GetValue<bool>() ?? false;
             MaxRestartBox.Text = (ops?["maxAutoRestarts"]?.GetValue<int>() ?? 3).ToString();
-            RetentionBox.Text = (ops?["backupRetention"]?.GetValue<int>() ?? 10).ToString();
+            _loadedBackupRetention = ops?["backupRetention"]?.GetValue<int>() ?? 10;
             _suppressDirty = false;
 
             _loadedInstanceId = targetId;
             _isDirty = false;
             _editRevision++;
-            SaveConfigBtn.IsEnabled = true;
-            ConfigStatusText.Text = $"已载入「{_current.Name}」配置（停服状态下可保存）";
+            bool running = _current.IsActive;
+            UpdateSave();
+            ConfigStatusText.Text = running
+                ? "服务器运行中，停服后可保存更改"
+                : $"已载入「{_current.Name}」配置";
         }
         catch (Exception ex)
         {
@@ -232,14 +262,16 @@ public partial class ConfigView : UserControl
         }
     }
 
+    private int _loadedBackupRetention = 10;
+
     private ConfigDraft CaptureForm() => new(
         NameBox.Text, PortBox.Text, MemBox.Text, MaxPlayersBox.Text, MotdBox.Text,
-        (GamemodeBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "survival",
-        (DifficultyBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "normal",
+        GetComboTagOrContent(GamemodeBox, "survival"),
+        GetComboTagOrContent(DifficultyBox, "normal"),
         WorldBox.Text, SeedBox.Text,
         PvpCheck.IsChecked == true, WhitelistCheck.IsChecked == true,
         FlightCheck.IsChecked == true, HardcoreCheck.IsChecked == true, OnlineCheck.IsChecked == true,
-        AutoRestartCheck.IsChecked == true, MaxRestartBox.Text, RetentionBox.Text
+        AutoRestartCheck.IsChecked == true, MaxRestartBox.Text, _loadedBackupRetention.ToString()
     );
 
     private void ApplyDraft(ConfigDraft d)
@@ -261,15 +293,26 @@ public partial class ConfigView : UserControl
         OnlineCheck.IsChecked = d.Online;
         AutoRestartCheck.IsChecked = d.AutoRestart;
         MaxRestartBox.Text = d.MaxRestarts;
-        RetentionBox.Text = d.Retention;
+        if (int.TryParse(d.Retention, out int ret)) _loadedBackupRetention = ret;
         _suppressDirty = false;
+    }
+
+    private static string GetComboTagOrContent(ComboBox box, string fallback)
+    {
+        if (box.SelectedItem is ComboBoxItem cbi)
+        {
+            return cbi.Tag?.ToString() ?? cbi.Content?.ToString() ?? fallback;
+        }
+        return fallback;
     }
 
     private static void SelectComboText(ComboBox box, string value)
     {
         foreach (var item in box.Items)
         {
-            if (item is ComboBoxItem cbi && string.Equals(cbi.Content?.ToString(), value, StringComparison.OrdinalIgnoreCase))
+            if (item is ComboBoxItem cbi &&
+                (string.Equals(cbi.Tag?.ToString(), value, StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(cbi.Content?.ToString(), value, StringComparison.OrdinalIgnoreCase)))
             {
                 box.SelectedItem = cbi;
                 return;
@@ -285,6 +328,9 @@ public partial class ConfigView : UserControl
             _notify("当前配置尚未完成加载或与实例不一致，无法保存", true);
             return;
         }
+        if (_saving || !_isDirty || _current.State != "STOPPED") return;
+        _saving = true;
+        UpdateSave();
         string saveTargetId = _loadedInstanceId;
         long submittedRevision = _editRevision;
         try
@@ -298,8 +344,8 @@ public partial class ConfigView : UserControl
                 {
                     ["motd"] = MotdBox.Text,
                     ["max-players"] = MaxPlayersBox.Text.Trim(),
-                    ["gamemode"] = (GamemodeBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "survival",
-                    ["difficulty"] = (DifficultyBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "normal",
+                    ["gamemode"] = GetComboTagOrContent(GamemodeBox, "survival"),
+                    ["difficulty"] = GetComboTagOrContent(DifficultyBox, "normal"),
                     ["level-name"] = WorldBox.Text.Trim(),
                     ["level-seed"] = SeedBox.Text.Trim(),
                     ["pvp"] = (PvpCheck.IsChecked == true).ToString().ToLowerInvariant(),
@@ -312,7 +358,7 @@ public partial class ConfigView : UserControl
                 {
                     autoRestart = AutoRestartCheck.IsChecked == true,
                     maxAutoRestarts = int.Parse(MaxRestartBox.Text.Trim()),
-                    backupRetention = int.Parse(RetentionBox.Text.Trim())
+                    backupRetention = _loadedBackupRetention
                 }
             };
             string json = JsonSerializer.Serialize(payload);
@@ -344,6 +390,7 @@ public partial class ConfigView : UserControl
             await _refreshInstances();
         }
         catch (Exception ex) { _notify("保存配置失败：" + ex.Message, true); }
+        finally { _saving = false; UpdateSave(); }
     }
 
     private void PlayerCmd_Click(object sender, RoutedEventArgs e)
@@ -351,7 +398,20 @@ public partial class ConfigView : UserControl
         if (_current == null || sender is not Button btn || btn.Tag is not string prefix) return;
         string player = PlayerBox.Text.Trim();
         if (string.IsNullOrEmpty(player)) { _notify("请先输入玩家 ID", true); return; }
-        _sendCommand(_current.Id, prefix + player);
+        if (_current.State != "RUNNING") return;
+        var id = _current.Id;
+        if (prefix is "op " or "ban ")
+        {
+            if (_dialogHost == null) return;
+            var impact = prefix == "op " ? "将获得管理员权限" : "将无法加入服务器";
+            OverlayHelper.ShowConfirm(_dialogHost, $"{btn.Content}？", $"在「{_current.Name}」中，玩家 {player} {impact}。", btn.Content.ToString()!, true, () =>
+            {
+                if (_current?.Id == id && _current.State == "RUNNING" && PlayerBox.Text.Trim() == player)
+                    _sendCommand(id, prefix + player);
+            });
+            return;
+        }
+        _sendCommand(id, prefix + player);
     }
 
     private void Say_Click(object sender, RoutedEventArgs e)

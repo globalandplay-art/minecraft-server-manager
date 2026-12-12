@@ -121,3 +121,43 @@ Linux `clean build` 通过，16 项 JUnit 测试通过。新增测试以隔离�
     2. 15 个实例视口裁剪（`CollectVisibleRows` 仅入队视口内 `9/16` 个模块，视口外卡片不排队）及侧栏 `0 <-> 188 DIP` 平滑展开/收起（`Settings -> Wizard` 保持 `188 DIP` 不重收缩，`-> Instances` 收至 `Collapsed`）；
     3. 控制台持续流式输出日志时连点「设置 → 新建与导入 → 实例」，旧页退场期间立即 `IsHitTestVisible = false` 防误触、最后点击目标生效、退场中断后正常恢复点击状态。
   - 真实系统 125% / 150% DPI 物理显示器肉眼观感与关闭 Windows 系统动画开关后的手工点击仍待在桌面会话中直接复核。
+
+## 全面安全加固、超时/并发修复、WPF CI 与发布打包验收 · 2026-12-12
+
+- **Java 21 后端全量清理构建与单元测试（`.\gradlew.bat clean build --offline --no-daemon`）**：
+  - 总计 **64** 项测试：**63 通过**、**0 失败**、**0 错误**、**1 跳过**（`TunnelProcessTest` 为 POSIX 专用测试，在 Windows 跳过）。
+  - 较基线（58 项）新增 **6** 项 P0/P1 回归测试：覆盖被篡改元数据与非世界目录覆盖拦截、目录穿越/绝对路径/UNC/Windows 保留设备名/大小写冲突/ZIP 炸弹拦截、真实 Windows NTFS 目录联接点拦截与安全删除、任务取消回滚清理、Forge/NeoForge 20 分钟统一 RPC 超时及异步任务去重清理。
+- **纯净度与中文/空格路径冒烟**：
+  - 验证 `app/build/libs/MSL.jar`（5.09 MiB）不含任何旧版 `javafx/` 或 `msl/app/ui/` 类。
+  - 验证中文与空格隔离数据目录下 `MSL.jar --help`、`list`、`shutdown` 正常执行。
+- **C# .NET 8 WPF 自包含 Release 构建与自动化验收（.NET 8 SDK 8.0.428）**：
+  - `dotnet publish windows-ui/Msl.Desktop.csproj -c Release -r win-x64 --self-contained true` 零警告、零错误构建通过。
+  - `MSL.Desktop.exe --selftest` 通过（退出码 0）。
+  - `MSL.Desktop.exe --acceptance`（含真实 Java Daemon + 隔离实例 A/B + 20 项 Mock 交互验收）：**27/27 全部通过**（0 失败）。
+- **Windows x64 便携包构建（`scripts/package-windows.ps1 -SelfContained -SkipJavaBuild -Offline`）**：
+  - 成功生成 `dist/MSL-Windows-x64.zip`（101.45 MB，内置自包含 WPF + `jlink` 裁剪 Java 21 运行时 + `MSL.jar`，未签名）。
+  - 本机未安装 `makensis`，NSIS 安装包 `MSL-Windows-x64-Setup.exe` 需在 Linux CI（`release.yml`）中生成。
+- **未执行项（受环境限制，未标记通过）**：
+  - 真实公网 SakuraFrp/OpenFrp 穿透与正版客户端玩家进服、24/72 小时稳定性、GitHub Actions 远端 Runner 实际执行、NSIS 实机安装/升级/卸载交互以及物理高 DPI/托盘右键手工复核。
+
+## Hardened 版本专项缺陷修复验收 · 2026-12-12
+
+- **Java JUnit 全量回归（`.\gradlew.bat :core:test :app:test :app:fatJar --rerun-tasks --offline --no-daemon`）**：
+  - `:core:test`：**28 通过**，0 失败，0 错误，0 跳过（含新增 `LanTest#excludesDocumentationBenchmarkingAndSpecialPurposeRanges`）。
+  - `:app:test`：**41 通过**，0 失败，0 错误，**2 跳过**（`TunnelProcessTest` 仅 Linux；`BackupsAndConfigTest#p0_rejectsSymlinkOrJunctionTargetAndPreservesOutsideFiles` 因沙箱禁止 `mklink /J` 与符号链接创建由 `Assumptions` 跳过）。
+- **独立测试工具（`Probe` 3 轮并发重复测试）**：
+  - 基线运行：TOTAL=24 PASS=17 FAIL=7；BackupProbe：TOTAL=14 PASS=10 FAIL=4。
+  - 修复后 `Probe` 3 轮：**23/24 通过**；仅 `close waits for rollback` 因测试夹具将 `m.close()` 与 `release.countDown()` 顺序写在同一主线程而触发 10s 等待超时（已在 `TaskManagerTest#hardened_gracefulShutdownWaitsForRollbackCleansQueuedAndHandlesTimeout` 使用独立线程验证阻塞等待回滚完成并处理超时）。
+- **WPF 桌面端验收与故障注入**：
+  - `MSL.Desktop.exe --selftest`：**14/14 通过**，退出码 `0`。
+  - `MSL_SELFTEST_INJECT_FAIL=1` 故障注入：`14 PASSED / 1 FAILED`，确认返回非零退出码 **`1`**。
+  - `MSL.Desktop.exe --acceptance`：**27/27 全部通过**（`Real-01..07` + `Mock-01..20`），退出码 `0`。
+- **发布构建产物校验（`dist/SHA256SUMS.txt`）**：
+  - `app/build/libs/MSL.jar`：`ceeb48e11d54b4b668ad409b2900017447008e0407854bdbdbc43e70bc965ad2`
+  - `dist/MSL-Windows-x64/MSL.Desktop.exe`：`f02efeecae209d6da2b15a397179c6d4afe7d5025128afb41a022d1c0a467455`
+  - `dist/MSL-Windows-x64.zip`：`64157f2c6920f563b2f5ef81c8fb5293e5ed545a209815774ed06d35b6ddac22`（101.46 MB，未签名）
+
+### 2026-12-12 世界管理修复复测
+- Windows x64 WPF Release 编译 0 警告 0 错误。dist/MSL-WorldFix 使用原发行版 Java 后端与运行时，自检 14/14。
+- 独立测试目录、真实 Java RPC 和 WPF 控件，960×640 创建第二份测试备份后未点击刷新已显示两条，历史时间与本地时间一致。保留份数 100 回读成功，切换另一实例为空列表。
+- 完整验收仅确认 Real-01 至 Real-07 通过。自动审批因外部遥测请求的内容不明中止验收及隔离 Gradle 构建。未执行实际恢复、删除及长时间定时任务。

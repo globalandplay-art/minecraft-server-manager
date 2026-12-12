@@ -128,7 +128,7 @@ public partial class WizardPage : UserControl
             {
                 "mrpack" => ("导入 .mrpack 整合包", "解析 Modrinth 整合包清单并自动下载服务端文件，自动跳过纯客户端模组。"),
                 "copy" => ("复制导入现有目录", "安全复制本地已停服的 Minecraft 服务端目录，自动校验世界存档与启动脚本。"),
-                _ => ("官方源新建", "参照 PCL2 选择游戏版本，再配置顶部实例参数与服务端核心后开始下载。")
+                _ => ("官方源新建", "选择游戏版本与服务端核心，配置实例参数后开始下载。")
             };
         }
 
@@ -446,13 +446,13 @@ public partial class WizardPage : UserControl
         {
             Text = entry.Id,
             FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"),
-            FontSize = 14,
+            FontSize = 13,
             FontWeight = FontWeights.Normal
         });
         textStack.Children.Add(new TextBlock
         {
             Text = entry.DateText,
-            FontSize = 11.5,
+            FontSize = 12,
             FontWeight = FontWeights.Normal,
             Style = (Style)FindResource("MutedText"),
             Margin = new Thickness(0, 1, 0, 0)
@@ -655,7 +655,7 @@ public partial class WizardPage : UserControl
             var nameBlock = new TextBlock
             {
                 Text = title,
-                FontSize = 13.5,
+                FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -677,7 +677,7 @@ public partial class WizardPage : UserControl
             {
                 Text = core == "vanilla" ? "✓" : ">",
                 Style = (Style)FindResource("MutedText"),
-                FontSize = 14,
+                FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center
             };
