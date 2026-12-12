@@ -24,18 +24,18 @@ public partial class NetworkView : UserControl
     private readonly List<TunnelEntry> _tunnels = [];
 
     private sealed record TunnelEntry(string Id, string Name, string Protocol, string LocalHost,
-        int LocalPort, string Remote, bool Online, int Target)
+        int LocalPort, string Remote, bool Online, int Target, string NodeId, string Endpoint, bool Blocked)
     {
         public string Title => $"{Name}  ·  #{Id}  ·  {(Online ? "在线" : "离线")}";
         public string Route => $"{Protocol.ToUpperInvariant()}  {LocalHost}:{LocalPort}  →  {Remote}";
-        public string Label => !System.Text.RegularExpressions.Regex.IsMatch(Id, "^[0-9]+$") ? "编号无效"
+        public string Label => Blocked ? "已停用" : !System.Text.RegularExpressions.Regex.IsMatch(Id, "^[0-9]+$") ? "编号无效"
             : Protocol != "tcp" ? "需要 TCP" : LocalHost != "127.0.0.1" ? "地址不符"
             : LocalPort != Target ? "端口不符" : "可匹配";
         public bool Compatible => Label == "可匹配";
         public string Detail => $"{Title}\n{Route}\n{Reason}";
-        public string Reason => Compatible ? "本地映射与实例一致，公网连通性待验证。"
+        public string Reason => Blocked ? "此隧道已停用，请在管理面板核对状态。" : Compatible ? "本地映射与实例一致，公网连通性待验证。"
             : Label == "编号无效" ? "隧道编号无效，请重新查询。"
-            : $"{Label}。请在管理面板将本地映射设为 TCP 127.0.0.1:{Target}，保留远程端口后重新查询。";
+            : $"{Label}。需要 TCP 127.0.0.1:{Target}。离线 TCP 隧道可点击「修正映射」。";
     }
 
     private long _context;
@@ -45,6 +45,7 @@ public partial class NetworkView : UserControl
     private void ResetTunnels()
     {
         ++_context;
+        CloseEditor();
         _queried = _busy = _vaultMode = false;
         _client = "";
         _tunnels.Clear();
@@ -57,8 +58,9 @@ public partial class NetworkView : UserControl
     private void CredentialsChanged(object sender, RoutedEventArgs e)
     {
         if (FrpBind == null) return;
-        if (sender == SakuraKeyBox && _queried)
+        if ((sender == SakuraKeyBox || _vaultMode) && _queried)
         {
+            CloseEditor();
             _queried = _vaultMode = false;
             _tunnels.Clear();
             TunnelListBox.ItemsSource = null;
@@ -71,7 +73,10 @@ public partial class NetworkView : UserControl
     private void UpdateActions()
     {
         var item = _current;
-        bool ready = item != null && !_busy;
+        bool editing = TunnelEditor.Visibility == Visibility.Visible;
+        bool ready = item != null && !_busy && !editing;
+        TunnelEditor.IsEnabled = !_busy;
+        TunnelListBox.IsEnabled = !_busy && !editing;
         bool stopped = _client is "STOPPED" or "FAILED";
         bool active = _client is "RUNNING" or "CLIENT_RUNNING" or "STARTING_CLIENT" or "WAITING_FOR_GAME" or "RETRY_WAIT";
         using var secret = SakuraKeyBox.SecurePassword;
@@ -88,23 +93,23 @@ public partial class NetworkView : UserControl
         FrpQuery.IsEnabled = ready && key && (length == 0 || length >= 12);
         FrpUnlock.IsEnabled = ready && length >= 12;
         FrpClear.IsEnabled = ready;
-        FrpBind.IsEnabled = ready && stopped && !Bound && row?.Compatible == true;
-        FrpUnbind.IsEnabled = ready && stopped && Bound;
-        FrpArm.IsEnabled = ready && stopped && Bound && !invalid && game && (_vaultMode ? length >= 12 : key || length >= 12);
-        FrpStop.IsEnabled = ready && active;
+        CreateTunnel.IsEnabled = ready && (key || length >= 12);
+        CreateTunnel.ToolTip = key || length >= 12 ? "为当前实例创建 TCP 隧道" : "先输入访问密钥或本地解锁口令";
+        ToolTipService.SetShowOnDisabled(CreateTunnel, true);
+        RefreshTunnels.IsEnabled = CreateTunnel.IsEnabled;
+        FrpBind.Content = Bound ? "解除绑定" : "绑定隧道";
+        FrpBind.IsEnabled = ready && stopped && (Bound || row?.Compatible == true);
+        FrpBind.ToolTip = active ? "请先停止穿透" : Bound ? "解除当前实例的关联，保留远端隧道" : row?.Reason ?? "请先选择匹配的 TCP 隧道";
+        FrpArm.Content = active ? "停止穿透" : "启动穿透";
+        FrpArm.IsEnabled = ready && (active || (stopped && Bound && !invalid && game && (_vaultMode ? length >= 12 : key || length >= 12)));
+        FrpArm.ToolTip = active ? "停止当前实例的穿透会话" : !Bound ? "请先绑定隧道" : !game ? "请先启动服务器" : invalid ? "请核对绑定" : "使用访问密钥或解锁口令启动穿透";
         TunnelListBox.Visibility = _tunnels.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        TunnelHint.Text = item == null ? "请先选择实例。" : _busy ? "正在处理…"
-            : active ? "切换绑定前请先停止穿透。"
-            : invalid ? "当前绑定与查询结果不符，请核对账号和映射，必要时解除后重新绑定。"
-            : length is > 0 and < 12 ? "本地解锁口令至少需要 12 位。"
+        TunnelHint.Text = _busy ? "正在处理…" : editing || active ? ""
+            : invalid ? "绑定已失效，请核对隧道和端口。"
+            : length is > 0 and < 12 ? "口令至少需要 12 位。"
             : row is { Compatible: false } ? row.Reason
-            : _client == "" ? "正在确认客户端状态，长时间无响应时请刷新状态。"
-            : Bound && !key && length == 0 ? "输入密钥或解锁口令后可启动已绑定的隧道。"
-            : Bound ? !game ? "请先启动游戏服务器。" : "启动穿透将使用已绑定的隧道。"
-            : !_queried ? "输入密钥查询，或用已保存的口令解锁。"
-            : _tunnels.Count == 0 ? "暂无隧道，请前往管理面板创建 TCP 隧道后重新查询。"
-            : !_tunnels.Any(t => t.Compatible) ? _tunnels.Count == 1 ? _tunnels[0].Reason : "没有匹配的隧道，选择一行查看原因。"
-            : row == null ? "请选择一条匹配的隧道。" : "已选中匹配的隧道，点击「绑定隧道」确认。";
+            : _queried && _tunnels.Count == 0 ? "暂无隧道" : "";
+        TunnelHint.Visibility = TunnelHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void NetworkLayoutChanged(object sender, SizeChangedEventArgs e)
@@ -122,39 +127,21 @@ public partial class NetworkView : UserControl
 
     private void ManageTunnels(object sender, RoutedEventArgs e)
     {
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://www.natfrp.com/tunnel/list") { UseShellExecute = true }); }
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://www.natfrp.com/user/") { UseShellExecute = true }); }
         catch { _notify("请在浏览器中打开 SakuraFrp 管理面板。", true); }
     }
 
-    private static readonly TimeSpan LightIn = TimeSpan.FromMilliseconds(90);
-    private static readonly TimeSpan LightOut = TimeSpan.FromMilliseconds(120);
-    private void TrackLight(object sender, System.Windows.Input.MouseEventArgs e)
+    private void ToggleBinding(object sender, RoutedEventArgs e)
     {
-        var grid = (Grid)sender;
-        var light = (Border)grid.Children[1];
-        if (!UiMotion.AnimationsEnabled || SystemParameters.HighContrast) { HideLight(sender,e); return; }
-        if (light.OpacityMask is not RadialGradientBrush mask)
-        {
-            mask = new RadialGradientBrush(Colors.Black, Colors.Transparent)
-                { MappingMode = BrushMappingMode.Absolute, RadiusX = 145, RadiusY = 85 };
-            light.OpacityMask = mask;
-        }
-        mask.Center = mask.GradientOrigin = e.GetPosition(grid);
-        FadeLight(light, 0.18, LightIn);
-    }
-    private void HideLight(object sender, System.Windows.Input.MouseEventArgs e) =>
-        FadeLight((Border)((Grid)sender).Children[1], 0, LightOut);
-
-    private static void FadeLight(Border light, double target, TimeSpan duration)
-    {
-        if (light.Tag is double previous && previous == target && UiMotion.AnimationsEnabled) return;
-        light.Tag = target;
-        double from = light.Opacity;
-        light.Opacity = target;
-        light.BeginAnimation(OpacityProperty, UiMotion.AnimationsEnabled && !SystemParameters.HighContrast
-            ? new DoubleAnimation(from, target, new Duration(duration)) { FillBehavior = FillBehavior.Stop } : null);
+        if (Bound) SakuraUnbind_Click(sender, e);
+        else SakuraBind_Click(sender, e);
     }
 
+    private void ToggleSession(object sender, RoutedEventArgs e)
+    {
+        if (_client is "STOPPED" or "FAILED") SakuraArm_Click(sender,e);
+        else SakuraStop_Click(sender,e);
+    }
     public NetworkView(IRpcClient rpc, Action<string, bool> notify, Func<Task> refreshInstances, Action onTaskSubmitted)
     {
         InitializeComponent();
@@ -492,13 +479,13 @@ public partial class NetworkView : UserControl
     private async void SakuraBind_Click(object sender, RoutedEventArgs e)
     {
         if (_current == null || TunnelListBox.SelectedItem is not TunnelEntry { Compatible: true } t || t.LocalPort != _current.Port) return;
-        await ExecuteTunnelAsync(FrpBind, ["tunnel-bind", _current.Id, "SakuraFrp", t.Id, t.Protocol, t.LocalHost, t.LocalPort.ToString(), t.Remote],
+        await ExecuteTunnelAsync(FrpBind, ["tunnel-bind", _current.Id, "SakuraFrp", t.Id, t.Protocol, t.LocalHost, t.LocalPort.ToString(), t.Endpoint.Length > 0 ? t.Endpoint : t.Remote],
             "请刷新实例，核对端口和绑定状态。", "已绑定隧道");
     }
 
     private async void SakuraUnbind_Click(object sender, RoutedEventArgs e)
     {
-        if (_current != null) await ExecuteTunnelAsync(FrpUnbind, ["tunnel-unbind", _current.Id], "请刷新实例并检查绑定状态。", "已解除绑定");
+        if (_current != null) await ExecuteTunnelAsync(FrpBind, ["tunnel-unbind", _current.Id], "请刷新实例并检查绑定状态。", "已解除绑定");
     }
 
     private async void SakuraArm_Click(object sender, RoutedEventArgs e)
@@ -511,7 +498,7 @@ public partial class NetworkView : UserControl
 
     private async void SakuraStop_Click(object sender, RoutedEventArgs e)
     {
-        if (_current != null) await ExecuteTunnelAsync(FrpStop, ["sakura-stop", _current.Id], "停止失败，请刷新客户端状态。", "已停止穿透");
+        if (_current != null) await ExecuteTunnelAsync(FrpArm, ["sakura-stop", _current.Id], "停止失败，请刷新客户端状态。", "已停止穿透");
     }
 
     private async void SakuraInstallClient_Click(object sender, RoutedEventArgs e)
@@ -602,11 +589,20 @@ public partial class NetworkView : UserControl
         if (_current == null) return;
         string? previous = (TunnelListBox.SelectedItem as TunnelEntry)?.Id;
         var rows = new List<TunnelEntry>();
+        var hosts = new Dictionary<string,string>();
+        if (inv?["nodes"] is JsonArray nodes)
+            foreach (var node in nodes)
+                if (node != null) hosts[node["id"]?.ToString() ?? ""] = node["host"]?.ToString() ?? "";
         if (inv?["tunnels"] is JsonArray arr)
         {
             foreach (var n in arr)
             {
                 if (n == null) continue;
+                string nodeId = n["node"]?.ToString() ?? "";
+                string remote = n["remote"]?.ToString() ?? "";
+                string host = hosts.GetValueOrDefault(nodeId, "");
+                string endpoint = int.TryParse(remote, out int number) && number is > 0 and <= 65535 && host.Length > 0
+                    ? $"{host}:{number}" : remote.Contains(':') ? remote : "";
                 rows.Add(new TunnelEntry(
                     n["id"]?.GetValue<string>() ?? "",
                     n["name"]?.GetValue<string>() ?? "",
@@ -614,7 +610,7 @@ public partial class NetworkView : UserControl
                     n["localHost"]?.GetValue<string>() ?? "",
                     n["localPort"]?.GetValue<int>() ?? 0,
                     n["remote"]?.GetValue<string>() ?? "",
-                    n["providerOnline"]?.GetValue<bool>() ?? false, _current.Port
+                    n["providerOnline"]?.GetValue<bool>() ?? false, _current.Port, nodeId, endpoint, n["blocked"]?.GetValue<bool>() == true
                 ));
             }
         }

@@ -10,7 +10,12 @@ import java.util.*;
 public interface NetworkProvider {
     record Node(String id, String name, String host) {}
     record Tunnel(String id, String name, String node, String protocol, String localHost, int localPort,
-                  String remote, boolean providerOnline) {}
+                  String remote, boolean providerOnline, boolean blocked) {
+        public Tunnel(String id, String name, String node, String protocol, String localHost, int localPort,
+                      String remote, boolean providerOnline) {
+            this(id,name,node,protocol,localHost,localPort,remote,providerOnline,false);
+        }
+    }
     record Inventory(List<Node> nodes, List<Tunnel> tunnels) {}
 
     Inventory inventory(char[] credential) throws IOException, InterruptedException;
@@ -59,7 +64,7 @@ final class HostedNetwork implements NetworkProvider {
             tunnelList.add(new Tunnel(id, item.path(open ? "proxyName" : "name").asText(),
                     item.path(open ? "nid" : "node").asText(), item.path(open ? "proxyType" : "type").asText(),
                     item.path(open ? "localIp" : "local_ip").asText(), item.path(open ? "localPort" : "local_port").asInt(),
-                    item.path(open ? "connectAddress" : "remote").asText(), item.path("online").asBoolean()));
+                    item.path(open ? "connectAddress" : "remote").asText(), item.path("online").asBoolean(), !open && item.path("status").asInt() == 2));
         }
         return new Inventory(List.copyOf(nodeList), List.copyOf(tunnelList));
     }

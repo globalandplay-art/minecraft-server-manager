@@ -164,7 +164,7 @@ public partial class SettingsPage : UserControl
                 GroupName = "AccentPalette",
                 Width = 232,
                 Margin = new Thickness(0, 0, 10, 10),
-                Style = (Style)FindResource("SideNavItemStyle"),
+                Style = (Style)FindResource("FieldChoice"),
                 IsChecked = palette.Id == _scheme
             };
 
@@ -189,7 +189,7 @@ public partial class SettingsPage : UserControl
 
             var txt = new StackPanel();
             txt.Children.Add(new TextBlock { Text = palette.Name, FontWeight = FontWeights.Bold });
-            txt.Children.Add(new TextBlock { Text = palette.Description, Style = (Style)FindResource("MutedText"), FontSize = 12 });
+            rb.ToolTip = palette.Description;
             row.Children.Add(txt);
 
             rb.Content = row;

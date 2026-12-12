@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 final class Daemon {
     private final Data data;
     private final CountDownLatch exit = new CountDownLatch(1);
+    private final Object sakuraChanges = new Object();
     private final Object mutations = new Object();
     private final TaskManager tasks = new TaskManager();
     private final Map<UUID, Long> lastAutoBackupMillis = new java.util.concurrent.ConcurrentHashMap<>();
@@ -310,6 +311,33 @@ final class Daemon {
                 new CredentialVault(data).clear("SakuraFrp");
                 yield "已清除本地保存的 SakuraFrp 凭据";
             }
+            case "sakura-manage" -> {
+                if (args.size() != 5 || shuttingDown) throw new IOException("无法管理隧道");
+                var instance = data.require(id(args));
+                var form = Data.JSON.readTree(args.get(4));
+                char[] secret = args.get(3).toCharArray(), key = null;
+                try {
+                    key = switch (args.get(2)) {
+                        case "vault" -> new CredentialVault(data).load("SakuraFrp", secret);
+                        case "key" -> secret;
+                        default -> throw new IOException("请选择凭据");
+                    };
+                    synchronized (sakuraChanges) {
+                        if (Set.of("edit","delete","move").contains(form.path("op").asText())) {
+                            for (var owner : data.list()) {
+                                var bound = tunnelBinding(owner.id());
+                                if (bound != null && "SakuraFrp".equals(bound.path("provider").asText())
+                                    && bound.path("id").asText().equals(form.path("id").asText()))
+                                    yield Map.of("bound",true);
+                            }
+                        }
+                        yield SakuraManager.run(key, instance.port(), form);
+                    }
+                } finally {
+                    Arrays.fill(secret, (char)0);
+                    if (key != null) Arrays.fill(key, (char)0);
+                }
+            }
             case "sakura-query" -> {
                 if (args.size() < 2 || args.size() > 3) throw new IOException("Usage: sakura-query KEY [VAULT_PASSWORD]");
                 char[] key = args.get(1).toCharArray();
@@ -378,7 +406,7 @@ final class Daemon {
             case "logs" -> logs(id(args));
             case "resources-list", "resources-info", "resources-install", "resources-update", "resources-rollback",
                     "resources-import", "resources-disable", "resources-enable", "resources-remove",
-                    "config-save", "sakura-arm", "sakura-arm-vault", "sakura-stop", "tunnel-bind", "tunnel-unbind", "import-copy", "recover",
+                    "config-save", "sakura-arm", "sakura-arm-vault", "sakura-stop", "tunnel-bind-new", "tunnel-bind", "tunnel-unbind", "import-copy", "recover",
                     "install", "install-paper", "install-fabric", "install-forge", "install-neoforge", "accept-eula",
                     "bind-game", "start", "stop", "restart", "start-all", "stop-all", "command", "shutdown" -> {
                 synchronized (mutations) {
@@ -469,7 +497,7 @@ final class Daemon {
                 stopSakura(id);
                 yield "SakuraFrp stopped";
             }
-            case "tunnel-bind" -> {
+            case "tunnel-bind-new", "tunnel-bind" -> {
                 if (args.size() != 8) throw new IOException("Invalid tunnel binding");
                 var instance = data.require(id(args));
                 if (!Set.of("SakuraFrp", "OpenFrp").contains(args.get(2)) || !args.get(3).matches("[0-9]+")
@@ -477,9 +505,14 @@ final class Daemon {
                         || instance.port() != Integer.parseInt(args.get(6))) {
                     throw new IOException("选择映射到当前实例回环端口的 TCP 隧道");
                 }
+                if (args.getFirst().equals("tunnel-bind-new") &&
+                        Files.exists(data.instance(instance.id()).resolve("tunnel-binding.json"), LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("已有绑定，请刷新实例");
                 stopSakura(instance.id());
-                Data.write(data.instance(instance.id()).resolve("tunnel-binding.json"), Map.of(
+                synchronized (sakuraChanges) {
+                    Data.write(data.instance(instance.id()).resolve("tunnel-binding.json"), Map.of(
                         "provider", args.get(2), "id", args.get(3), "remote", args.get(7)));
+                }
                 yield "绑定已保存 · 公网可达性待验证";
             }
             case "tunnel-unbind" -> {

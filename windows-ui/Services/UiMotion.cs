@@ -16,12 +16,19 @@ public static class UiMotion
     public sealed class TransitionHandle
     {
         internal bool Cancelled;
+        internal Action? RemoveStoryboard;
+        internal void StopClock()
+        {
+            RemoveStoryboard?.Invoke();
+            RemoveStoryboard = null;
+        }
         internal readonly List<(FrameworkElement Element, TranslateTransform Transform)> Animated = [];
         internal Action? OnCancelRestore;
         internal Action? OnFinalReset;
 
         public void ResetAfterSwap()
         {
+            StopClock();
             OnFinalReset?.Invoke();
             OnFinalReset = null;
             OnCancelRestore = null;
@@ -36,6 +43,7 @@ public static class UiMotion
             {
                 frozen.Add((el, tt, el.Opacity, tt.X, tt.Y));
             }
+            StopClock();
             foreach (var (el, tt, op, x, y) in frozen)
             {
                 el.BeginAnimation(UIElement.OpacityProperty, null);
@@ -54,6 +62,7 @@ public static class UiMotion
         {
             if (Cancelled) return;
             Cancelled = true;
+            StopClock();
             foreach (var (el, tt) in Animated)
             {
                 ClearElementClocks(el, tt);
@@ -432,88 +441,6 @@ public static class UiMotion
     }
 
     /// <summary>
-    /// Smoothly animates a sidebar Border width between 0 and <paramref name="targetWidth"/> (~180ms),
-    /// setting Visibility to Collapsed only after collapsing to 0 completes.
-    /// </summary>
-    private static readonly DependencyProperty SidebarWidthGenerationProperty =
-        DependencyProperty.RegisterAttached("SidebarWidthGeneration", typeof(int), typeof(UiMotion), new PropertyMetadata(0));
-
-    public static void AnimateSidebarWidth(
-        Border sidebar,
-        double targetWidth,
-        bool collapseWhenZero,
-        FrameworkElement? syncedContentHost = null)
-    {
-        int gen = (int)sidebar.GetValue(SidebarWidthGenerationProperty) + 1;
-        sidebar.SetValue(SidebarWidthGenerationProperty, gen);
-
-        double from = sidebar.Visibility == Visibility.Visible ? sidebar.ActualWidth : 0;
-
-        sidebar.BeginAnimation(FrameworkElement.WidthProperty, null);
-        var hostTt = syncedContentHost != null ? EnsureTranslate(syncedContentHost) : null;
-        hostTt?.BeginAnimation(TranslateTransform.XProperty, null);
-        if (hostTt != null) hostTt.X = 0;
-
-        if (!AnimationsEnabled)
-        {
-            sidebar.Width = targetWidth;
-            sidebar.Visibility = collapseWhenZero && targetWidth <= 0 ? Visibility.Collapsed : Visibility.Visible;
-            return;
-        }
-
-        if (Math.Abs(from - targetWidth) < 0.5)
-        {
-            sidebar.Width = targetWidth;
-            sidebar.Visibility = collapseWhenZero && targetWidth <= 0 ? Visibility.Collapsed : Visibility.Visible;
-            return;
-        }
-
-        if (targetWidth > 0)
-        {
-            sidebar.Visibility = Visibility.Visible;
-        }
-
-        var dur = TimeSpan.FromMilliseconds(180);
-        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-
-        var anim = new DoubleAnimation(from, targetWidth, dur)
-        {
-            EasingFunction = easeOut,
-            FillBehavior = FillBehavior.HoldEnd
-        };
-        anim.Completed += (_, _) =>
-        {
-            if ((int)sidebar.GetValue(SidebarWidthGenerationProperty) != gen) return;
-            sidebar.BeginAnimation(FrameworkElement.WidthProperty, null);
-            sidebar.Width = targetWidth;
-            if (collapseWhenZero && targetWidth <= 0)
-            {
-                sidebar.Visibility = Visibility.Collapsed;
-            }
-        };
-
-        if (hostTt != null)
-        {
-            double deltaX = from - targetWidth;
-            hostTt.X = deltaX;
-            var hostSlide = new DoubleAnimation(deltaX, 0.0, dur)
-            {
-                EasingFunction = easeOut,
-                FillBehavior = FillBehavior.HoldEnd
-            };
-            hostSlide.Completed += (_, _) =>
-            {
-                if ((int)sidebar.GetValue(SidebarWidthGenerationProperty) != gen) return;
-                hostTt.BeginAnimation(TranslateTransform.XProperty, null);
-                hostTt.X = 0;
-            };
-            hostTt.BeginAnimation(TranslateTransform.XProperty, hostSlide);
-        }
-
-        sidebar.BeginAnimation(FrameworkElement.WidthProperty, anim);
-    }
-
-    /// <summary>
     /// PCL2-style horizontal inertial slide between two stacked views inside a clipped host:
     /// forward=true slides outgoing left (0 -> -48) and incoming in from right (+64 -> 0);
     /// forward=false reverses the inertia (outgoing 0 -> +48, incoming -48 -> 0).
@@ -615,175 +542,75 @@ public static class UiMotion
         PlayEnterModules(groups, viewport: null, rowStaggerMs: 20.0);
     }
 
-    /// <summary>
-    /// Req #4 / #7: Exits sidebar nav items bottom-to-top moving leftward (~16ms stagger).
-    /// </summary>
-    public static TransitionHandle PlaySidebarNavExit(Panel? panel, Action? onCompleted = null, bool restoreOnComplete = false)
+    public static TransitionHandle PlaySidebarNavExit(Panel? panel, Action? onCompleted = null,
+        bool restoreOnComplete = false, FrameworkElement? viewport = null) =>
+        PlaySidebar(panel, viewport, false, restoreOnComplete, onCompleted);
+
+    public static TransitionHandle PlaySidebarNavEnter(Panel? panel, Action? onCompleted = null,
+        FrameworkElement? viewport = null) => PlaySidebar(panel, viewport, true, true, onCompleted);
+
+    private static TransitionHandle PlaySidebar(Panel? panel, FrameworkElement? viewport,
+        bool entering, bool restore, Action? completed)
     {
         var handle = new TransitionHandle();
-        if (panel == null)
+        if (panel == null) { completed?.Invoke(); return handle; }
+        var all = panel.Children.OfType<FrameworkElement>().ToList();
+        var rows = CollectVisibleRows(all, viewport).SelectMany(group => group).ToList();
+        void Reset() => ResetModules(all);
+        handle.OnCancelRestore = Reset;
+        handle.OnFinalReset = Reset;
+        if (!AnimationsEnabled || rows.Count == 0)
         {
-            onCompleted?.Invoke();
+            Reset();
+            completed?.Invoke();
             return handle;
         }
 
-        var items = panel.Children.OfType<FrameworkElement>().Where(el => el.Visibility == Visibility.Visible).ToList();
-        void Restore()
+        double Read(string key, double fallback) =>
+            panel.TryFindResource("Motion.Sidebar." + key) is double n && double.IsFinite(n) && n >= 0 ? n : fallback;
+        string phase = entering ? "Enter" : "Exit";
+        double stagger = Read("StaggerMs", 25);
+        var duration = new Duration(TimeSpan.FromMilliseconds(Read(phase + "Ms", entering ? 200 : 120)));
+        double offset = -Read(phase + "Distance", entering ? 18 : 12);
+        var ease = panel.TryFindResource("Motion.Sidebar." + phase + "Ease") as CubicEase
+            ?? new CubicEase { EasingMode = entering ? EasingMode.EaseOut : EasingMode.EaseIn };
+        var board = new Storyboard();
+        void Add(FrameworkElement target, DependencyProperty property, double from, double to, int index)
         {
-            panel.IsHitTestVisible = true;
-            ResetModules(items);
+            var timeline = new DoubleAnimation(from, to, duration) {
+                BeginTime = TimeSpan.FromMilliseconds(index * stagger), EasingFunction = ease
+            };
+            Storyboard.SetTarget(timeline, target);
+            Storyboard.SetTargetProperty(timeline, property == TranslateTransform.XProperty
+                ? new PropertyPath("(0).(1)", UIElement.RenderTransformProperty, TranslateTransform.XProperty)
+                : new PropertyPath(property));
+            board.Children.Add(timeline);
         }
 
-        handle.OnFinalReset = Restore;
-
-        if (!AnimationsEnabled || items.Count == 0)
+        // Only move the row root. Its icon, label and selection indicator share one transform.
+        for (int i = 0; i < rows.Count; i++)
         {
-            if (restoreOnComplete) Restore();
-            else
-            {
-                panel.IsHitTestVisible = false;
-                foreach (var el in items) el.Opacity = 0.0;
-            }
-            onCompleted?.Invoke();
-            return handle;
+            var row = rows[i];
+            var move = EnsureTranslate(row);
+            double opacity = entering ? 0 : row.Opacity;
+            double x = entering ? offset : move.X;
+            row.Opacity = opacity;
+            move.X = x;
+            handle.Animated.Add((row, move));
+            Add(row, UIElement.OpacityProperty, opacity, entering ? 1 : 0, i);
+            Add(row, TranslateTransform.XProperty, x, entering ? 0 : Math.Min(x, offset), i);
         }
-
-        panel.IsHitTestVisible = false;
-        handle.OnCancelRestore = Restore;
-
-        // Bottom-to-top retract order
-        items.Reverse();
-        double stepMs = items.Count <= 1 ? 0 : Math.Min(16.0, 96.0 / (items.Count - 1));
-        var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
-        DoubleAnimation? last = null;
-        var scheduled = new List<(FrameworkElement El, TranslateTransform Tt, DoubleAnimation Fade, DoubleAnimation SlideX, DoubleAnimation SlideY)>();
-
-        for (int i = 0; i < items.Count; i++)
-        {
-            var el = items[i];
-            var tt = EnsureTranslate(el);
-            double curOpacity = el.Opacity;
-            double curX = tt.X;
-            double curY = tt.Y;
-            el.BeginAnimation(UIElement.OpacityProperty, null);
-            tt.BeginAnimation(TranslateTransform.XProperty, null);
-            tt.BeginAnimation(TranslateTransform.YProperty, null);
-            el.Opacity = curOpacity;
-            tt.X = curX;
-            tt.Y = curY;
-
-            if (curOpacity <= 0.01)
-            {
-                el.Opacity = 0.0;
-                continue;
-            }
-
-            var delay = TimeSpan.FromMilliseconds(i * stepMs);
-            var dur = TimeSpan.FromMilliseconds(95);
-            var fade = new DoubleAnimation(curOpacity, 0.0, dur) { BeginTime = delay, EasingFunction = easeIn, FillBehavior = FillBehavior.HoldEnd };
-            var slideX = new DoubleAnimation(curX, curX - 18.0, dur) { BeginTime = delay, EasingFunction = easeIn, FillBehavior = FillBehavior.HoldEnd };
-            var slideY = new DoubleAnimation(curY, curY - 4.0, dur) { BeginTime = delay, EasingFunction = easeIn, FillBehavior = FillBehavior.HoldEnd };
-
-            handle.Animated.Add((el, tt));
-            scheduled.Add((el, tt, fade, slideX, slideY));
-            last = fade;
-        }
-
-        if (last == null)
-        {
-            if (restoreOnComplete) Restore();
-            onCompleted?.Invoke();
-            return handle;
-        }
-
-        last.Completed += (_, _) =>
+        handle.RemoveStoryboard = () => board.Remove(panel);
+        board.Completed += (_, _) =>
         {
             if (handle.Cancelled) return;
-            handle.OnCancelRestore = null;
-            if (restoreOnComplete)
-            {
-                Restore();
-            }
-            else
-            {
-                foreach (var (el, tt, _, _, _) in scheduled)
-                {
-                    el.BeginAnimation(UIElement.OpacityProperty, null);
-                    tt.BeginAnimation(TranslateTransform.XProperty, null);
-                    tt.BeginAnimation(TranslateTransform.YProperty, null);
-                    el.Opacity = 0.0;
-                    tt.X = -18.0;
-                    tt.Y = -4.0;
-                }
-                handle.Animated.Clear();
-            }
-            onCompleted?.Invoke();
+            handle.StopClock();
+            handle.Animated.Clear();
+            if (restore) Reset();
+            else foreach (var row in rows) row.Opacity = 0;
+            completed?.Invoke();
         };
-
-        foreach (var (el, tt, fade, slideX, slideY) in scheduled)
-        {
-            el.BeginAnimation(UIElement.OpacityProperty, fade);
-            tt.BeginAnimation(TranslateTransform.XProperty, slideX);
-            tt.BeginAnimation(TranslateTransform.YProperty, slideY);
-        }
-
-        return handle;
-    }
-
-    /// <summary>
-    /// Req #4: Enters sidebar nav items top-to-bottom sliding rightward from the left edge.
-    /// </summary>
-    public static TransitionHandle PlaySidebarNavEnter(Panel? panel, Action? onCompleted = null)
-    {
-        var handle = new TransitionHandle();
-        if (panel == null)
-        {
-            onCompleted?.Invoke();
-            return handle;
-        }
-
-        panel.IsHitTestVisible = true;
-        var items = panel.Children.OfType<FrameworkElement>().Where(el => el.Visibility == Visibility.Visible).ToList();
-        if (!AnimationsEnabled || items.Count == 0)
-        {
-            ResetModules(items);
-            onCompleted?.Invoke();
-            return handle;
-        }
-
-        double stepMs = items.Count <= 1 ? 0 : Math.Min(20.0, 120.0 / (items.Count - 1));
-        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-
-        for (int i = 0; i < items.Count; i++)
-        {
-            var el = items[i];
-            bool isLast = i == items.Count - 1;
-            var tt = EnsureTranslate(el);
-            el.BeginAnimation(UIElement.OpacityProperty, null);
-            tt.BeginAnimation(TranslateTransform.XProperty, null);
-            tt.BeginAnimation(TranslateTransform.YProperty, null);
-            el.Opacity = 0.0;
-            tt.X = -18.0;
-            tt.Y = -8.0;
-
-            var delay = TimeSpan.FromMilliseconds(i * stepMs);
-            var fade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(110)) { BeginTime = delay, EasingFunction = easeOut, FillBehavior = FillBehavior.HoldEnd };
-            var slideX = new DoubleAnimation(-18.0, 0.0, TimeSpan.FromMilliseconds(190)) { BeginTime = delay, EasingFunction = easeOut, FillBehavior = FillBehavior.HoldEnd };
-            var slideY = new DoubleAnimation(-8.0, 0.0, TimeSpan.FromMilliseconds(190)) { BeginTime = delay, EasingFunction = easeOut, FillBehavior = FillBehavior.HoldEnd };
-
-            slideX.Completed += (_, _) =>
-            {
-                if (handle.Cancelled) return;
-                ClearElementClocks(el, tt);
-                if (isLast) onCompleted?.Invoke();
-            };
-
-            handle.Animated.Add((el, tt));
-            el.BeginAnimation(UIElement.OpacityProperty, fade);
-            tt.BeginAnimation(TranslateTransform.XProperty, slideX);
-            tt.BeginAnimation(TranslateTransform.YProperty, slideY);
-        }
-
+        board.Begin(panel, HandoffBehavior.SnapshotAndReplace, true);
         return handle;
     }
 

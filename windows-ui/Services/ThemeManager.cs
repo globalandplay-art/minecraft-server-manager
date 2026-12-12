@@ -175,8 +175,8 @@ public static class ThemeManager
         Color borderSubtle = dark ? Mix(darkBase, p.CanvasBg, 0.18) : (pcl ? Mix(p.HoverBg, p.Outline, 0.38) : p.HoverBg);
         Color inputBorder = dark
             ? (p.Id == AccentSchemeId.SkyBlue ? Hex("#829CBE") : Mix(darkBase, p.Outline, 0.45))
-            : (p.Id == AccentSchemeId.SkyBlue ? Hex("#607DA5") : Mix(p.Ink, p.Outline, 0.42));
-        Color secondaryBtnBorder = pcl ? (dark ? inputBorder : p.Ink) : borderSubtle;
+            : (p.Id == AccentSchemeId.SkyBlue ? Hex("#ADC8E4") : Mix(p.Ink, p.Outline, 0.42));
+        Color secondaryBtnBorder = pcl ? (dark ? inputBorder : Mix(p.Action, Colors.White, 0.38)) : borderSubtle;
 
         // Text hierarchy (V2.0 Section 4)
         Color textPrimary = dark ? p.CanvasBg : p.Ink;

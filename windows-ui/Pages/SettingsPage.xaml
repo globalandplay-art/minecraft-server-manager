@@ -18,10 +18,10 @@
                             <TextBlock Text="界面风格" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
                             <WrapPanel>
                                 <RadioButton x:Name="StyleMslModern" Content="MSL 现代风" GroupName="DesignStyle" Width="156" Margin="0,0,10,0"
-                                             Style="{StaticResource SideNavItemStyle}" Checked="DesignStyle_Checked"
+                                             Style="{StaticResource FieldChoice}" Checked="DesignStyle_Checked"
                                              ToolTip="现代圆角与实心强调按钮"/>
                                 <RadioButton x:Name="StylePcl2Classic" Content="PCL2 经典风" GroupName="DesignStyle" Width="156"
-                                             Style="{StaticResource SideNavItemStyle}" Checked="DesignStyle_Checked"
+                                             Style="{StaticResource FieldChoice}" Checked="DesignStyle_Checked"
                                              ToolTip="轻量描边按钮、胶囊顶栏与柔和投影卡片"/>
                             </WrapPanel>
                         </StackPanel>
@@ -32,11 +32,11 @@
                             <TextBlock Text="明暗模式" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
                             <StackPanel Orientation="Horizontal">
                                 <RadioButton x:Name="ModeSystem" Content="跟随系统" GroupName="ThemeMode"
-                                             Style="{StaticResource SideNavItemStyle}" Width="120" Margin="0,0,8,0" Checked="ThemeMode_Checked"/>
+                                             Style="{StaticResource FieldChoice}" Width="120" Margin="0,0,8,0" Checked="ThemeMode_Checked"/>
                                 <RadioButton x:Name="ModeLight" Content="浅色" GroupName="ThemeMode"
-                                             Style="{StaticResource SideNavItemStyle}" Width="100" Margin="0,0,8,0" Checked="ThemeMode_Checked"/>
+                                             Style="{StaticResource FieldChoice}" Width="100" Margin="0,0,8,0" Checked="ThemeMode_Checked"/>
                                 <RadioButton x:Name="ModeDark" Content="深色" GroupName="ThemeMode"
-                                             Style="{StaticResource SideNavItemStyle}" Width="100" Checked="ThemeMode_Checked"/>
+                                             Style="{StaticResource FieldChoice}" Width="100" Checked="ThemeMode_Checked"/>
                             </StackPanel>
                         </StackPanel>
                     </Border>

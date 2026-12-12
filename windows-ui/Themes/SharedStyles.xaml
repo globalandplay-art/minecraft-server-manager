@@ -4,6 +4,14 @@
                     xmlns:controls="clr-namespace:Msl.Desktop.Controls"
                     xmlns:services="clr-namespace:Msl.Desktop.Services">
 
+    <!-- Sidebar timing in milliseconds, travel in device-independent pixels. -->
+    <sys:Double x:Key="Motion.Sidebar.StaggerMs">25</sys:Double>
+    <sys:Double x:Key="Motion.Sidebar.EnterMs">200</sys:Double>
+    <sys:Double x:Key="Motion.Sidebar.ExitMs">120</sys:Double>
+    <sys:Double x:Key="Motion.Sidebar.EnterDistance">18</sys:Double>
+    <sys:Double x:Key="Motion.Sidebar.ExitDistance">12</sys:Double>
+    <CubicEase x:Key="Motion.Sidebar.EnterEase" EasingMode="EaseOut"/>
+    <CubicEase x:Key="Motion.Sidebar.ExitEase" EasingMode="EaseIn"/>
     <!-- Unified Typography Scale (V2.0 Section 5: strictly 16 / 15 / 13 / 12 DIP) -->
     <sys:Double x:Key="Msl.FontBrand">16</sys:Double>
     <sys:Double x:Key="Msl.FontTitle">15</sys:Double>
@@ -630,14 +638,14 @@
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
         <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
         <Setter Property="FontSize" Value="13"/>
-        <Setter Property="MinHeight" Value="32"/>
+        <Setter Property="MinHeight" Value="28"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Background" Value="{DynamicResource Msl.InputBg}"/>
         <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
         <Setter Property="CaretBrush" Value="{DynamicResource Msl.TextPrimary}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource Msl.InputBorder}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="10,5"/>
+        <Setter Property="Padding" Value="8,3"/>
         <Setter Property="ToolTipService.InitialShowDelay" Value="450"/>
         <Setter Property="ToolTipService.BetweenShowDelay" Value="150"/>
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
@@ -648,17 +656,24 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TextBox">
-                    <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                    <Grid><Border x:Name="Bd" Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="{DynamicResource Msl.ControlCornerRadius}">
-                        <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                            CornerRadius="{DynamicResource Msl.ControlCornerRadius}"/>
+                        <Border x:Name="FieldTint" IsHitTestVisible="False" Opacity="0"
+                                Background="{DynamicResource Msl.InputSelectedBg}" BorderBrush="{DynamicResource Msl.FocusBorder}"
+                                BorderThickness="1" CornerRadius="{DynamicResource Msl.ControlCornerRadius}"/>
+                        <ScrollViewer x:Name="PART_ContentHost" Margin="1"
                                       VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/>
-                            <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+                    </Grid><ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="0.60"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="0.90"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="0"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.DisabledBg}"/>
@@ -675,14 +690,14 @@
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
         <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
         <Setter Property="FontSize" Value="13"/>
-        <Setter Property="MinHeight" Value="32"/>
+        <Setter Property="MinHeight" Value="28"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Background" Value="{DynamicResource Msl.InputBg}"/>
         <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
         <Setter Property="CaretBrush" Value="{DynamicResource Msl.TextPrimary}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource Msl.InputBorder}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="10,5"/>
+        <Setter Property="Padding" Value="8,3"/>
         <Setter Property="ToolTipService.InitialShowDelay" Value="450"/>
         <Setter Property="ToolTipService.BetweenShowDelay" Value="150"/>
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
@@ -693,17 +708,24 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="PasswordBox">
-                    <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                    <Grid><Border x:Name="Bd" Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="{DynamicResource Msl.ControlCornerRadius}">
-                        <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                            CornerRadius="{DynamicResource Msl.ControlCornerRadius}"/>
+                        <Border x:Name="FieldTint" IsHitTestVisible="False" Opacity="0"
+                                Background="{DynamicResource Msl.InputSelectedBg}" BorderBrush="{DynamicResource Msl.FocusBorder}"
+                                BorderThickness="1" CornerRadius="{DynamicResource Msl.ControlCornerRadius}"/>
+                        <ScrollViewer x:Name="PART_ContentHost" Margin="1"
                                       VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/>
-                            <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+                    </Grid><ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="0.60"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="0.90"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="0"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.DisabledBg}"/>
@@ -725,14 +747,14 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border x:Name="Box" Width="17" Height="17" CornerRadius="4"
+                    <StackPanel Background="Transparent" MinHeight="22" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border x:Name="Box" Width="16" Height="16" CornerRadius="3"
                                 Background="{DynamicResource Msl.InputBg}"
-                                BorderBrush="{DynamicResource Msl.InputBorder}" BorderThickness="1.5">
-                            <Path x:Name="Check" Data="M3,8 L7,12 L14,4" Stroke="{DynamicResource Msl.PrimaryBtnFg}"
-                                  StrokeThickness="2" Visibility="Collapsed"/>
+                                BorderBrush="{DynamicResource Msl.InputBorder}" BorderThickness="1">
+                            <Path x:Name="Check" Data="M2,7 L5.5,10.5 L12,3.5" Stroke="{DynamicResource Msl.SelectedFg}"
+                                  StrokeThickness="1.8" StrokeLineJoin="Round" StrokeDashArray="8.5 10" StrokeDashOffset="10" controls:FieldMotion.Marked="{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}}"/>
                         </Border>
-                        <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center"/>
+                        <ContentPresenter Margin="6,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
@@ -740,9 +762,9 @@
                             <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Box" Property="Background" Value="{DynamicResource Msl.PrimaryBtnBg}"/>
-                            <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Msl.PrimaryBtnBg}"/>
-                            <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Box" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
+                            <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Msl.BrandMain}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Box" Property="Background" Value="{DynamicResource Msl.DisabledBg}"/>
@@ -757,17 +779,17 @@
     </Style>
 
     <!-- ComboBox (V2.0: FontSize 13, r=3, MslHoverEffect) -->
-    <Style TargetType="ComboBox">
+    <Style TargetType="ComboBox"><Setter Property="MaxDropDownHeight" Value="260"/><Setter Property="Cursor" Value="Hand"/>
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
         <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
         <Setter Property="FontSize" Value="13"/>
-        <Setter Property="MinHeight" Value="32"/>
+        <Setter Property="MinHeight" Value="28"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Background" Value="{DynamicResource Msl.InputBg}"/>
         <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource Msl.InputBorder}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="10,5"/>
+        <Setter Property="Padding" Value="8,3"/>
         <Setter Property="ToolTipService.InitialShowDelay" Value="450"/>
         <Setter Property="ToolTipService.BetweenShowDelay" Value="150"/>
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
@@ -785,49 +807,32 @@
                                 <ControlTemplate TargetType="ToggleButton">
                                     <Border x:Name="Bd" Background="{DynamicResource Msl.InputBg}"
                                             BorderBrush="{DynamicResource Msl.InputBorder}"
-                                            BorderThickness="1" CornerRadius="{DynamicResource Msl.ControlCornerRadius}" Padding="10,5">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Path Grid.Column="1" Width="10" Height="6" Data="M1,1 L5,5 L9,1"
-                                                  Stroke="{DynamicResource Msl.TextSecondary}" StrokeThickness="1.5"
-                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                                                  VerticalAlignment="Center" Margin="8,0,0,0"/>
-                                        </Grid>
+                                            BorderThickness="1" CornerRadius="{DynamicResource Msl.ControlCornerRadius}" Padding="8,3">
+                                        <Grid/>
                                     </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.InputHoverBg}"/>
-                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.TintBorder}"/>
-                                        </Trigger>
-                                        <Trigger Property="IsChecked" Value="True">
-                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.InputSelectedBg}"/>
-                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/>
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
+                                    
                                 </ControlTemplate>
                             </ToggleButton.Template>
                         </ToggleButton>
+                        <Border x:Name="FieldTint" IsHitTestVisible="False" Opacity="0"
+                                Background="{DynamicResource Msl.InputSelectedBg}" BorderBrush="{DynamicResource Msl.FocusBorder}"
+                                BorderThickness="1" CornerRadius="{DynamicResource Msl.ControlCornerRadius}"/>
+                        <Path IsHitTestVisible="False" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0"
+                              Width="11" Height="7" Data="M1,1 L5.5,5.5 L10,1" Stroke="{DynamicResource Msl.TextSecondary}"
+                              StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                         <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False"
                                           Content="{TemplateBinding SelectionBoxItem}"
                                           ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                                          Margin="10,5,28,5" VerticalAlignment="Center" HorizontalAlignment="Left"/>
-                        <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
+                                          Margin="8,2,26,2" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                        <Popup x:Name="Popup" Placement="Bottom" controls:FieldMotion.Expanded="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}}"
                                AllowsTransparency="True" Focusable="False" PopupAnimation="None">
                             <Border x:Name="DropDownBorder"
-                                    MinWidth="{TemplateBinding ActualWidth}" MaxHeight="260"
-                                    Margin="0,4,0,0" CornerRadius="8"
+                                    MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                    Margin="0,3,0,0" CornerRadius="4"
                                     Background="{DynamicResource Msl.CardBg}"
                                     BorderBrush="{DynamicResource Msl.TintBorder}" BorderThickness="1"
                                     RenderTransformOrigin="0.5,0">
-                                <Border.RenderTransform>
-                                    <TransformGroup>
-                                        <ScaleTransform x:Name="DropScale" ScaleY="1"/>
-                                        <TranslateTransform x:Name="DropTrans" Y="0"/>
-                                    </TransformGroup>
-                                </Border.RenderTransform>
+                                
                                 <ScrollViewer VerticalScrollBarVisibility="Auto" SnapsToDevicePixels="True">
                                     <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
                                 </ScrollViewer>
@@ -835,28 +840,19 @@
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsDropDownOpen" Value="True">
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="0.60"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="0.90"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="0"/>
+                        </Trigger>
+
+                        <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="1"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
-                            <Trigger.EnterActions>
-                                <BeginStoryboard>
-                                    <Storyboard>
-                                        <DoubleAnimation Storyboard.TargetName="DropDownBorder" Storyboard.TargetProperty="Opacity"
-                                                         From="0" To="1" Duration="0:0:0.14"/>
-                                        <DoubleAnimation Storyboard.TargetName="DropScale" Storyboard.TargetProperty="ScaleY"
-                                                         From="0.78" To="1" Duration="0:0:0.16">
-                                            <DoubleAnimation.EasingFunction>
-                                                <CubicEase EasingMode="EaseOut"/>
-                                            </DoubleAnimation.EasingFunction>
-                                        </DoubleAnimation>
-                                        <DoubleAnimation Storyboard.TargetName="DropTrans" Storyboard.TargetProperty="Y"
-                                                         From="-6" To="0" Duration="0:0:0.16">
-                                            <DoubleAnimation.EasingFunction>
-                                                <CubicEase EasingMode="EaseOut"/>
-                                            </DoubleAnimation.EasingFunction>
-                                        </DoubleAnimation>
-                                    </Storyboard>
-                                </BeginStoryboard>
-                            </Trigger.EnterActions>
+                            
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{DynamicResource Msl.DisabledFg}"/>
@@ -1065,4 +1061,37 @@
         </Setter>
     </Style>
 
+    <Style x:Key="FieldChoice" TargetType="RadioButton">
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="MinHeight" Value="30"/>
+        <Setter Property="Padding" Value="10,4"/>
+        <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
+        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Frame" Background="{DynamicResource Msl.InputBg}" BorderBrush="{DynamicResource Msl.InputBorder}" BorderThickness="1" CornerRadius="{DynamicResource Msl.ControlCornerRadius}" Padding="{TemplateBinding Padding}">
+                        <DockPanel>
+                            <Grid Width="14" Height="14" Margin="0,0,7,0" VerticalAlignment="Center">
+                                <Ellipse Stroke="{DynamicResource Msl.TextMuted}"/>
+                                <Ellipse x:Name="Dot" Margin="3" Fill="{DynamicResource Msl.BrandMain}" Opacity="0"/>
+                            </Grid>
+                            <ContentPresenter VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
+                        </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Msl.AccentBright}"/></Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Dot" Property="Opacity" Value="1"/>
+                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Msl.BrandMain}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value="0.5"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>

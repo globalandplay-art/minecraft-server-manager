@@ -40,11 +40,11 @@ public static class MslHoverEffect
 
     public static readonly DependencyProperty EnterDurationProperty = DependencyProperty.RegisterAttached(
         "EnterDuration", typeof(Duration), typeof(MslHoverEffect),
-        new PropertyMetadata(new Duration(TimeSpan.FromMilliseconds(120))));
+        new PropertyMetadata(new Duration(TimeSpan.FromMilliseconds(175))));
 
     public static readonly DependencyProperty LeaveDurationProperty = DependencyProperty.RegisterAttached(
         "LeaveDuration", typeof(Duration), typeof(MslHoverEffect),
-        new PropertyMetadata(new Duration(TimeSpan.FromMilliseconds(180))));
+        new PropertyMetadata(new Duration(TimeSpan.FromMilliseconds(300))));
 
     public static readonly DependencyProperty PressedOpacityProperty = DependencyProperty.RegisterAttached(
         "PressedOpacity", typeof(double), typeof(MslHoverEffect),
@@ -280,6 +280,7 @@ public static class MslHoverEffect
         private readonly GradientStop _b0, _b1, _b2;
         private readonly Pen _borderPen;
         private Point _pointer;
+        private readonly SolidColorBrush _wash = new(Colors.Transparent);
         private Color _fillColor = Color.FromRgb(0x48, 0x90, 0xF5);
         private Color _borderColor = Color.FromRgb(0x13, 0x70, 0xF3);
 
@@ -382,7 +383,7 @@ public static class MslHoverEffect
             Size size = AdornedElement.RenderSize;
             if (size.Width <= 1 || size.Height <= 1) return;
 
-            double radius = Math.Max(24.0, GetRadius(AdornedElement));
+            double radius = Math.Max(24.0, GetRadius(AdornedElement)) * (0.50 + 0.65 * presence);
             double opacityFactor = Math.Clamp(GetHighlightOpacity(AdornedElement) * presence * PressScale, 0.0, 2.0);
             double corner = ResolveCornerRadius(AdornedElement);
 
@@ -392,9 +393,13 @@ public static class MslHoverEffect
 
             if (GetFillEnabled(AdornedElement))
             {
-                // Section 17.3: Offset 0.00: 18%, 0.25: 13%, 0.50: 8%, 0.75: 3%, 1.00: 0%
-                _s0.Color = WithAlpha(_fillColor, 0.18 * opacityFactor);
-                _s1.Color = WithAlpha(_fillColor, 0.13 * opacityFactor);
+                if (AdornedElement is ListBoxItem or ComboBoxItem or RadioButton)
+                {
+                    _wash.Color = WithAlpha(_fillColor, 0.075 * opacityFactor);
+                    dc.DrawRectangle(_wash, null, rect);
+                }
+                _s0.Color = WithAlpha(_fillColor, 0.14 * opacityFactor);
+                _s1.Color = WithAlpha(_fillColor, 0.11 * opacityFactor);
                 _s2.Color = WithAlpha(_fillColor, 0.08 * opacityFactor);
                 _s3.Color = WithAlpha(_fillColor, 0.03 * opacityFactor);
                 _s4.Color = WithAlpha(_fillColor, 0.00);

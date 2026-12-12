@@ -9,26 +9,26 @@
                                ToolTip="对应实例的 server.properties 与运行参数"/>
                     <Grid Margin="0,0,0,10">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="115"/>
+                            <ColumnDefinition Width="104"/>
                             <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="115"/>
+                            <ColumnDefinition Width="104"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/><RowDefinition Height="8"/>
-                            <RowDefinition Height="Auto"/><RowDefinition Height="8"/>
-                            <RowDefinition Height="Auto"/><RowDefinition Height="8"/>
-                            <RowDefinition Height="Auto"/><RowDefinition Height="8"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="7"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="7"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="7"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="7"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="实例名称" VerticalAlignment="Center"/>
-                        <TextBox x:Name="NameBox" Grid.Row="0" Grid.Column="1" Margin="0,0,14,0"/>
+                        <TextBox x:Name="NameBox" Grid.Row="0" Grid.Column="1" Margin="0,0,18,0"/>
                         <TextBlock Grid.Row="0" Grid.Column="2" Text="游戏端口" VerticalAlignment="Center"/>
                         <TextBox x:Name="PortBox" Grid.Row="0" Grid.Column="3"/>
 
                         <TextBlock Grid.Row="2" Grid.Column="0" Text="最大内存 (MiB)" VerticalAlignment="Center"/>
-                        <TextBox x:Name="MemBox" Grid.Row="2" Grid.Column="1" Margin="0,0,14,0"/>
+                        <TextBox x:Name="MemBox" Grid.Row="2" Grid.Column="1" Margin="0,0,18,0"/>
                         <TextBlock Grid.Row="2" Grid.Column="2" Text="最大玩家数" VerticalAlignment="Center"/>
                         <TextBox x:Name="MaxPlayersBox" Grid.Row="2" Grid.Column="3"/>
 
@@ -36,7 +36,7 @@
                         <TextBox x:Name="MotdBox" Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3"/>
 
                         <TextBlock Grid.Row="6" Grid.Column="0" Text="游戏模式" VerticalAlignment="Center"/>
-                        <ComboBox x:Name="GamemodeBox" Grid.Row="6" Grid.Column="1" Margin="0,0,14,0">
+                        <ComboBox x:Name="GamemodeBox" Grid.Row="6" Grid.Column="1" Margin="0,0,18,0">
                             <ComboBoxItem Content="生存" Tag="survival"/>
                             <ComboBoxItem Content="创造" Tag="creative"/>
                             <ComboBoxItem Content="冒险" Tag="adventure"/>
@@ -51,7 +51,7 @@
                         </ComboBox>
 
                         <TextBlock Grid.Row="8" Grid.Column="0" Text="世界目录名" VerticalAlignment="Center"/>
-                        <TextBox x:Name="WorldBox" Grid.Row="8" Grid.Column="1" Margin="0,0,14,0"/>
+                        <TextBox x:Name="WorldBox" Grid.Row="8" Grid.Column="1" Margin="0,0,18,0"/>
                         <TextBlock Grid.Row="8" Grid.Column="2" Text="世界种子" VerticalAlignment="Center"/>
                         <TextBox x:Name="SeedBox" Grid.Row="8" Grid.Column="3"/>
                     </Grid>

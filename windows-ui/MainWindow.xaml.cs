@@ -401,7 +401,8 @@ public partial class MainWindow : Window
 
         var prevDesc = GetPrimaryPageDescriptor(outgoingView);
         _primaryTransition = UiMotion.PlayExitModules(prevDesc.View, prevDesc.Modules, prevDesc.Viewport, SignalPartDone, restoreOnComplete: false);
-        _sidebarExitTransition = UiMotion.PlaySidebarNavExit(LeftNavPanel, SignalPartDone, restoreOnComplete: false);
+        var exiting = UiMotion.PlaySidebarNavExit(LeftNavPanel, SignalPartDone, restoreOnComplete: false, viewport: LeftNavScroller);
+        if (gen == _navGeneration && _isPrimaryExiting) _sidebarExitTransition = exiting;
     }
 
     private void ShowInstancesView()
@@ -556,11 +557,12 @@ public partial class MainWindow : Window
             if (_sidebarWidth > 0)
             {
                 _sidebarWidth = 0;
-                UiMotion.AnimateSidebarWidth(LeftSidebar, 0, collapseWhenZero: true, syncedContentHost: ContentHost);
+                LeftSidebar.Visibility = Visibility.Collapsed;
             }
             return;
         }
 
+        LeftSidebar.Visibility = Visibility.Visible;
         LeftSidebarInner.Width = Math.Max(120, targetWidth - 18);
         ContentHost.Margin = new Thickness(targetWidth, 0, 0, 0);
         LeftNavPanel.Children.Clear();
@@ -569,14 +571,14 @@ public partial class MainWindow : Window
         if (Math.Abs(_sidebarWidth - targetWidth) > 0.5)
         {
             _sidebarWidth = targetWidth;
-            UiMotion.AnimateSidebarWidth(LeftSidebar, targetWidth, collapseWhenZero: false, syncedContentHost: ContentHost);
+            LeftSidebar.Width = targetWidth;
         }
 
         if (playEnter)
         {
             LeftNavPanel.UpdateLayout();
             _isSidebarEntering = true;
-            _sidebarEnterTransition = UiMotion.PlaySidebarNavEnter(LeftNavPanel, OnSidebarEnterFinished);
+            _sidebarEnterTransition = UiMotion.PlaySidebarNavEnter(LeftNavPanel, OnSidebarEnterFinished, LeftNavScroller);
         }
         else
         {
@@ -969,7 +971,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Req #7: Secondary menu items exit bottom-to-top to the left, top primary nav exits rightward,
+        // Req #7: Secondary menu items exit top-to-bottom to the left, top primary nav exits rightward,
         // and task view slides cleanly from bottom-left at 1:1 scale (no blurry zoom).
         var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
         var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
@@ -981,7 +983,7 @@ public partial class MainWindow : Window
         _sidebarExitTransition = UiMotion.PlaySidebarNavExit(LeftNavPanel, () =>
         {
             if (!_taskFeedOpen) return;
-            UiMotion.AnimateSidebarWidth(LeftSidebar, 0, collapseWhenZero: true);
+            LeftSidebar.Visibility = Visibility.Collapsed;
         }, restoreOnComplete: true);
 
         double curOp = TaskFeedOverlay.Opacity;
@@ -1009,6 +1011,8 @@ public partial class MainWindow : Window
         double targetSidebarWidth = _activePrimary == "instances" ? 460 : 168;
         _sidebarWidth = targetSidebarWidth;
 
+        _sidebarExitTransition?.Cancel();
+        _sidebarExitTransition = null;
         if (!animateRestore || !UiMotion.AnimationsEnabled)
         {
             TopNavPanel.BeginAnimation(UIElement.OpacityProperty, null);
@@ -1063,13 +1067,12 @@ public partial class MainWindow : Window
         TaskOverlayTrans.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(curX, -12, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn });
         TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(curY, 10, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn });
 
-        _sidebarExitTransition?.Cancel();
-        _sidebarExitTransition = null;
-        UiMotion.AnimateSidebarWidth(LeftSidebar, targetSidebarWidth, collapseWhenZero: false);
+        LeftSidebar.Visibility = Visibility.Visible;
+        LeftSidebar.Width = targetSidebarWidth;
         ContentHost.Margin = new Thickness(targetSidebarWidth, 0, 0, 0);
         LeftNavPanel.UpdateLayout();
         _isSidebarEntering = true;
-        _sidebarEnterTransition = UiMotion.PlaySidebarNavEnter(LeftNavPanel, OnSidebarEnterFinished);
+        _sidebarEnterTransition = UiMotion.PlaySidebarNavEnter(LeftNavPanel, OnSidebarEnterFinished, LeftNavScroller);
     }
 
     private void OpenTaskFeed_Click(object sender, RoutedEventArgs e)
