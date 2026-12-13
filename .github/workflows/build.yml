@@ -93,6 +93,12 @@ jobs:
             if (Test-Path "$accOut\acceptance.txt") { Get-Content "$accOut\acceptance.txt" }
             throw "WPF AcceptanceSuite failed with exit code $($p.ExitCode)"
           }
+      - name: Verify offline NSIS installation on disposable Windows
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/ci/dist-003-')
+        shell: pwsh
+        env:
+          MSL_RUNNER_KIND: ${{ runner.environment }}
+        run: ./packaging/windows/Test-OfflineCI.ps1
       - name: Verify packaged CLI and local daemon
         shell: pwsh
         run: |

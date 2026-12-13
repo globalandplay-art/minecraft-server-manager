@@ -1,0 +1,52 @@
+# Run only on an ephemeral Windows runner. Never install over a developer's user profile.
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:MSL_RUNNER_KIND -ne 'github-hosted') {
+    throw 'Requires a disposable GitHub-hosted Windows runner'
+}
+$base = Join-Path $env:RUNNER_TEMP ('MSL-check-'+[guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory $base
+$reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MSL'
+if (Test-Path $reg) { throw 'Existing installation' }
+$compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+if (!(Test-Path $compiler)) {
+    choco install nsis -y --no-progress
+    if ($LASTEXITCODE) {throw 'NSIS unavailable'}
+}
+$zip = "$base\jre.zip"
+curl.exe -fsSL --retry 3 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip' -o $zip
+if ($LASTEXITCODE) {throw 'JRE download failed'}
+$setup = "$base\MSL-Windows-x64-Setup.exe"
+& "$PSScriptRoot\Build-Offline.ps1" -RuntimeZip $zip -Desktop "$env:RUNNER_TEMP\wpf-ci-pub" -Setup $setup -Compiler $compiler -ValidationDirectory "$base\verify"
+& "$PSScriptRoot\Test-Transaction.ps1" "$base\verify"
+$desk = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'MSL.lnk'
+$menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'MSL\MSL.lnk'
+$data = "$env:LOCALAPPDATA\MSL-Data\instances\fixture\server\world"
+$null = New-Item -ItemType Directory $data -Force
+Set-Content "$data\level.dat" 'keep'
+$env:JAVA_HOME=''
+$env:DOTNET_ROOT=''
+$env:PATH="$env:SystemRoot\System32;$env:SystemRoot"
+function Invoke-Setup([string]$File,[string]$Arguments) {
+    $proc=Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -WindowStyle Hidden
+    if (!$proc.WaitForExit(180000) -or $proc.ExitCode) {throw "Setup failed $File $($proc.ExitCode)"}
+}
+foreach ($dir in "$env:LOCALAPPDATA\Programs\MSL","$base\中文 MSL (é)") {
+    $params = if ($dir -like "$base*") {"/S /D=$dir"} else {'/S'}
+    foreach ($pass in 1,2) {
+        Invoke-Setup $setup $params
+        if ((Get-ItemProperty $reg).InstallLocation -ne $dir) {throw 'Registry mismatch'}
+        foreach ($item in $desk,$menu,"$dir\Uninstall.exe","$dir\MSL.Desktop.exe") {
+            if (!(Test-Path -LiteralPath $item)){throw "Missing $item"}
+        }
+        foreach ($line in Get-Content "$setup.files.tsv") {
+            $hash,$size,$file=$line -split "\t"
+            if ((Get-FileHash -LiteralPath "$dir\$file").Hash -ne $hash){throw "Installed file mismatch $file"}
+        }
+        "PASS NSIS $dir installation $pass"
+    }
+    Set-Content "$dir\runtime\user.txt" 'keep'
+    Invoke-Setup "$dir\Uninstall.exe" "/S _?=$dir"
+    if ((Test-Path $reg) -or (Test-Path $desk) -or (Test-Path $menu) -or (Test-Path "$dir\MSL.jar")) {throw 'Uninstall incomplete'}
+    if ((Get-Content "$dir\runtime\user.txt") -ne 'keep' -or (Get-Content "$data\level.dat") -ne 'keep'){throw 'Data loss'}
+    "PASS NSIS uninstall and preservation $dir"
+}

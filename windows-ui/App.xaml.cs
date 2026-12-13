@@ -19,6 +19,44 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
 
         var args = e.Args;
+        if (args is ["--installer-probe"])
+        {
+            // Never use the configured data directory or an existing user's daemon.
+            var probe = Path.Combine(Path.GetTempPath(), "MSL-probe-" + Guid.NewGuid().ToString("N"));
+            var client = new LocalRpcClient(probe, Path.Combine(AppContext.BaseDirectory, "MSL.jar"),
+                Path.Combine(AppContext.BaseDirectory, "runtime", "bin", "java.exe")) { TrackProbe = true };
+            int status = 1;
+            try
+            {
+                ThemeManager.Apply(Resources, new UiSettings().ThemeMode, new UiSettings().AccentScheme);
+                // Avoid normal page initialization starting background polling during shutdown.
+                if (Task.Run(() => client.CallAsync(new[] { "list" }, 20000)).GetAwaiter().GetResult() is System.Text.Json.Nodes.JsonArray { Count: 0 })
+                    status = 0;
+            }
+            catch { status = 1; }
+            finally
+            {
+                try
+                {
+                    Task.Run(() => client.CallAsync(new[] { "shutdown" }, 10000)).GetAwaiter().GetResult();
+                    if (client.ProbeProcess is not { } daemon || !daemon.WaitForExit(15000) || daemon.ExitCode != 0)
+                        status = 1;
+                    else
+                    {
+                        try {
+                        // Only remove the empty probe directories and known scratch files.
+                        foreach (var file in new[] { "daemon.lock", "daemon.log" })
+                            File.Delete(Path.Combine(probe, file));
+                        foreach (var sub in new[] { "cache", "instances", "runtimes" })
+                            if (Directory.Exists(Path.Combine(probe, sub))) Directory.Delete(Path.Combine(probe, sub));
+                        Directory.Delete(probe); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    }
+                }
+                catch { status = 1; }
+            }
+            Shutdown(status);
+            return;
+        }
         string dataDir = UiSettings.ResolveDefaultDataDirectory();
         string? jarPath = null;
         string? javaPath = null;

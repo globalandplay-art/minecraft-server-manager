@@ -119,6 +119,9 @@ public sealed class LocalRpcClient : IRpcClient
         }
     }
 
+    internal bool TrackProbe { get; init; }
+    internal Process? ProbeProcess { get; private set; }
+
     private void SpawnDaemon()
     {
         string jar = ResolveJarPath();
@@ -140,6 +143,7 @@ public sealed class LocalRpcClient : IRpcClient
         psi.ArgumentList.Add("daemon");
 
         var proc = Process.Start(psi) ?? throw new LocalRpcException("启动后台守护进程失败");
+        if (TrackProbe) ProbeProcess = proc;
         _ = Task.Run(async () =>
         {
             try

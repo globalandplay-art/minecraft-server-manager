@@ -8,6 +8,8 @@ param(
     [switch]$Offline,
     [switch]$SkipJavaBuild,
     [switch]$SkipBundleRuntime,
+    [string]$InstallerRuntimeZip = "",
+    [string]$MakeNsis = "makensis",
     [switch]$NoZip
 )
 
@@ -21,6 +23,7 @@ if ([string]::IsNullOrWhiteSpace($ZipPath)) {
     $ZipPath = "dist\MSL-Windows-x64-$VersionTag.zip"
 }
 
+if ($InstallerRuntimeZip) { $SelfContained = $true; $InstallerRuntimeZip = (Resolve-Path -LiteralPath $InstallerRuntimeZip).Path }
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
 try {
@@ -88,6 +91,11 @@ try {
         }
         if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
+        if ($InstallerRuntimeZip) {
+            $setup = Join-Path $repoRoot "dist\candidates\$VersionTag\MSL-Windows-x64-Setup.exe"
+            & "$repoRoot\packaging\windows\Build-Offline.ps1" -RuntimeZip $InstallerRuntimeZip -Desktop $stageFull -Setup $setup -Version $VersionTag -Compiler $MakeNsis -Dotnet $resolvedDotnet
+            return
+        }
         Copy-Item $jarSource (Join-Path $stageFull "MSL.jar") -Force
 
         # Keep windows-ui\publish usable directly via double-click as well
