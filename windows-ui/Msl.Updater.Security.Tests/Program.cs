@@ -8,6 +8,54 @@ using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.OpenSsl;
 using Org.BouncyCastle.Security;
 
+// Non-JSON domain prefix prevents a valid proof from being an update document.
+static void RequireRejected(TrustMetadata trust, byte[] proof, byte[] signature, DateTimeOffset now)
+{
+    foreach (var channel in new[] { "stable", "beta" })
+    {
+        try
+        {
+            UpdateSignatureVerifier.VerifyManifestWithTrust(trust, proof, signature,
+                UpdateEnvironment.Production, channel, "windows", "x64", 0, "unused", now);
+        }
+        catch (JsonException) { continue; }
+        throw new SecurityException("Signing proof was accepted as an update");
+    }
+}
+
+if (args.Length > 0 && args[0] is "--check-root" or "--check-proof")
+{
+    var nowUtc = DateTimeOffset.UtcNow;
+    var metadata = UpdateSignatureVerifier.VerifyTrustMetadata(
+        File.ReadAllBytes("trust-out/trust.json"), File.ReadAllBytes("trust-out/trust.json.sig"),
+        UpdateSignatureVerifier.ParsePublicKeyPem(MslPinnedKeys.RootPublicKeyPem), 1, nowUtc);
+    var id = args[1];
+    if (metadata.RootKeyId != MslPinnedKeys.RootKeyId || nowUtc < DateTimeOffset.Parse(metadata.PublishedAt)
+        || nowUtc >= DateTimeOffset.Parse(metadata.ExpiresAt) || id != MslPinnedKeys.ProductionKeyId
+        || metadata.RevokedKeyIds.Contains(id))
+        throw new SecurityException("Invalid production authorization");
+    var key = metadata.AuthorizedKeys.Single(k => k.KeyId == id);
+    if (key.Environment != "production" || nowUtc < DateTimeOffset.Parse(key.NotBefore)
+        || nowUtc >= DateTimeOffset.Parse(key.NotAfter))
+        throw new SecurityException("Inactive production key");
+    var pk = UpdateSignatureVerifier.ParsePublicKeyPem(key.PublicKeyPem);
+    if (!pk.GetEncoded().SequenceEqual(UpdateSignatureVerifier.ParsePublicKeyPem(MslPinnedKeys.ProductionPublicKeyPem).GetEncoded()))
+        throw new SecurityException("Production key mismatch");
+    File.WriteAllText("authorized.pem", key.PublicKeyPem);
+    Console.WriteLine("Root signature, production authorization, dates and revocation verified");
+    if (args[0] == "--check-proof")
+    {
+        var challenge = File.ReadAllBytes("proof.bin");
+        var sig = File.ReadAllBytes("proof.sig");
+        if (!challenge.AsSpan().StartsWith("MSL:ED25519:KEY-POSSESSION:TEST-ONLY:v1\n"u8)
+            || !UpdateSignatureVerifier.VerifyRawBytes(challenge, sig, pk))
+            throw new SecurityException("Invalid signing proof");
+        RequireRejected(metadata, challenge, sig, nowUtc);
+        Console.WriteLine("Proof verified and rejected by production stable and beta update paths");
+    }
+    return 0;
+}
+
 if (args.Length >= 5 && args[0] == "--verify-bundle")
 {
     string bundleDir = args[1];
@@ -25,6 +73,7 @@ if (args.Length >= 5 && args[0] == "--verify-bundle")
     var trust = UpdateSignatureVerifier.VerifyTrustMetadata(trustRaw, trustSig, rootPub, minTrust, DateTimeOffset.UtcNow);
     var doc = JsonDocument.Parse(manRaw);
     string fileName = doc.RootElement.GetProperty("fileName").GetString()!;
+    if (fileName != "MSL-Windows-x64.zip") throw new SecurityException("Unexpected package name");
     string artifactPath = Path.Combine(bundleDir, fileName);
 
     var verified = UpdateSignatureVerifier.VerifyManifestWithTrust(
@@ -109,6 +158,15 @@ try
         Path.GetFileName(artifactPath), artifactSize, artifactSha);
     byte[] manifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifestObj);
     byte[] manifestSig = UpdateSignatureVerifier.SignRawBytes(manifestBytes, prodV1.Priv);
+
+    Run("Valid Ed25519 key-possession proof is never an update", () =>
+    {
+        var proof = "MSL:ED25519:KEY-POSSESSION:TEST-ONLY:v1\nlocal-fixture"u8.ToArray();
+        var signature = UpdateSignatureVerifier.SignRawBytes(proof, prodV1.Priv);
+        if (!UpdateSignatureVerifier.VerifyRawBytes(proof, signature, prodV1.Pub))
+            throw new Exception("Invalid test signature");
+        RequireRejected(trustV1, proof, signature, now);
+    });
 
     Run("1. Pinned real Ed25519 SPKI public keys parse cleanly", () =>
     {

@@ -18,21 +18,30 @@ concurrency:
   group: msl-release-${{ inputs.version || github.ref_name }}
   cancel-in-progress: false
 
+env:
+  PROJECT: windows-ui/Msl.Updater.Security.Tests/Msl.Updater.Security.Tests.csproj
+  DLL: windows-ui/Msl.Updater.Security.Tests/bin/Release/net8.0/Msl.Updater.Security.Tests.dll
+  KEY_ID: ${{ vars.MSL_ED25519_PROD_KEY_ID || 'production-v1' }}
+
 jobs:
   build:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/msl-upload'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
+      payload: ${{ steps.prepare.outputs.payload }}
+      public_key: ${{ steps.prepare.outputs.public_key }}
+      channel: ${{ steps.prepare.outputs.channel }}
+      archive_hash: ${{ steps.prepare.outputs.archive_hash }}
       release_tag: ${{ env.RELEASE_TAG }}
       source_sha: ${{ steps.meta.outputs.source_sha }}
       signing_status: ${{ env.SIGNING_STATUS }}
     env:
       RELEASE_TAG: ${{ inputs.version || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && 'msl-upload' || github.ref }}
           persist-credentials: false
 
       - name: Verify release inputs
@@ -41,6 +50,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?|[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}(-[0-9]{2})?)$ ]]
+          [[ ${#RELEASE_TAG} -le 64 && "$RELEASE_TAG" != *..* && "$RELEASE_TAG" != *. ]]
+          if [[ "$RELEASE_TAG" != v* ]]; then
+            python3 -c 'import os,datetime; s=os.environ["RELEASE_TAG"]; datetime.datetime.strptime(s,"%Y-%m-%d_%H-%M" + ("-%S" if len(s)==19 else ""))'
+          fi
           for req in \
             gradlew \
             packaging/windows/build.sh \
@@ -63,14 +76,22 @@ jobs:
           done
           echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '8.0.x'
+
+      - name: Restore and build verifier without signing credentials
+        run: |
+          set -euo pipefail
+          dotnet restore "$PROJECT"
+          dotnet build "$PROJECT" --no-restore -c Release
+          dotnet "$DLL" --check-root "$KEY_ID"
+          dotnet "$DLL"
 
       - name: Build and test universal JAR
         run: |
@@ -82,7 +103,7 @@ jobs:
 
       - name: Upload Java test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-java-test-reports
           if-no-files-found: ignore
@@ -130,48 +151,11 @@ jobs:
           unzip -t MSL-Windows-x64.zip
           sha256sum MSL.jar MSL-Windows-x64.zip MSL-Windows-x64-Setup.exe > SHA256SUMS.txt
 
-      - name: Upload unsigned build assets for signing stage
-        uses: actions/upload-artifact@v4
-        with:
-          name: msl-unsigned-release-assets
-          path: release-assets/
-
-  sign:
-    needs: build
-    runs-on: ubuntu-latest
-    environment: release-signing
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.build.outputs.source_sha }}
-          persist-credentials: false
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-
-      - name: Download build assets
-        uses: actions/download-artifact@v4
-        with:
-          name: msl-unsigned-release-assets
-          path: release-assets
-
-      - name: Verify trust metadata, sign update.json, and verify against root trust
+      - id: prepare
         env:
-          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
           BUILD_NUMBER: ${{ github.run_number }}
-          MSL_ED25519_PROD_KEY_PEM: ${{ secrets.MSL_ED25519_PROD_KEY_PEM }}
-          MSL_ED25519_PROD_KEY_PASSPHRASE: ${{ secrets.MSL_ED25519_PROD_KEY_PASSPHRASE }}
-          MSL_ED25519_PROD_KEY_ID: ${{ vars.MSL_ED25519_PROD_KEY_ID || 'production-v1' }}
-        shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "${MSL_ED25519_PROD_KEY_PEM:-}" ]]; then
-            echo "MSL_ED25519_PROD_KEY_PEM is not configured in environment 'release-signing'; refusing to publish trusted update." >&2
-            exit 1
-          fi
           zip_file="release-assets/MSL-Windows-x64.zip"
           zip_size=$(stat -c%s "$zip_file")
           zip_sha=$(sha256sum "$zip_file" | awk '{print $1}')
@@ -188,7 +172,7 @@ jobs:
             "buildNumber": ${BUILD_NUMBER},
             "publishedAt": "${pub_at}",
             "expiresAt": "${exp_at}",
-            "keyId": "${MSL_ED25519_PROD_KEY_ID}",
+            "keyId": "${KEY_ID}",
             "platform": "windows",
             "arch": "x64",
             "fileName": "MSL-Windows-x64.zip",
@@ -196,54 +180,132 @@ jobs:
             "sha256": "${zip_sha}"
           }
           EOF
-          key_tmp=$(mktemp)
-          derived_pub=$(mktemp)
-          auth_pub=$(mktemp)
-          trap 'shred -u "$key_tmp" "$derived_pub" "$auth_pub" 2>/dev/null || rm -f "$key_tmp" "$derived_pub" "$auth_pub"' EXIT
-          printf '%s\n' "$MSL_ED25519_PROD_KEY_PEM" > "$key_tmp"
-          chmod 600 "$key_tmp"
-          pass_args=()
-          if grep -q "BEGIN ENCRYPTED PRIVATE KEY" "$key_tmp"; then
-            if [[ -z "${MSL_ED25519_PROD_KEY_PASSPHRASE:-}" ]]; then
-              echo "Encrypted PKCS#8 key requires MSL_ED25519_PROD_KEY_PASSPHRASE in environment 'release-signing'." >&2
-              exit 1
-            fi
-            pass_args=(-passin env:MSL_ED25519_PROD_KEY_PASSPHRASE)
-          fi
-          openssl pkeyutl -sign -inkey "$key_tmp" "${pass_args[@]}" -rawin -in release-assets/update.json -out release-assets/update.json.sig
-          sig_len=$(stat -c%s release-assets/update.json.sig)
-          if [[ "$sig_len" -ne 64 ]]; then
-            echo "Invalid Ed25519 signature length: $sig_len" >&2
-            exit 1
-          fi
-          # Verify derived public key matches the root-authorized key in trust.json (never trust self-verification alone)
-          openssl pkey -in "$key_tmp" "${pass_args[@]}" -pubout -out "$derived_pub"
-          python3 - "$MSL_ED25519_PROD_KEY_ID" "$auth_pub" <<'PY'
-          import json, sys
-          key_id, out_path = sys.argv[1], sys.argv[2]
-          with open("release-assets/trust.json", "r", encoding="utf-8") as f:
-              trust = json.load(f)
-          if key_id in trust.get("revokedKeyIds", []):
-              raise SystemExit(f"Key {key_id} is revoked in trust.json")
-          for ak in trust.get("authorizedKeys", []):
-              if ak.get("keyId") == key_id and ak.get("environment") == "production":
-                  with open(out_path, "w", encoding="utf-8") as o:
-                      o.write(ak["publicKeyPem"].replace("\r\n", "\n").strip() + "\n")
-                  sys.exit(0)
-          raise SystemExit(f"Key {key_id} is not authorized for production in trust.json")
-          PY
-          diff -u <(tr -d '\r' < "$derived_pub") <(tr -d '\r' < "$auth_pub")
-          # Full C# client verification (pinned root-v1 -> trust.json -> update.json -> MSL-Windows-x64.zip)
-          dotnet run --project windows-ui/Msl.Updater.Security.Tests/Msl.Updater.Security.Tests.csproj -c Release -- --verify-bundle release-assets "$channel" windows x64 1
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "archive_hash=$(cd release-assets && sha256sum * | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "payload=$(base64 -w0 release-assets/update.json)" >> "$GITHUB_OUTPUT"
+          openssl pkey -pubin -in authorized.pem -outform DER -out expected.der
+          echo "public_key=$(base64 -w0 expected.der)" >> "$GITHUB_OUTPUT"
+          echo "Review $GITHUB_SHA $RELEASE_TAG ZIP SHA256 $zip_sha" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload signed release assets
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: msl-unsigned-release-assets
+          path: release-assets/
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      actions: read
+    outputs:
+      signature: ${{ steps.proof.outputs.signature }}
+    steps:
+      - name: Require explicit environment approval for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e '[.[] | select(any(.environments[]; .name == "release-signing"))] |
+              any(.[]; .state == "approved" and .user.type == "User")' >/dev/null
+      - name: Materialize only checked public inputs
+        env:
+          PAYLOAD: ${{ needs.build.outputs.payload }}
+          EXPECTED: ${{ needs.build.outputs.public_key }}
+        run: |
+          set -euo pipefail
+          printf %s "$PAYLOAD" | base64 -d > message
+          printf %s "$EXPECTED" | base64 -d > expected.der
+          test "$(stat -c%s expected.der)" = 44
+          test "$(stat -c%s message)" -le 2048
+          python3 - <<'PY'
+          import json
+          doc = json.load(open("message"))
+          if doc["product"] != "msl" or doc["keyId"] != "production-v1" or doc["fileName"] != "MSL-Windows-x64.zip" or doc["channel"] not in ("stable", "beta"):
+              raise SystemExit("Unexpected signing target")
+          PY
+      - name: Decrypt, compare authorized SPKI and sign only the validated bytes
+        shell: bash
+        env:
+          MSL_ED25519_PROD_KEY_PEM: ${{ secrets.MSL_ED25519_PROD_KEY_PEM }}
+          MSL_ED25519_PROD_KEY_PASSPHRASE: ${{ secrets.MSL_ED25519_PROD_KEY_PASSPHRASE }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          pem="$MSL_ED25519_PROD_KEY_PEM"
+          pass="$MSL_ED25519_PROD_KEY_PASSPHRASE"
+          unset MSL_ED25519_PROD_KEY_PEM MSL_ED25519_PROD_KEY_PASSPHRASE
+          [[ "$pem" == '-----BEGIN ENCRYPTED PRIVATE KEY-----'* && -n "$pass" ]]
+          key=$(mktemp /dev/shm/msl.XXXXXXXXXX)
+          trap 'rm -f -- "$key"' EXIT
+          trap 'exit 1' HUP INT TERM
+          printf '%s\n' "$pem" > "$key"
+          unset pem
+          openssl pkey -in "$key" -passin fd:3 -pubout -outform DER -out derived.der 3<<<"$pass"
+          cmp -s expected.der derived.der
+          openssl pkeyutl -sign -rawin -inkey "$key" -passin fd:3 -in message -out signature 3<<<"$pass"
+          unset pass
+          rm -f -- "$key"
+      - id: proof
+        name: Check detached signature without secrets
+        run: |
+          set -euo pipefail
+          test "$(stat -c%s signature)" = 64
+          openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey expected.der -in message -sigfile signature
+          echo "signature=$(base64 -w0 signature)" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.check.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Restore and build verifier without signing credentials
+        run: |
+          set -euo pipefail
+          dotnet restore "$PROJECT"
+          dotnet build "$PROJECT" --no-restore -c Release
+          dotnet "$DLL" --check-root "$KEY_ID"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: msl-unsigned-release-assets
+          path: release-assets
+      - id: check
+        env:
+          CHANNEL: ${{ needs.build.outputs.channel }}
+          SIGNATURE: ${{ needs.sign.outputs.signature }}
+          DIGEST: ${{ needs.build.outputs.archive_hash }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          [[ "$(sha256sum * | sha256sum | cut -d' ' -f1)" == "$DIGEST" ]]
+          cmp trust.json ../trust-out/trust.json
+          cmp trust.json.sig ../trust-out/trust.json.sig
+          sha256sum -c SHA256SUMS.txt
+          printf %s "$SIGNATURE" | base64 -d > update.json.sig
+          cd ..
+          dotnet "$DLL" --verify-bundle release-assets "$CHANNEL" windows x64 1
+          cd release-assets
+          sha256sum trust.json trust.json.sig update.json update.json.sig >> SHA256SUMS.txt
+          echo "digest=$(sha256sum * | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: msl-signed-release-assets
           path: release-assets/
+          if-no-files-found: error
 
   publish:
-    needs: [build, sign]
+    needs: [build, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -253,10 +315,19 @@ jobs:
       SIGNING_STATUS: ${{ needs.build.outputs.signing_status }}
     steps:
       - name: Download signed release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: msl-signed-release-assets
           path: release-assets
+
+      - name: Check verified artifact bytes before publication
+        env:
+          DIGEST: ${{ needs.verify.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          [[ "$(sha256sum * | sha256sum | cut -d' ' -f1)" == "$DIGEST" ]]
+          sha256sum -c SHA256SUMS.txt
 
       - name: Publish GitHub Release
         env:
@@ -265,7 +336,7 @@ jobs:
         run: |
           set -euo pipefail
           options=()
-          if [[ "$RELEASE_TAG" == *-* ]]; then options+=(--prerelease); fi
+          if [[ "$RELEASE_TAG" == v*-* ]]; then options+=(--prerelease); fi
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then options+=(--verify-tag); fi
           cat > "$RUNNER_TEMP/msl-notes.md" <<NOTES
           MSL universal Java 21 JAR and Windows x64 installer. The installer includes Temurin Java 21 and the self-contained .NET 8 WPF desktop app.
