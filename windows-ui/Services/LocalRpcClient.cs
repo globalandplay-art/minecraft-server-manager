@@ -119,6 +119,7 @@ public sealed class LocalRpcClient : IRpcClient
         }
     }
 
+    internal RuntimeAlias? ProbeAlias { get; private set; }
     internal bool TrackProbe { get; init; }
     internal Process? ProbeProcess { get; private set; }
 
@@ -143,8 +144,17 @@ public sealed class LocalRpcClient : IRpcClient
         psi.ArgumentList.Add(_dataDir);
         psi.ArgumentList.Add("daemon");
 
-        var proc = Process.Start(psi) ?? throw new LocalRpcException("启动后台守护进程失败");
+        var alias = RuntimeAlias.TryCreate(java);
+        if (alias != null) psi.FileName = alias.Executable;
+        Process proc;
+        try { proc = Process.Start(psi) ?? throw new LocalRpcException("启动后台守护进程失败"); }
+        catch { alias?.Dispose(); throw; }
         if (TrackProbe) ProbeProcess = proc;
+        if (alias != null)
+        {
+            if (TrackProbe) ProbeAlias = alias;
+            else _ = proc.WaitForExitAsync().ContinueWith(_ => alias.Dispose(), TaskScheduler.Default);
+        }
         _ = Task.Run(async () =>
         {
             try

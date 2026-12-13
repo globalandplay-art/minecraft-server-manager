@@ -54,6 +54,7 @@ public partial class App : System.Windows.Application
                 }
                 catch { status = 1; }
             }
+            client.ProbeAlias?.Dispose();
             Shutdown(status);
             return;
         }
