@@ -51,31 +51,22 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
-                        <!-- Brand Logo (Crisp white cube on gradient TitleBar) -->
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center"
-                                    shell:WindowChrome.IsHitTestVisibleInChrome="True">
-                            <Canvas Width="24" Height="24" Margin="0,0,9,0" VerticalAlignment="Center">
-                                <Path Fill="{DynamicResource Msl.TitleBarFg}"
-                                      Data="M12,2 L21,7 L21,17 L12,22 L3,17 L3,7 Z M12,4.3 L5.3,8 L12,11.7 L18.7,8 Z M5,9.9 L5,15.8 L11,19.1 L11,13.2 Z M13,13.2 L13,19.1 L19,15.8 L19,9.9 Z"/>
-                            </Canvas>
-                            <TextBlock Text="MSL" FontSize="16" FontWeight="Bold"
-                                       Foreground="{DynamicResource Msl.TitleBarFg}" VerticalAlignment="Center"/>
-                        </StackPanel>
+
 
                         <!-- Centered Primary Navigation (animates rightward out when full-screen Task & Message view opens) -->
-                        <StackPanel x:Name="TopNavPanel" Grid.Column="1" Orientation="Horizontal"
+                        <StackPanel x:Name="TopNavPanel" Grid.ColumnSpan="3" Orientation="Horizontal"
                                     HorizontalAlignment="Center" VerticalAlignment="Center"
                                     shell:WindowChrome.IsHitTestVisibleInChrome="True">
                             <StackPanel.RenderTransform>
                                 <TranslateTransform x:Name="TopNavTranslate"/>
                             </StackPanel.RenderTransform>
-                            <RadioButton x:Name="NavInstances" Content="实例" GroupName="TopNav"
+                            <RadioButton x:Name="NavInstances" Content="服务器" Tag="{StaticResource Icon.Nav.Server}" GroupName="TopNav"
                                          Style="{StaticResource TopNavItemStyle}"
                                          Checked="TopNav_Checked"/>
-                            <RadioButton x:Name="NavWizard" Content="新建与导入" GroupName="TopNav"
+                            <RadioButton x:Name="NavWizard" Content="新建" Tag="{StaticResource Icon.Nav.Create}" GroupName="TopNav"
                                          Style="{StaticResource TopNavItemStyle}"
                                          Checked="TopNav_Checked"/>
-                            <RadioButton x:Name="NavSettings" Content="设置" GroupName="TopNav"
+                            <RadioButton x:Name="NavSettings" Content="设置" Tag="{StaticResource Icon.Nav.Settings}" GroupName="TopNav"
                                          Style="{StaticResource TopNavItemStyle}"
                                          Checked="TopNav_Checked"/>
                         </StackPanel>

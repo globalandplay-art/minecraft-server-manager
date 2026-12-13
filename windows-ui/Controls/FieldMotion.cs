@@ -31,7 +31,7 @@ public static class FieldMotion
         if (SystemParameters.HighContrast) to = 0;
         tint.Opacity = to;
         tint.BeginAnimation(UIElement.OpacityProperty, Enabled && tint.IsLoaded
-            ? Tween(from, to, to > from ? 145 : 225) : null, HandoffBehavior.SnapshotAndReplace);
+            ? Tween(from, to, to > from ? SurfaceMotion.Enter : SurfaceMotion.Leave) : null, HandoffBehavior.SnapshotAndReplace);
     }
 
     static DoubleAnimation Tween(double from, double to, int ms) =>
@@ -75,4 +75,3 @@ public static class FieldMotion
         body.BeginAnimation(UIElement.OpacityProperty,fade);
     }
 }
-

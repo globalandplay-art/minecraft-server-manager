@@ -118,20 +118,12 @@ public static class ThemeManager
         return false;
     }
 
-    public static string GetDesignStyleName(UiDesignStyle style) => style switch
-    {
-        UiDesignStyle.Pcl2Classic => "PCL2 经典仿制风",
-        _ => "MSL 现代风"
-    };
-
     public static void Apply(
         ResourceDictionary resources,
         ThemeModePreference mode,
-        AccentSchemeId schemeId,
-        UiDesignStyle designStyle = UiDesignStyle.MslModern)
+        AccentSchemeId schemeId)
     {
         bool dark = ResolveIsDark(mode);
-        bool pcl = designStyle == UiDesignStyle.Pcl2Classic;
         var p = GetPalette(schemeId);
 
         // Dark base keeps theme hue gently tinted (TotoroBlue -> #121C2B / #1C293B / #243955 / #294971)
@@ -141,7 +133,7 @@ public static class ThemeManager
 
         // Surfaces (V2.0 Section 4)
         Color windowBg = dark ? darkBase : p.CanvasBg;
-        Color surfaceBg = dark ? darkSurface : (pcl ? Hex("#F5FFFFFF") : p.SurfaceBg);
+        Color surfaceBg = dark ? darkSurface : Hex("#F5FFFFFF");
         Color halfWhite = dark ? Mix(darkBase, p.CanvasBg, 0.06) : Hex("#55FFFFFF");
         Color titleBarStart = dark
             ? (p.Id == AccentSchemeId.SkyBlue ? Hex("#174681") : Mix(p.Action, darkBase, 0.34))
@@ -157,26 +149,26 @@ public static class ThemeManager
                 _ => p.Brand
             };
         Color titleBarFg = Colors.White;
-        Color titleBarHoverBg = pcl ? Alpha(Colors.Black, 0.10) : Alpha(Colors.White, 0.09);
-        Color titleBarSelectedBg = pcl ? (dark ? p.CanvasBg : Colors.White) : Alpha(Colors.Black, 0.14);
-        Color titleBarSelectedFg = pcl ? p.Action : Colors.White;
+        Color titleBarHoverBg = Alpha(Colors.Black, 0.10);
+        Color titleBarSelectedBg = dark ? p.CanvasBg : Colors.White;
+        Color titleBarSelectedFg = p.Action;
         Color titleBarFocusBorder = Colors.White;
-        Color sidebarBg = dark ? darkSurface : (pcl ? Hex("#F5FFFFFF") : surfaceBg);
+        Color sidebarBg = dark ? darkSurface : Hex("#F5FFFFFF");
         Color cardBg = surfaceBg;
         Color cardHoverBg = dark ? darkHover : p.HoverBg;
         Color inputBg = dark ? darkSurface : Colors.White;
         Color inputHoverBg = dark ? darkHover : p.HoverBg;
 
         // Secondary / Ordinary buttons (PCL2 V2.0: HalfWhite bg + B1 text & border; hover B3 border + B7 bg)
-        Color secondaryBtnBg = pcl ? halfWhite : (dark ? Mix(darkBase, p.CanvasBg, 0.12) : p.CanvasBg);
+        Color secondaryBtnBg = halfWhite;
         Color secondaryBtnHoverBg = dark ? darkHover : p.HoverBg;
         Color secondaryBtnFg = dark ? p.CanvasBg : p.Ink;
 
-        Color borderSubtle = dark ? Mix(darkBase, p.CanvasBg, 0.18) : (pcl ? Mix(p.HoverBg, p.Outline, 0.38) : p.HoverBg);
+        Color borderSubtle = dark ? Mix(darkBase, p.CanvasBg, 0.18) : Mix(p.HoverBg, p.Outline, 0.38);
         Color inputBorder = dark
             ? (p.Id == AccentSchemeId.SkyBlue ? Hex("#829CBE") : Mix(darkBase, p.Outline, 0.45))
             : (p.Id == AccentSchemeId.SkyBlue ? Hex("#ADC8E4") : Mix(p.Ink, p.Outline, 0.42));
-        Color secondaryBtnBorder = pcl ? (dark ? inputBorder : Mix(p.Action, Colors.White, 0.38)) : borderSubtle;
+        Color secondaryBtnBorder = (dark ? inputBorder : Mix(p.Action, Colors.White, 0.38));
 
         // Text hierarchy (V2.0 Section 4)
         Color textPrimary = dark ? p.CanvasBg : p.Ink;
@@ -193,20 +185,19 @@ public static class ThemeManager
 
         // Emphasized / Primary button:
         // PCL2 Classic (MyButton.xaml.vb): HalfWhite/Surface bg + B2 text & border; hover B3 border + B7 bg
-        // MSL Modern: solid Action bg + CanvasBg text
-        Color primaryBtnBg = pcl ? (dark ? darkSurface : halfWhite) : p.Action;
-        Color primaryBtnHover = pcl ? (dark ? darkHover : p.HoverBg) : Mix(p.Action, p.Ink, 0.18);
-        Color primaryBtnPressed = pcl ? (dark ? Mix(darkBase, p.Action, 0.28) : p.SelectedBg) : Mix(p.Action, p.Ink, 0.30);
-        Color primaryBtnFg = pcl ? (dark ? p.Outline : p.Action) : p.CanvasBg;
-        Color primaryBtnBorder = pcl ? (dark ? p.Outline : p.Action) : p.Action;
-        Color primaryBtnHoverBorder = pcl ? brandMain : primaryBtnHover;
+        Color primaryBtnBg = (dark ? darkSurface : halfWhite);
+        Color primaryBtnHover = dark ? darkHover : p.HoverBg;
+        Color primaryBtnPressed = dark ? Mix(darkBase, p.Action, 0.28) : p.SelectedBg;
+        Color primaryBtnFg = (dark ? p.Outline : p.Action);
+        Color primaryBtnBorder = (dark ? p.Outline : p.Action);
+        Color primaryBtnHoverBorder = brandMain;
 
         // Selected state (V2.0: B6 bg + B1/B2 text + 3px Brand bar)
         Color selectedBg = dark
             ? (p.Id == AccentSchemeId.SkyBlue ? Hex("#294971") : Mix(darkBase, p.Action, 0.26))
             : p.SelectedBg;
-        Color selectedHoverBg = selectedBg;
-        Color selectedFg = dark ? p.Outline : p.Action;
+        Color selectedHoverBg = Mix(selectedBg, p.Action, 0.12);
+        Color selectedFg = dark ? p.Outline : Mix(p.Action, Colors.Black, 0.09);
         Color focusBrush = dark ? brandMain : p.Brand;
         Color tintBorder = p.Outline;
         Color linkFg = dark ? p.Outline : p.Action;
@@ -251,11 +242,6 @@ public static class ThemeManager
         Color modalBackdrop = dark ? Alpha(Hex("#0C121C"), 0.65) : Alpha(p.Ink, 0.34);
         Color toastBg = dark ? darkSurface : Colors.White;
 
-        // Pointer-following MslHoverEffect brushes (Section 17)
-        Color hoverHighlight = dark ? Alpha(p.Bright, 0.72) : p.Bright;
-        Color hoverBorderHighlight = dark ? p.Outline : p.Brand;
-        Color titleHoverHighlight = Alpha(Colors.White, 0.85);
-        Color dangerHoverHighlight = errorHoverBorder;
 
         SetBrush(resources, "Msl.WindowBg", windowBg);
         SetBrush(resources, "Msl.SurfaceBg", surfaceBg);
@@ -267,6 +253,9 @@ public static class ThemeManager
         SetBrush(resources, "Msl.SidebarBg", sidebarBg);
         SetBrush(resources, "Msl.CardBg", cardBg);
         SetBrush(resources, "Msl.CardHoverBg", cardHoverBg);
+        SetBrush(resources, "Msl.CardPressedBg", Mix(cardHoverBg, p.Action, 0.18));
+        SetBrush(resources, "Msl.SelectedPressedBg", Mix(selectedBg, p.Action, 0.26));
+        SetBrush(resources, "Msl.ClearSurface", Colors.Transparent);
         SetBrush(resources, "Msl.InputBg", inputBg);
         SetBrush(resources, "Msl.InputHoverBg", inputHoverBg);
         SetBrush(resources, "Msl.InputSelectedBg", selectedBg);
@@ -279,8 +268,11 @@ public static class ThemeManager
         SetBrush(resources, "Msl.TextPrimary", textPrimary);
         SetBrush(resources, "Msl.TextSecondary", textSecondary);
         SetBrush(resources, "Msl.TextMuted", textMuted);
-        SetBrush(resources, "Msl.SectionTitleFg", pcl ? linkFg : textPrimary);
-        SetBrush(resources, "Msl.SideNavSelectedBorder", pcl ? Colors.Transparent : tintBorder);
+        SetBrush(resources, "Msl.ListSecondary", Mix(textPrimary, cardBg, dark ? 0.27 : 0.31));
+        SetBrush(resources, "Msl.ListSelected", Mix(cardBg, brandMain, dark ? 0.22 : 0.12));
+        SetBrush(resources, "Msl.ListHover", Mix(cardBg, brandMain, dark ? 0.13 : 0.075));
+        SetBrush(resources, "Msl.SectionTitleFg", linkFg);
+        SetBrush(resources, "Msl.SideNavSelectedBorder", Colors.Transparent);
 
         SetBrush(resources, "Msl.BrandMain", brandMain);
         SetBrush(resources, "Msl.AccentBright", accentBright);
@@ -315,14 +307,11 @@ public static class ThemeManager
         SetBrush(resources, "Msl.DangerBtnBg", dangerBtnBg);
         SetBrush(resources, "Msl.DangerBtnFg", dangerBtnFg);
         SetBrush(resources, "Msl.DangerBtnHoverBg", dangerBtnHoverBg);
+        SetBrush(resources, "Msl.DangerBtnPressedBg", Mix(dangerBtnHoverBg, errorHoverBorder, 0.18));
         SetBrush(resources, "Msl.DangerBtnHoverFg", dangerBtnHoverFg);
         SetBrush(resources, "Msl.NeutralBadgeBg", neutralBadgeBg);
         SetBrush(resources, "Msl.NeutralBadgeFg", neutralBadgeFg);
 
-        SetBrush(resources, "Msl.HoverHighlightBrush", hoverHighlight);
-        SetBrush(resources, "Msl.HoverBorderHighlightBrush", hoverBorderHighlight);
-        SetBrush(resources, "Msl.TitleBarHoverHighlightBrush", titleHoverHighlight);
-        SetBrush(resources, "Msl.DangerHoverHighlightBrush", dangerHoverHighlight);
 
         SetBrush(resources, "Msl.ConsoleBg", consoleBg);
         SetBrush(resources, "Msl.ConsoleText", consoleText);
@@ -338,14 +327,12 @@ public static class ThemeManager
         SetBrush(resources, "Msl.ModalBackdrop", modalBackdrop);
         SetBrush(resources, "Msl.ToastBg", toastBg);
 
-        // Geometry, Shadow & PCL2 Classic V2.0 vs MSL Modern structural tokens
-        resources["Msl.CardCornerRadius"] = new CornerRadius(pcl ? 5 : 10);
-        resources["Msl.ControlCornerRadius"] = new CornerRadius(pcl ? 3 : 7);
-        resources["Msl.NavItemCornerRadius"] = new CornerRadius(pcl ? 3 : 8);
-        resources["Msl.TopNavCornerRadius"] = new CornerRadius(pcl ? 13.5 : 7);
-        resources["Msl.TopNavUnderlineVisibility"] = pcl ? Visibility.Collapsed : Visibility.Visible;
+        resources["Msl.CardCornerRadius"] = new CornerRadius(5);
+        resources["Msl.ControlCornerRadius"] = new CornerRadius(3);
+        resources["Msl.NavItemCornerRadius"] = new CornerRadius(3);
+        resources["Msl.TopNavCornerRadius"] = new CornerRadius(13.5);
+        resources["Msl.TopNavUnderlineVisibility"] = Visibility.Collapsed;
 
-        if (pcl)
         {
             var shadow = new DropShadowEffect
             {
@@ -358,29 +345,17 @@ public static class ThemeManager
             shadow.Freeze();
             resources["Msl.CardShadowEffect"] = shadow;
         }
-        else
-        {
-            resources["Msl.CardShadowEffect"] = null;
-        }
 
-        // TitleBar gradient: MSL Modern uses 2-stop; PCL2 Classic uses 3-stop center-bright gradient (ModSecret.vb)
         LinearGradientBrush tbBrush;
-        if (pcl)
         {
             tbBrush = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
             tbBrush.GradientStops.Add(new GradientStop(titleBarStart, 0.0));
             tbBrush.GradientStops.Add(new GradientStop(titleBarEnd, 0.5));
             tbBrush.GradientStops.Add(new GradientStop(titleBarStart, 1.0));
         }
-        else
-        {
-            tbBrush = new LinearGradientBrush(titleBarStart, titleBarEnd, 0);
-        }
         tbBrush.Freeze();
         resources["Msl.TitleBarBg"] = tbBrush;
 
-        // Window background brush: solid for MSL Modern, subtle diagonal PCL2 tint wash for PCL2 Classic
-        if (pcl)
         {
             var canvasGrad = new LinearGradientBrush(
                 dark ? darkBase : Mix(p.CanvasBg, p.SelectedBg, 0.28),
@@ -389,10 +364,6 @@ public static class ThemeManager
                 new Point(1, 1));
             canvasGrad.Freeze();
             resources["Msl.WindowCanvasBg"] = canvasGrad;
-        }
-        else
-        {
-            SetBrush(resources, "Msl.WindowCanvasBg", windowBg);
         }
 
         var heroBrush = new LinearGradientBrush(heroStart, heroEnd, 0);

@@ -150,14 +150,14 @@ public static class AcceptanceSuite
                 {
                     var cmdBox = FindByName<TextBox>(realWindow.WorkspacePageView, "CommandBox");
                     if (cmdBox != null) cmdBox.Text = "say only-for-A";
-                    realWindow.RunSelfTestTab("config");
+                    realWindow.RunSelfTestTab("players");
                 });
                 await Task.Delay(500);
                 realWindow.Dispatcher.Invoke(() =>
                 {
                     var playerBox = FindByName<TextBox>(realWindow.WorkspacePageView, "PlayerBox");
                     var sayBox = FindByName<TextBox>(realWindow.WorkspacePageView, "SayBox");
-                    if (playerBox != null) playerBox.Text = "SteveA";
+                    (playerBox ?? throw new InvalidOperationException("找不到玩家管理输入框")).Text = "SteveA";
                     if (sayBox != null) sayBox.Text = "NoticeA";
                 });
 
@@ -165,13 +165,15 @@ public static class AcceptanceSuite
                 realWindow.Dispatcher.Invoke(() => realWindow.RunSelfTestOpen(b));
                 await Task.Delay(800);
 
+                realWindow.Dispatcher.Invoke(() => realWindow.RunSelfTestTab("players"));
+                await Task.Delay(500);
                 var snapB = realWindow.Dispatcher.Invoke(() =>
                 {
                     var ws = realWindow.SnapshotWorkspace();
                     var playerBox = FindByName<TextBox>(realWindow.WorkspacePageView, "PlayerBox");
                     var sayBox = FindByName<TextBox>(realWindow.WorkspacePageView, "SayBox");
                     realWindow.RunSelfTestTab("console");
-                    return (ws, p: playerBox?.Text ?? "", s: sayBox?.Text ?? "");
+                    return (ws, p: playerBox?.Text ?? "<missing>", s: sayBox?.Text ?? "");
                 });
                 await Task.Delay(300);
                 var cmdTextOnB = realWindow.Dispatcher.Invoke(() => FindByName<TextBox>(realWindow.WorkspacePageView, "CommandBox")?.Text ?? "<null>");
@@ -234,6 +236,73 @@ public static class AcceptanceSuite
 
         try
         {
+            await Application.Current.Dispatcher.InvokeAsync(async () =>
+            {
+                var rpc = new MockRpcClient();
+                var gate = new TaskCompletionSource<JsonNode?>();
+                int calls = 0;
+                rpc.Handler = args =>
+                {
+                    if (args[0] != "vanilla-catalog") return Task.FromResult<JsonNode?>(new JsonArray());
+                    calls++;
+                    return gate.Task;
+                };
+                var wizard = new WizardPage(rpc, (_,_) => {}, () => {});
+                var first = wizard.RefreshCatalogAsync();
+                bool single = calls == 1 && ReferenceEquals(first, wizard.RefreshCatalogAsync());
+                gate.SetResult(JsonNode.Parse("""
+                    [{"id":"26.3","type":"release"},{"id":"preview","type":"snapshot"},
+                     {"id":"alpha","type":"old_alpha"},{"id":"24w14potato","type":"snapshot"}]
+                    """));
+                await first;
+                var release = wizard.ReleaseListHost.Children[0];
+                wizard.ExpSnapshot.IsExpanded = wizard.ExpOld.IsExpanded = wizard.ExpAprilFools.IsExpanded = true;
+                bool groups = wizard.SnapshotListHost.Children.Count == 1 && wizard.OldListHost.Children.Count == 1
+                    && wizard.AprilFoolsListHost.Children.Count == 1 && wizard.VersionStatusText.Text.Contains("4 个版本");
+                gate = new();
+                var refresh = wizard.RefreshCatalogAsync();
+                wizard.SwitchSection("copy", false);
+                gate.SetResult(new JsonArray("26.4",null));
+                await refresh;
+                bool preserved = wizard.CatalogState == WizardPage.RefreshState.Failed &&
+                    wizard.CopyPanel.Visibility == Visibility.Visible && wizard.ReleaseListHost.Children[0] == release;
+                wizard.SwitchSection("official", false);
+                wizard.OpenVersionStep2ById("26.3");
+                wizard.NameBox.Text = "draft";
+                gate = new();
+                foreach (var bad in new[] { """{"type":"bad"}""", "{}", """{"type":"release","releaseTime":"invalid"}""" })
+                {
+                    var item = JsonNode.Parse(bad)!;
+                    item["id"] = "bad";
+                    gate.SetResult(new JsonArray(JsonNode.Parse("""{"id":"26.4","type":"release"}"""),item));
+                    await wizard.RefreshCatalogAsync();
+                    preserved &= wizard.CatalogState == WizardPage.RefreshState.Failed && wizard.ReleaseListHost.Children[0] == release;
+                    gate = new();
+                }
+                gate.SetResult(JsonNode.Parse("""[{"id":"26.4","type":"release"},{"id":"26.3","type":"release"}]"""));
+                await wizard.RefreshCatalogAsync();
+                Assert(single && groups && preserved && calls == 6 && wizard.LatestVersionText.Text == "26.4"
+                    && wizard.NameBox.Text == "draft" && wizard.SelectedMcVersionText.Text == "26.3",
+                    "009 目录刷新互斥、分组、失败保留、导航及配置", "OK", $"single={single} groups={groups} preserved={preserved} calls={calls}");
+
+                foreach (var version in new[] { "26.2", "26.3" })
+                {
+                    var registry = new CommandCompletion(version,"vanilla",["OnlineA"]);
+                    bool Has(string input,string candidate) => registry.Suggest(input,input.Length)?.Values.Contains(candidate) == true;
+                    var middle = registry.Suggest("/ga creative @a",3);
+                    bool correct = Has("/execute as @a run ga","gamemode") && Has("/execute if entity @a run ga","gamerule")
+                        && !Has("/gamemode invalid ","OnlineA") && Has("/ga","gamemode") && Has("/ga","gamerule") && Has("/gamemode ","creative")
+                        && Has("/gamemode creative ","OnlineA") && Has("/gamerule advance_time ","true")
+                        && Has("/give @a[nbt={tag:\"a b\"}] minecraft:sto","minecraft:stone")
+                        && Has("/setblock ~ ~ ~ sto","stone") && Has("/summon zom","zombie")
+                        && Has("/effect give @a sp","speed") && Has("/enchant @p sha","sharpness")
+                        && Has("/execute in ","overworld") && Has("/time set ","day")
+                        && middle is { Start: 1, End: 3 } && !Has("/ga","give")
+                        && CommandCompletion.Normalize("/say  \"你好\"") == "say  \"你好\""
+                        && CommandCompletion.Normalize("list\nstop") == null && CommandCompletion.Normalize("/") == null;
+                    Assert(correct, $"010 指令树、资源及单行校验 {version}", "OK", "Unexpected completion");
+                }
+            }).Task.Unwrap();
             // 1. Safe-exit: shutdown failure, timeout, single-submission guard, and eventual success
             await System.Windows.Application.Current.Dispatcher.InvokeAsync(async () =>
             {
@@ -397,7 +466,12 @@ public static class AcceptanceSuite
                 await Task.Delay(120);
                 await FlushUiAsync();
                 string textAfterBLoad = CollectAllText(w.WorkspacePageView);
-                bool bLoadedOk = saveBtn != null && saveBtn.IsEnabled && textAfterBLoad.Contains("MOTD_B");
+                // A clean reload must not be submittable until the first edit.
+                var reloaded = FindByName<TextBox>(w.WorkspacePageView, "MotdBox")!;
+                bool cleanB = saveBtn is { IsEnabled: false } && textAfterBLoad.Contains("MOTD_B") && reloaded.Text == "MOTD_B";
+                reloaded.Text = "EDIT_B";
+                bool bLoadedOk = cleanB && saveBtn is { IsEnabled: true };
+                FindAll<ConfigView>(w.WorkspacePageView).First().DiscardCurrentDraft();
 
                 // Verify A -> B -> A fast flip ignores late B response
                 tcsConfigB = new TaskCompletionSource<JsonNode?>();
@@ -761,6 +835,29 @@ public static class AcceptanceSuite
                 await Task.Delay(120);
                 await FlushUiAsync();
                 bool restoredOnCancelFail = cancelTaskBtn.IsEnabled && (cancelTaskBtn.Content?.ToString() ?? "") == "取消" && w.StatusBarText.Contains("取消任务失败");
+                var originalHandler = mock.Handler;
+                var pending = new TaskCompletionSource<JsonNode?>();
+                mock.Handler = args => args[0] == "tasks" ? pending.Task : originalHandler!(args);
+                var poll = w.PollTasksAsync();
+                bool shared = ReferenceEquals(poll, w.PollTasksAsync());
+                pending.SetException(new TimeoutException());
+                await poll;
+                bool stale = w.StatusBarText.Contains("任务同步中断") &&
+                    ReferenceEquals(cancelTaskBtn, FindButtonByText(w.TaskListPanelView, "取消"));
+                mock.Handler = originalHandler;
+                await w.PollTasksAsync();
+                bool reused = ReferenceEquals(cancelTaskBtn, FindButtonByText(w.TaskListPanelView, "取消"));
+                mock.Handler = args => args[0] == "task-cancel"
+                    ? Task.FromResult<JsonNode?>(JsonNode.Parse("""{"id":"t1","state":"CANCELLED"}"""))
+                    : originalHandler!(args);
+                Click(cancelTaskBtn!);
+                await FlushUiAsync();
+                bool cancelled = FindButtonByText(w.TaskListPanelView, "取消") == null;
+                await w.PollTasksAsync();
+                Assert(shared && stale && reused && cancelled && !w.StatusBarText.Contains("任务同步中断") &&
+                    FindButtonByText(w.TaskListPanelView, "取消") == null,
+                    "任务轮询互斥、断线恢复、复用及取消终态保护", "OK",
+                    $"shared={shared} stale={stale} reused={reused} cancelled={cancelled}");
                 w.RunSelfTestCloseTaskFeed();
 
                 await w.CloseCleanlyForTestAsync(mock);
@@ -870,7 +967,9 @@ public static class AcceptanceSuite
                 await Task.Delay(550);
                 await w.PollLogsAsync();
                 bool noSwitchVersionTab = !w.WorkspaceNavKeys().Contains("switch_version")
-                    && leftNavPanel.Children.Count == 5
+                    && leftNavPanel.Children.Count == 6
+                    && leftNavPanel.Children.OfType<RadioButton>().Select(r => r.Content?.ToString())
+                        .SequenceEqual(new[]{"控制台","联机","模组与插件","世界管理","服务器设置","玩家管理"})
                     && leftNavPanel.Children[0] is RadioButton firstRb
                     && (firstRb.Content?.ToString() ?? "") == "控制台"
                     && w.IsWorkspaceNavEnabled("resources");
@@ -993,7 +1092,7 @@ public static class AcceptanceSuite
                     await Task.Delay(320);
                     await FlushUiAsync();
                     bool settingsClickBackOk = w.SettingsPageView.DisplayedSection == "personalization"
-                        && settingsHeading.Text == "个性化"
+                        && settingsHeading.Text == "外观设置"
                         && personalizationPanel.Visibility == Visibility.Visible
                         && w.SettingsPageView.GetAnimationModules().All(m => Math.Abs(m.Opacity - 1.0) < 0.01);
 
@@ -1009,7 +1108,7 @@ public static class AcceptanceSuite
                     await Task.Delay(320);
                     await FlushUiAsync();
                     bool wizardClickBackOk = w.WizardPageView.DisplayedSection == "official"
-                        && wizardHeading.Text == "官方源新建"
+                        && wizardHeading.Text == "新建服务器"
                         && officialPanel.Visibility == Visibility.Visible;
 
                     var expSnap = FindByName<Expander>(w.WizardPageView, "ExpSnapshot")!;
@@ -1219,35 +1318,32 @@ public static class AcceptanceSuite
                 double minPclLight = double.MaxValue, minPclDark = double.MaxValue;
                 foreach (var p in ThemeManager.Palettes)
                 {
-                    ThemeManager.Apply(res, ThemeModePreference.Light, p.Id, UiDesignStyle.Pcl2Classic);
+                    ThemeManager.Apply(res, ThemeModePreference.Light, p.Id);
                     minPclLight = Math.Min(minPclLight, ThemeAudit.MinRatio(res));
-                    ThemeManager.Apply(res, ThemeModePreference.Dark, p.Id, UiDesignStyle.Pcl2Classic);
+                    ThemeManager.Apply(res, ThemeModePreference.Dark, p.Id);
                     minPclDark = Math.Min(minPclDark, ThemeAudit.MinRatio(res));
                 }
 
-                ThemeManager.Apply(res, ThemeModePreference.Light, AccentSchemeId.SkyBlue, UiDesignStyle.Pcl2Classic);
+                ThemeManager.Apply(res, ThemeModePreference.Light, AccentSchemeId.SkyBlue);
                 bool pclTokensOk = res["Msl.CardCornerRadius"] is CornerRadius cr1 && cr1.TopLeft == 5
                     && res["Msl.TopNavCornerRadius"] is CornerRadius tn1 && Math.Abs(tn1.TopLeft - 13.5) < 0.01
                     && res["Msl.TopNavUnderlineVisibility"] is Visibility v1 && v1 == Visibility.Collapsed
                     && res["Msl.CardShadowEffect"] is System.Windows.Media.Effects.DropShadowEffect;
 
-                ThemeManager.Apply(res, ThemeModePreference.Light, AccentSchemeId.SkyBlue, UiDesignStyle.MslModern);
-                bool modernTokensOk = res["Msl.CardCornerRadius"] is CornerRadius cr2 && cr2.TopLeft == 10
-                    && res["Msl.TopNavCornerRadius"] is CornerRadius tn2 && tn2.TopLeft == 7
-                    && res["Msl.TopNavUnderlineVisibility"] is Visibility v2 && v2 == Visibility.Visible
-                    && res["Msl.CardShadowEffect"] == null;
-
                 string tmpDir = Path.Combine(Path.GetTempPath(), "msl-style-persist-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tmpDir);
-                new UiSettings { ThemeMode = ThemeModePreference.Light, AccentScheme = AccentSchemeId.TwilightPurple, DesignStyle = UiDesignStyle.Pcl2Classic }.Save(tmpDir);
+                new UiSettings { ThemeMode = ThemeModePreference.Light, AccentScheme = AccentSchemeId.TwilightPurple }.Save(tmpDir);
                 var reloaded = UiSettings.Load(tmpDir);
+                File.WriteAllText(Path.Combine(tmpDir, "ui-settings.json"), """{"DesignStyle":"MslModern","AccentScheme":"AmberOrange","ThemeMode":"Dark"}""");
+                var legacy = UiSettings.Load(tmpDir);
+                bool legacyOk = legacy.ThemeMode == ThemeModePreference.Dark && legacy.AccentScheme == AccentSchemeId.AmberOrange;
                 Directory.Delete(tmpDir, true);
-                bool persistOk = reloaded.DesignStyle == UiDesignStyle.Pcl2Classic && reloaded.AccentScheme == AccentSchemeId.TwilightPurple;
+                bool persistOk = reloaded.AccentScheme == AccentSchemeId.TwilightPurple;
 
-                Assert(minPclLight >= 4.5 && minPclDark >= 4.5 && pclTokensOk && modernTokensOk && persistOk,
-                    "Mock-12. 双界面设计风格（MSL 现代风 / PCL2 经典仿制风）即时切换、持久化与全色板对比度校验",
-                    $"minPclLight={minPclLight:F2}:1, minPclDark={minPclDark:F2}:1, pclTokens={pclTokensOk}, modernTokens={modernTokensOk}, persist={persistOk}",
-                    $"minPclLight={minPclLight:F2}, minPclDark={minPclDark:F2}, pclTokens={pclTokensOk}, modernTokens={modernTokensOk}, persist={persistOk}");
+                Assert(minPclLight >= 4.5 && minPclDark >= 4.5 && pclTokensOk && legacyOk && persistOk,
+                    "Mock-12. 单风格旧配置迁移、持久化与全色板对比度校验",
+                    $"minPclLight={minPclLight:F2}:1, minPclDark={minPclDark:F2}:1, pclTokens={pclTokensOk}, migration={legacyOk}, persist={persistOk}",
+                    $"minPclLight={minPclLight:F2}, minPclDark={minPclDark:F2}, pclTokens={pclTokensOk}, migration={legacyOk}, persist={persistOk}");
             });
 
             // 13. ConfigView draft preservation across Back-to-list + B + return-to-A AND mid-save edits staying dirty
@@ -1493,9 +1589,15 @@ public static class AcceptanceSuite
 
                 var homeBlockImages = FindAll<System.Windows.Controls.Image>(FindByName<StackPanel>(w, "LeftNavPanel")!).ToList();
                 var homeTags = homeBlockImages.Select(im => im.Tag?.ToString() ?? "").ToList();
+                static bool ValidBlock(System.Windows.Media.Imaging.BitmapSource image)
+                {
+                    var source = image is System.Windows.Media.Imaging.CroppedBitmap crop ? crop.Source : image;
+                    return source.PixelWidth == 128 && source.PixelHeight == 128 &&
+                        image.PixelWidth is >= 64 and <= 128 && image.PixelHeight is >= 96 and <= 128;
+                }
                 bool homeIconsMatch = homeTags.Contains("release") && homeTags.Contains("snapshot")
                     && homeTags.Contains("old") && homeTags.Contains("april_fools")
-                    && homeBlockImages.All(im => im.Source is System.Windows.Media.Imaging.BitmapSource b && b.PixelWidth == 128);
+                    && homeBlockImages.All(im => im.Source is System.Windows.Media.Imaging.BitmapSource b && ValidBlock(b));
 
                 w.RunSelfTestStep("wizard");
                 await Task.Delay(350);
@@ -1508,7 +1610,7 @@ public static class AcceptanceSuite
                 var coreImgs = FindAll<System.Windows.Controls.Image>(corePanel).ToList();
                 bool coreCardsHaveSnapshotIcon = coreImgs.Count >= 5
                     && coreImgs.All(im => (im.Tag?.ToString() ?? "") == "snapshot"
-                        && im.Source is System.Windows.Media.Imaging.BitmapSource b && b.PixelWidth == 128);
+                        && im.Source is System.Windows.Media.Imaging.BitmapSource b && ValidBlock(b));
 
                 bool trayBeforeClose = w.HasTrayIcon;
                 await w.CloseCleanlyForTestAsync(mock);

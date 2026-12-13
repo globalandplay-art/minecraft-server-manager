@@ -153,8 +153,8 @@ public partial class InstancesPage : UserControl
 
         int running = items.Count(i => i.State == "RUNNING");
         SummaryText.Text = items.Count == 0
-            ? "还没有创建服务器实例 · 点击右侧按钮创建你的第一个世界"
-            : $"共 {items.Count} 个实例 · {running} 个运行中 · 单击实例行进入工作台，行尾按钮可直接启停";
+            ? "还没有创建服务器实例"
+            : $"共 {items.Count} 个实例 · {running} 个运行中";
 
         BodyGroup.Children.Clear();
         _cardButtons.Clear();
@@ -195,7 +195,7 @@ public partial class InstancesPage : UserControl
         public InstanceItem Item = null!;
         public ContentControl IconHost = null!;
         public string IconSignature = "";
-        public StackPanel TopLine = null!;
+        public Grid TopLine = null!;
         public TextBlock NameBlock = null!;
         public Border StateBadge = null!;
         public Border CoreBadge = null!;
@@ -212,20 +212,20 @@ public partial class InstancesPage : UserControl
         if (el is not Border row || row.Tag is not InstanceRowHandle h || h.Item.Id != item.Id) return false;
         h.Item = item;
         h.NameBlock.Text = item.Name;
+        h.NameBlock.ToolTip = item.Name;
 
         string nextIconSig = $"{item.Provider}|{item.Version}";
         if (h.IconSignature != nextIconSig)
         {
             h.IconSignature = nextIconSig;
-            h.IconHost.Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, 36);
+            h.IconHost.Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, (double)FindResource("ListDetailedIcon"));
         }
 
         bool isSelected = _lastFocusedInstanceId == item.Id;
-        row.SetResourceReference(Border.BackgroundProperty, isSelected ? "Msl.SelectedBg" : "Msl.CardBg");
-        row.SetResourceReference(Border.BorderBrushProperty, isSelected ? "Msl.TintBorder" : "Msl.BorderSubtle");
+        SurfaceMotion.Card(row, isSelected);
 
         var st = StatusBadgeHelper.DescribeState(item.State);
-        var newStateBadge = StatusBadgeHelper.CreateBadge(st.Text, st.Glyph, st.BgKey, st.FgKey);
+        var newStateBadge = RowBadge(st.Text, st.Glyph, st.BgKey, st.FgKey, 1);
         int stateIdx = h.TopLine.Children.IndexOf(h.StateBadge);
         if (stateIdx >= 0)
         {
@@ -234,8 +234,8 @@ public partial class InstancesPage : UserControl
         }
         h.StateBadge = newStateBadge;
 
-        var newCoreBadge = StatusBadgeHelper.CreateBadge(
-            $"{item.ProviderLabel} {item.Version}", null, "Msl.NeutralBadgeBg", "Msl.NeutralBadgeFg");
+        var newCoreBadge = RowBadge(
+            $"{item.ProviderLabel} {item.Version}", null, "Msl.ClearSurface", "Msl.ListSecondary", 2);
         newCoreBadge.Margin = new Thickness(6, 0, 0, 0);
         int coreIdx = h.TopLine.Children.IndexOf(h.CoreBadge);
         if (coreIdx >= 0)
@@ -249,7 +249,7 @@ public partial class InstancesPage : UserControl
         {
             if (h.EulaBadge == null)
             {
-                h.EulaBadge = StatusBadgeHelper.CreateBadge("待接受 EULA", "\uE7BA", "Msl.WarningBg", "Msl.WarningFg");
+                h.EulaBadge = RowBadge("待接受 EULA", "\uE7BA", "Msl.WarningBg", "Msl.WarningFg", 3);
                 h.EulaBadge.Margin = new Thickness(6, 0, 0, 0);
                 h.TopLine.Children.Add(h.EulaBadge);
             }
@@ -280,12 +280,32 @@ public partial class InstancesPage : UserControl
         return "start";
     }
 
+    private Border RowBadge(string text, string? glyph, string bg, string fg, int column)
+    {
+        var badge = StatusBadgeHelper.CreateBadge(text, glyph, bg, fg);
+        Grid.SetColumn(badge, column);
+        badge.Padding = new Thickness(3, 1, 3, 1);
+        badge.ToolTip = text;
+        if (badge.Child is StackPanel content)
+            foreach (UIElement element in content.Children)
+                if (element is TextBlock label)
+                {
+                    label.FontSize = (double)FindResource("ListStatusSize");
+                    if (column == 2)
+                    {
+                        label.MaxWidth = 94;
+                        label.TextTrimming = TextTrimming.CharacterEllipsis;
+                    }
+                }
+        return badge;
+    }
+
     private void PopulateRowActions(StackPanel actionPanel, InstanceItem item)
     {
         actionPanel.Children.Clear();
         if (!item.EulaAccepted)
         {
-            var eulaBtn = new Button { Content = "确认 EULA", Style = (Style)FindResource("PrimaryButton") };
+            var eulaBtn = new Button { Content = "确认 EULA" };
             eulaBtn.Click += (_, e) => { e.Handled = true; _acceptEula(item); };
             actionPanel.Children.Add(eulaBtn);
         }
@@ -303,9 +323,14 @@ public partial class InstancesPage : UserControl
         }
         else
         {
-            var startBtn = new Button { Content = "启动", Style = (Style)FindResource("PrimaryButton") };
+            var startBtn = new Button { Content = "启动" };
             startBtn.Click += (_, e) => { e.Handled = true; _runInstanceAction(item.Id, "start"); };
             actionPanel.Children.Add(startBtn);
+        }
+        foreach (Button action in actionPanel.Children)
+        {
+            action.Style = (Style)FindResource("ListAction");
+            action.Resources["Msl.ControlCornerRadius"] = new CornerRadius(5);
         }
     }
 
@@ -314,25 +339,20 @@ public partial class InstancesPage : UserControl
         bool isSelected = _lastFocusedInstanceId == item.Id;
         var row = new Border
         {
-            Style = (Style)FindResource("MslCard"),
-            Margin = new Thickness(0, 0, 0, 10),
-            Padding = new Thickness(14, 12, 14, 12),
+            Style = (Style)FindResource("ListDetailed"),
             Cursor = Cursors.Hand
         };
-        MslHoverEffect.SetIsEnabled(row, true);
-        MslHoverEffect.SetRadius(row, 140);
-        MslHoverEffect.SetBorderHighlightEnabled(row, true);
-        if (isSelected)
-        {
-            row.SetResourceReference(Border.BackgroundProperty, "Msl.SelectedBg");
-            row.SetResourceReference(Border.BorderBrushProperty, "Msl.TintBorder");
-        }
-        row.MouseLeftButtonUp += (_, _) =>
+        void OpenRow()
         {
             var current = (row.Tag as InstanceRowHandle)?.Item ?? item;
+            if (_lastFocusedInstanceId is { } id && id != current.Id &&
+                _cardButtons.TryGetValue(id, out var previous) && previous.Parent is Grid { Parent: Border oldRow })
+                SurfaceMotion.Card(oldRow, false);
             _lastFocusedInstanceId = current.Id;
+            SurfaceMotion.Card(row, true);
             _openWorkspace(current);
-        };
+        }
+        row.MouseLeftButtonUp += (_, _) => OpenRow();
 
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -344,66 +364,64 @@ public partial class InstancesPage : UserControl
             HorizontalContentAlignment = HorizontalAlignment.Left,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(4, 2, 12, 2),
+            Padding = new Thickness(0),
             Cursor = Cursors.Hand
         };
         openBtn.SetResourceReference(Control.FocusVisualStyleProperty, "MslFocusVisual");
         var cleanTpl = new ControlTemplate(typeof(Button));
         var cp = new FrameworkElementFactory(typeof(ContentPresenter));
-        cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Left);
+        cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
         cp.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
         cleanTpl.VisualTree = cp;
         openBtn.Template = cleanTpl;
 
-        openBtn.Click += (_, _) =>
-        {
-            var current = (row.Tag as InstanceRowHandle)?.Item ?? item;
-            _lastFocusedInstanceId = current.Id;
-            _openWorkspace(current);
-        };
+        openBtn.Click += (_, _) => OpenRow();
         _cardButtons[item.Id] = openBtn;
 
-        var infoGrid = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
+        var infoGrid = new Grid { ClipToBounds = true, Margin = new Thickness(0,0,8,0) };
         infoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         infoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var iconHost = new ContentControl
         {
-            Width = 40,
-            Height = 40,
-            Margin = new Thickness(0, 0, 14, 0),
+            Width = (double)FindResource("ListDetailedIcon"),
+            Height = (double)FindResource("ListDetailedIcon"),
+            Margin = new Thickness(0, 0, 10, 0),
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
-            Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, 36)
+            Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, (double)FindResource("ListDetailedIcon"))
         };
         Grid.SetColumn(iconHost, 0);
 
         var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var topLine = new StackPanel { Orientation = Orientation.Horizontal };
+        var topLine = new Grid();
+        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int i = 0; i < 3; i++) topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var nameBlock = new TextBlock
         {
             Text = item.Name,
-            FontSize = 15,
-            FontWeight = FontWeights.Bold,
+            Style = (Style)FindResource("ListTitle"),
+            FontWeight = FontWeights.Medium,
+            ToolTip = item.Name,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 10, 0)
         };
         topLine.Children.Add(nameBlock);
 
         var st = StatusBadgeHelper.DescribeState(item.State);
-        var stateBadge = StatusBadgeHelper.CreateBadge(st.Text, st.Glyph, st.BgKey, st.FgKey);
+        var stateBadge = RowBadge(st.Text, st.Glyph, st.BgKey, st.FgKey, 1);
         topLine.Children.Add(stateBadge);
 
-        var coreBadge = StatusBadgeHelper.CreateBadge(
-            $"{item.ProviderLabel} {item.Version}", null, "Msl.NeutralBadgeBg", "Msl.NeutralBadgeFg");
+        var coreBadge = RowBadge(
+            $"{item.ProviderLabel} {item.Version}", null, "Msl.ClearSurface", "Msl.ListSecondary", 2);
         coreBadge.Margin = new Thickness(6, 0, 0, 0);
         topLine.Children.Add(coreBadge);
 
         Border? eulaBadge = null;
         if (!item.EulaAccepted)
         {
-            eulaBadge = StatusBadgeHelper.CreateBadge("待接受 EULA", "\uE7BA", "Msl.WarningBg", "Msl.WarningFg");
+            eulaBadge = RowBadge("待接受 EULA", "\uE7BA", "Msl.WarningBg", "Msl.WarningFg", 3);
             eulaBadge.Margin = new Thickness(6, 0, 0, 0);
             topLine.Children.Add(eulaBadge);
         }
@@ -412,9 +430,9 @@ public partial class InstancesPage : UserControl
         var meta = new TextBlock
         {
             Text = $"Java {item.JavaMajor} · {item.MemoryMiB} MiB · 地址 {item.DisplayAddress}{playersPart}",
-            Style = (Style)FindResource("MutedText"),
-            Margin = new Thickness(0, 4, 0, 0)
+            Style = (Style)FindResource("ListSubtitle")
         };
+        meta.SetBinding(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding("Text") { Source = meta });
         textStack.Children.Add(topLine);
         textStack.Children.Add(meta);
         Grid.SetColumn(textStack, 1);
@@ -431,6 +449,7 @@ public partial class InstancesPage : UserControl
             // Prevent bubbling to card row click while still allowing the inner button Click event
             if (e.OriginalSource == actionPanel) e.Handled = true;
         };
+        SurfaceMotion.Card(row, isSelected, actions: actionPanel);
         PopulateRowActions(actionPanel, item);
 
         Grid.SetColumn(actionPanel, 1);

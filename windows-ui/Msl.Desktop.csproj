@@ -13,6 +13,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Assets\Commands\*.json" />
     <Resource Include="Assets\*.png" />
     <Resource Include="Assets\*.ico" />
   </ItemGroup>

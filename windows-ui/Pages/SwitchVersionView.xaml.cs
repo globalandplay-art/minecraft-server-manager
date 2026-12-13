@@ -69,7 +69,7 @@ public partial class SwitchVersionView : UserControl
         {
             CurrentCoreIconHost.Content = null;
             CurrentTitleText.Text = "未绑定服务器实例";
-            CurrentHintText.Text = "请先从左侧选择要更换版本的服务器。";
+            CurrentHintText.Visibility = Visibility.Collapsed;
             _targetMc = null;
             _targetReady = false;
             UpdateApplyButton();
@@ -78,9 +78,8 @@ public partial class SwitchVersionView : UserControl
 
         CurrentCoreIconHost.Content = StatusBadgeHelper.CreateCoreIcon(item.Provider, 34, 17);
         CurrentTitleText.Text = $"{item.Name} · 当前：{item.ProviderLabel} {item.Version}";
-        CurrentHintText.Text = item.IsActive
-            ? "服务器正在运行中。请先点击右上角「停止」安全停服后再更换版本。"
-            : "选择目标版本与服务端核心后点击更换；世界存档、server.properties 与模组/插件目录将保留。";
+        CurrentHintText.Visibility = item.IsActive ? Visibility.Visible : Visibility.Collapsed;
+        CurrentHintText.Text = "服务器正在运行中。请先点击右上角「停止」安全停服后再更换版本。";
 
         if (switched)
         {
@@ -88,6 +87,7 @@ public partial class SwitchVersionView : UserControl
             _targetMc = null;
             _targetReady = false;
             Step2CoreView.Visibility = Visibility.Collapsed;
+            _stepTransition?.ResetAfterSwap();
             Step1VersionsView.Visibility = Visibility.Visible;
             UiMotion.ResetModules([Step1VersionsView, Step2CoreView]);
             if (!_catalogReady) _ = LoadCatalogAsync();
@@ -226,57 +226,52 @@ public partial class SwitchVersionView : UserControl
             host.Children.Add(new TextBlock { Text = "暂无匹配版本", Style = (Style)FindResource("MutedText"), Margin = new Thickness(8, 6, 8, 6) });
             return;
         }
-        foreach (var entry in entries) host.Children.Add(BuildVersionRow(entry));
+        var first = BuildVersionRow(entries[0]);
+        host.Children.Add(first);
+        int index = 1;
+        void Append()
+        {
+            if (host.Children.Count == 0 || host.Children[0] != first) return;
+            int end = Math.Min(entries.Count, index == 1 ? 24 : index + 56);
+            for (; index < end; index++) host.Children.Add(BuildVersionRow(entries[index]));
+            if (index < entries.Count)
+                host.Dispatcher.InvokeAsync(Append, System.Windows.Threading.DispatcherPriority.Background);
+        }
+        Append();
     }
 
     private Border BuildVersionRow(CatalogEntry entry)
     {
         var row = new Border
         {
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(10, 7, 10, 7),
-            Margin = new Thickness(0, 0, 0, 2),
-            Background = Brushes.Transparent,
+            Style = (Style)FindResource("ListStandard"),
             Cursor = Cursors.Hand
         };
-        row.MouseEnter += (_, _) => row.SetResourceReference(Border.BackgroundProperty, "Msl.SecondaryBtnHoverBg");
-        row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+
         row.MouseLeftButtonUp += (_, _) => EnterCoreStep(entry);
 
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var (bgHex, innerHex) = entry.Category switch
+        string catKey = entry.Category switch
         {
-            VersionCategory.Release => ("#22C55E", "#16A34A"),
-            VersionCategory.AprilFools => ("#8B5CF6", "#7C3AED"),
-            VersionCategory.Old => ("#64748B", "#475569"),
-            _ => ("#F59E0B", "#D97706")
+            VersionCategory.Release => "release",
+            VersionCategory.Snapshot => "snapshot",
+            VersionCategory.AprilFools => "april_fools",
+            _ => "old"
         };
-        var icon = new Border
-        {
-            Width = 26, Height = 26, CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 12, 0),
-            Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(bgHex)),
-            Child = new Path
-            {
-                Width = 13, Height = 13,
-                Data = Geometry.Parse("M2,5 L7,2 L12,5 L12,11 L7,14 L2,11 Z"),
-                Stroke = Brushes.White, StrokeThickness = 1.3,
-                Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(innerHex)),
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-            }
-        };
-        Grid.SetColumn(icon, 0);
+        var icon = StatusBadgeHelper.CreateVersionBlockIcon(catKey, (double)FindResource("ListStandardIcon"));
+        icon.Margin = (Thickness)FindResource("ListIconGap");
         grid.Children.Add(icon);
-
         var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        textStack.Children.Add(new TextBlock { Text = entry.Id, FontSize = 13, FontWeight = FontWeights.SemiBold });
-        textStack.Children.Add(new TextBlock { Text = entry.DateText, FontSize = 12, Style = (Style)FindResource("MutedText"), Margin = new Thickness(0, 1, 0, 0) });
+        textStack.Children.Add(new TextBlock { Text = entry.Id, Style = (Style)FindResource("ListTitle") });
+        textStack.Children.Add(new TextBlock { Text = entry.DateText, Style = (Style)FindResource("ListSubtitle") });
         Grid.SetColumn(textStack, 1);
         grid.Children.Add(textStack);
 
         row.Child = grid;
+        SurfaceMotion.Card(row, false, plain: true);
         return row;
     }
 
@@ -319,9 +314,7 @@ public partial class SwitchVersionView : UserControl
             };
             var card = new Border
             {
-                Style = (Style)FindResource("MslCard"),
-                Padding = new Thickness(16, 11, 16, 11),
-                Margin = new Thickness(0, 0, 0, 8),
+                Style = (Style)FindResource("ListStandard"),
                 Cursor = Cursors.Hand
             };
             var grid = new Grid();
@@ -329,7 +322,7 @@ public partial class SwitchVersionView : UserControl
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var nameBlock = new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            var nameBlock = new TextBlock { Text = title, Style = (Style)FindResource("ListTitle"), VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(nameBlock, 0);
             grid.Children.Add(nameBlock);
 

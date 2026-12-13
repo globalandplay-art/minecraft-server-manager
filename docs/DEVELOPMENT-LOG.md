@@ -28,3 +28,7 @@
 
 - OpenFrp 加入 INI/TOML 私有副本离线校验及图形入口。Modrinth 加入详情、版本选择、兼容性检查及指定版本哈希校验安装，复用实例停服锁。
 - Linux 真实服覆盖 Paper/ViaVersion、Fabric/Lithium、Forge/spark、NeoForge/FerriteCore。NeoForge 首次暴露平台元数据未声明加载器下限，增加预检并验证阻止不兼容版本。
+
+## ITERATION-014
+
+统一标题栏与菜单，保留旧主题颜色及明暗偏好。配置编辑与玩家管理分离。增加安全目录查询、名单读取和受限离线移除。前一轮紧凑布局已纳入构建。

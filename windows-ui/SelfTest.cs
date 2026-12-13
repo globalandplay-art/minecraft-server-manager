@@ -131,14 +131,14 @@ public static class SelfTest
             {
                 window.Width = 1260;
                 window.Height = 800;
-                window.RunSelfTestApplyTheme(ThemeModePreference.Light, AccentSchemeId.SkyBlue, UiDesignStyle.Pcl2Classic);
+                window.RunSelfTestApplyTheme(ThemeModePreference.Light, AccentSchemeId.SkyBlue);
             });
             await Task.Delay(550);
             Shot(window, Path.Combine(outDir, "06b-personalization-pcl2-light.png"));
 
             window.Dispatcher.Invoke(() =>
             {
-                window.RunSelfTestApplyTheme(ThemeModePreference.Dark, AccentSchemeId.AmberOrange, UiDesignStyle.MslModern);
+                window.RunSelfTestApplyTheme(ThemeModePreference.Dark, AccentSchemeId.AmberOrange);
             });
             await Task.Delay(550);
             Shot(window, Path.Combine(outDir, "06-personalization-dark-amber.png"));

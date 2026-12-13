@@ -68,6 +68,8 @@ public sealed record InstanceItem(
             _ => $"{ServerIp}:{Port}"
         };
 
+    public string OnlineSample { get; init; } = "";
+
     public static InstanceItem FromJson(JsonNode node)
     {
         var inst = node["instance"];
@@ -96,7 +98,13 @@ public sealed record InstanceItem(
             tunnel?["id"]?.GetValue<string>() ?? "",
             tunnel?["remote"]?.GetValue<string>() ?? "",
             node["levelName"]?.GetValue<string>() ?? "world"
-        );
+        )
+        {
+            OnlineSample = game?["players"]?["sample"] is JsonArray sample
+                ? string.Join(",", sample.OfType<JsonObject>().Select(p => p["name"]?.ToString() ?? "")
+                    .Where(name => System.Text.RegularExpressions.Regex.IsMatch(name, @"^[a-zA-Z0-9_]{1,16}$"))
+                    .Distinct().Order(StringComparer.Ordinal)) : ""
+        };
     }
 }
 
@@ -112,15 +120,24 @@ public sealed record TaskItem(
 {
     public bool IsActive => State is "QUEUED" or "RUNNING" or "CANCELLING";
 
+    public long Revision { get; init; }
+    public DateTimeOffset? Created { get; init; }
+    public DateTimeOffset? Updated { get; init; }
+
     public static TaskItem FromJson(JsonNode n) => new(
         n["id"]?.GetValue<string>() ?? "",
         n["type"]?.GetValue<string>() ?? "",
         n["title"]?.GetValue<string>() ?? "",
         n["state"]?.GetValue<string>() ?? "",
-        n["progress"]?.GetValue<double>() ?? 0,
+        n["progress"]?.GetValue<double>() ?? -1,
         n["stage"]?.GetValue<string>() ?? "",
         n["error"]?.GetValue<string>() ?? ""
-    );
+    )
+    {
+        Revision = n["revision"]?.GetValue<long>() ?? 0,
+        Created = DateTimeOffset.TryParse(n["createdAt"]?.ToString(), out var start) ? start : null,
+        Updated = DateTimeOffset.TryParse(n["updatedAt"]?.ToString(), out var update) ? update : null
+    };
 }
 
 public enum ThemeModePreference
@@ -139,17 +156,11 @@ public enum AccentSchemeId
     AmberOrange = 3
 }
 
-public enum UiDesignStyle
-{
-    MslModern = 0,
-    Pcl2Classic = 1
-}
 
 public sealed class UiSettings
 {
     public ThemeModePreference ThemeMode { get; set; } = ThemeModePreference.System;
     public AccentSchemeId AccentScheme { get; set; } = AccentSchemeId.TotoroBlue;
-    public UiDesignStyle DesignStyle { get; set; } = UiDesignStyle.MslModern;
 
     public static string ConfigPointerPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MSL", "data-dir.txt");

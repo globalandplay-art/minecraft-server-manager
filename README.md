@@ -1,6 +1,6 @@
 # MSL · Minecraft Server Launcher
 
-面向 Windows x64 桌面端与跨平台 CLI 的独立 Minecraft 服务器管理工具。采用 **Java 21 后端（Daemon / Supervisor / Local RPC / CLI）+ C# .NET 8 WPF 原生桌面前端** 架构（支持 MSL 现代风与 PCL2 经典风、深浅色主题切换）。
+面向 Windows x64 桌面端与跨平台 CLI 的独立 Minecraft 服务器管理工具。采用 **Java 21 后端（Daemon / Supervisor / Local RPC / CLI）+ C# .NET 8 WPF 原生桌面前端** 架构（支持 PCL2 统一风格、深浅色主题切换）。
 
 > 各项功能的实测证据与未验收项详见 [验收记录](docs/TEST-REPORT.md) 与 [已知问题](docs/KNOWN-ISSUES.md)。
 
@@ -13,7 +13,7 @@
 | 世界备份与事务性恢复（保护快照 / 事务日志 / 回滚） | 已实现 · 已通过自动化测试 | 严格校验元数据、防非世界目录覆盖、防目录穿越/符号链接/NTFS 联接点/大小写冲突/ZIP 炸弹 |
 | 多线程分段下载、断点续传、下载去重与 `.mrpack` 整合包导入 | 已实现 · 已通过自动化测试 | Range 探测与 200 回退、全局并发去重、事务化暂存提交 |
 | Modrinth 模组/插件检索、安装、启停、更新与回滚 | 已实现 · 已通过自动化测试 | 停服锁互斥、依赖深度与来源主机白名单校验 |
-| C# .NET 8 WPF 桌面前端（MSL 现代风 / PCL2 经典风） | 已实现 · 已通过 Windows 自动化验收 | `--selftest` 与 `--acceptance`（含真实 Java Daemon）通过；物理高 DPI / 托盘双击待人工实机复核 |
+| C# .NET 8 WPF 桌面前端（PCL2 统一风格） | 已实现 · 已通过 Windows 自动化验收 | `--selftest` 与 `--acceptance`（含真实 Java Daemon）通过；物理高 DPI / 托盘双击待人工实机复核 |
 | SakuraFrp / OpenFrp 联机集成与加密凭据库 | 部分实现 · 已通过本地模拟测试 | 凭据库加密、官方客户端部署与会话联动已实现；真实公网入站与真实玩家联机待实机验收 |
 | Windows x64 安装包与便携包 | 已实现 · 产物未签名 | 内置自包含 WPF 与 Temurin Java 21；尚未配置可信 Authenticode 代码签名证书（会触发 SmartScreen 提示） |
 
@@ -59,3 +59,7 @@ java -jar app/build/libs/MSL.jar --help
 ## 相关文档
 
 [架构](docs/ARCHITECTURE.md) · [本地开发指南](docs/LOCAL-DEVELOPMENT.md) · [Windows 打包说明](packaging/windows/README.md) · [安全说明](docs/SECURITY.md) · [已知问题](docs/KNOWN-ISSUES.md) · [验收记录](docs/TEST-REPORT.md) · [路线图](docs/ROADMAP.md) · [更新日志](CHANGELOG.md)
+
+## ITERATION-014 · 当前规则
+
+MSL 仅采用 PCL2 风格设计体系。MSL 现代风已永久废弃。禁止重新引入双风格架构、现代风专属样式、现代风布局、现代风动画以及界面风格切换功能。所有新增界面、控件、动画与功能必须遵循当前 PCL2 风格规范。

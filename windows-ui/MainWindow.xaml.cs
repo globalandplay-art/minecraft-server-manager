@@ -115,14 +115,13 @@ public partial class MainWindow : Window
         _settingsPage = new SettingsPage(
             _rpc,
             _settings,
-            onAppearanceChanged: (mode, scheme, designStyle) =>
+            onAppearanceChanged: (mode, scheme) =>
             {
                 _settings.ThemeMode = mode;
                 _settings.AccentScheme = scheme;
-                _settings.DesignStyle = designStyle;
                 _settings.Save(_rpc.DataDirectory);
-                ThemeManager.Apply(System.Windows.Application.Current.Resources, mode, scheme, designStyle);
-                NotifyStatus($"已应用：{ThemeManager.GetDesignStyleName(designStyle)} · {ThemeManager.GetPalette(scheme).Name}", false);
+                ThemeManager.Apply(System.Windows.Application.Current.Resources, mode, scheme);
+                NotifyStatus($"已应用：{ThemeManager.GetPalette(scheme).Name}", false);
             },
             notify: NotifyStatus,
             onSafeExit: RequestSafeExit,
@@ -147,6 +146,7 @@ public partial class MainWindow : Window
         );
 
         BuildSecondaryNavItems();
+        _workspacePage.OpenWhite += () => _workspaceNavs["players"].IsChecked = true;
         if (enableTray) SetupTray();
 
         WindowBorder.SizeChanged += (_, _) => UpdateWindowCornerClip();
@@ -195,6 +195,8 @@ public partial class MainWindow : Window
         OverlayHost.Clip = clip;
     }
 
+    private readonly List<UIElement> _wizardRows = new();
+
     private void BuildSecondaryNavItems()
     {
         // Req #3: Removed "更换版本" from workspace secondary menu
@@ -204,7 +206,8 @@ public partial class MainWindow : Window
             ("network", "联机"),
             ("resources", "模组与插件"),
             ("backups", "世界管理"),
-            ("config", "配置与玩家")
+            ("config", "服务器设置"),
+            ("players", "玩家管理")
         };
         foreach (var (key, label) in wsItems)
         {
@@ -225,9 +228,9 @@ public partial class MainWindow : Window
 
         var wzItems = new (string Key, string Label)[]
         {
-            ("official", "官方源新建"),
+            ("official", "新建服务器"),
             ("mrpack", "导入整合包"),
-            ("copy", "导入本地目录")
+            ("copy", "导入已有服务器")
         };
         foreach (var (key, label) in wzItems)
         {
@@ -235,6 +238,7 @@ public partial class MainWindow : Window
             {
                 Content = label,
                 GroupName = "WizardSideNav",
+                ToolTip = key switch { "official" => "选择 Minecraft 版本和服务端核心，创建新的服务器。", "mrpack" => "通过 .mrpack 整合包创建服务器。", _ => "从本地导入已有服务器目录，保留原有世界和配置。" },
                 Style = (Style)FindResource("SideNavItemStyle")
             };
             rb.Checked += (_, _) =>
@@ -244,13 +248,22 @@ public partial class MainWindow : Window
                 _wizardPage.SwitchSection(key);
             };
             _wizardNavs[key] = rb;
+            if (key != "official") { _wizardRows.Add(rb); continue; }
+            var row = new Grid();
+            var refresh = new CatalogRefreshButton();
+            refresh.Click += async (_, _) => await _wizardPage.RefreshCatalogAsync();
+            _wizardPage.CatalogStateChanged += refresh.ShowState;
+            refresh.ShowState(_wizardPage.CatalogState);
+            row.Children.Add(rb);
+            row.Children.Add(refresh);
+            _wizardRows.Add(row);
         }
 
         var stItems = new (string Key, string Label)[]
         {
-            ("personalization", "个性化"),
-            ("runtime", "Java 与数据目录"),
-            ("about", "关于与安全退出")
+            ("personalization", "外观设置"),
+            ("runtime", "运行环境"),
+            ("about", "安全退出")
         };
         foreach (var (key, label) in stItems)
         {
@@ -258,6 +271,7 @@ public partial class MainWindow : Window
             {
                 Content = label,
                 GroupName = "SettingsSideNav",
+                ToolTip = key switch { "personalization" => "更改明暗模式和主题颜色。", "runtime" => "管理 Java 运行时和服务器数据存储位置。", _ => "保存服务器数据，安全停止所有服务器并退出 MSL。" },
                 Style = (Style)FindResource("SideNavItemStyle")
             };
             rb.Checked += (_, _) =>
@@ -414,7 +428,7 @@ public partial class MainWindow : Window
     private void ShowWizardView()
     {
         if (_activePrimary == "wizard" && ContentHost.Children.Count > 0) return;
-        TransitionPrimary("wizard", 168, () => _wizardNavs.Values, () =>
+        TransitionPrimary("wizard", 168, () => _wizardRows, () =>
         {
             _suppressSideNavSwitch = true;
             if (_wizardNavs.TryGetValue(_activeWizardTab, out var rb)) rb.IsChecked = true;
@@ -612,6 +626,7 @@ public partial class MainWindow : Window
             bool changed = !list.SequenceEqual(_latestInstances);
             _latestInstances = list;
             _instancesPage.UpdateInstances(list);
+            _workspacePage.SetConnected(true);
             _workspacePage.UpdateInstanceList(list);
             if (_activePrimary == "workspace")
             {
@@ -632,8 +647,10 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            _workspacePage.SetConnected(false);
             string msg = "无法连接本地后台守护进程：" + ex.Message;
             SetDaemonStatus(msg);
+            _workspacePage.DisableCommandSending();
             _instancesPage.ShowConnectionError(msg);
         }
         finally
@@ -645,7 +662,7 @@ public partial class MainWindow : Window
     private void SetDaemonStatus(string text)
     {
         _daemonStatusMessage = text;
-        TaskFeedDaemonText.Text = text;
+        ShowTaskConnection();
     }
 
     public async Task PollLogsAsync()
@@ -663,63 +680,142 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    public async Task PollTasksAsync()
+    private Task? _pendingPoll;
+    private bool _staleTasks;
+    private long _taskEpoch;
+    private readonly Dictionary<string,TaskItem> _terminal = new();
+
+    private void ShowTaskConnection() => TaskFeedDaemonText.Text = _staleTasks
+        ? "任务同步中断，显示上次结果 · " + _daemonStatusMessage : _daemonStatusMessage;
+
+    public Task PollTasksAsync()
     {
+        Dispatcher.VerifyAccess();
+        return _pendingPoll is { IsCompleted: false } ? _pendingPoll : _pendingPoll = PollOnceAsync();
+    }
+
+    private async Task PollOnceAsync()
+    {
+        long epoch = _taskEpoch;
         try
         {
-            var res = await _rpc.CallAsync(["tasks"]);
-            if (res is not JsonArray arr) return;
+            var response = await _rpc.CallAsync(["tasks"], 5000);
+            if (epoch != _taskEpoch) return;
+            if (response is not JsonArray arr) throw new FormatException();
+            var incoming = arr.Select(n => ReadSnapshot(n)).ToDictionary(t => t.Id);
+            _staleTasks = false;
+            ShowTaskConnection();
+            await ApplyTasksAsync(incoming.Values);
+        }
+        catch (Exception ex)
+        {
+            if (epoch != _taskEpoch) return;
+            System.Diagnostics.Trace.TraceWarning("Task poll failed: {0}", ex.GetType().Name);
+            _staleTasks = true;
+            ShowTaskConnection();
+        }
+    }
 
-            var tasks = new List<TaskItem>();
-            bool newlyStarted = false;
-            bool newlyCompleted = false;
-            bool backupChanged = false;
-            int runningCount = 0;
+    private static TaskItem ReadSnapshot(JsonNode? node)
+    {
+        var task = TaskItem.FromJson(node ?? throw new FormatException());
+        if (string.IsNullOrWhiteSpace(task.Id) ||
+            task.State is not ("QUEUED" or "RUNNING" or "CANCELLING" or "FAILED" or "CANCELLED" or "SUCCEEDED"))
+            throw new FormatException();
+        return task;
+    }
 
-            foreach (var n in arr)
+    private TaskItem MergeTask(TaskItem incoming)
+    {
+        if (_terminal.TryGetValue(incoming.Id, out var done)) return done;
+        var previous = _latestTasks.FirstOrDefault(t => t.Id == incoming.Id);
+        if (previous != null)
+        {
+            if ((previous.Revision > incoming.Revision && incoming.Revision > 0) ||
+                (previous.Revision == incoming.Revision && previous.Updated > incoming.Updated) ||
+                (previous.State == "CANCELLING" && incoming.IsActive) ||
+                (previous.State == "RUNNING" && incoming.State == "QUEUED")) return previous;
+            incoming = incoming with
             {
-                if (n == null) continue;
-                var task = TaskItem.FromJson(n);
-                tasks.Add(task);
+                Type = incoming.Type.Length == 0 ? previous.Type : incoming.Type,
+                Title = incoming.Title.Length == 0 ? previous.Title : incoming.Title
+            };
+        }
+        if (!incoming.IsActive) _terminal[incoming.Id] = incoming;
+        return incoming;
+    }
 
-                if (!_taskTimestamps.ContainsKey(task.Id))
-                {
-                    _taskTimestamps[task.Id] = DateTime.Now;
-                }
-                if (_knownTasks.Add(task.Id))
-                {
-                    newlyStarted = true;
-                }
-                if (!task.IsActive) _cancellingTasks.Remove(task.Id);
-                if (task.IsActive)
-                {
-                    runningCount++;
-                }
-                else if (task.State == "SUCCEEDED" && _completedTasks.Add(task.Id))
-                {
-                    newlyCompleted = true;
-                    backupChanged |= task.Type is "backup" or "restore";
-                }
+    private async Task ApplyTasksAsync(IEnumerable<TaskItem> snapshots)
+    {
+        var tasks = snapshots.Select(MergeTask).ToList();
+        bool newlyStarted = false;
+        bool newlyCompleted = false;
+        bool backupChanged = false;
+        int runningCount = 0;
+        foreach (var task in tasks)
+        {
+            if (!_taskTimestamps.ContainsKey(task.Id))
+            {
+                _taskTimestamps[task.Id] = task.Created?.LocalDateTime ?? DateTime.Now;
             }
-
-            _latestTasks = tasks;
-            UpdateTaskTriggerVisuals(runningCount);
-            RenderUnifiedFeed();
-
-            if (newlyStarted)
+            if (_knownTasks.Add(task.Id))
             {
-                FlashTaskTrigger(markUnread: true);
+                newlyStarted = true;
             }
-            if (backupChanged) _workspacePage.RefreshBackupHistory();
-            if (newlyCompleted)
+            if (!task.IsActive) _cancellingTasks.Remove(task.Id);
+            if (task.IsActive)
             {
-                await RefreshAllAsync();
-                _settingsPage.RefreshRuntimesAsync();
-                FlashTaskTrigger(markUnread: true);
-                NotifyStatus("后台任务已完成", false);
+                runningCount++;
+            }
+            else if (task.State == "SUCCEEDED" && _completedTasks.Add(task.Id))
+            {
+                newlyCompleted = true;
+                backupChanged |= task.Type is "backup" or "restore";
             }
         }
-        catch { }
+
+        _latestTasks = tasks;
+        UpdateTaskTriggerVisuals(runningCount);
+        RenderUnifiedFeed();
+
+        if (newlyStarted)
+        {
+            FlashTaskTrigger(markUnread: true);
+        }
+        if (backupChanged) _workspacePage.RefreshBackupHistory();
+        if (newlyCompleted)
+        {
+            await RefreshAllAsync();
+            _settingsPage.RefreshRuntimesAsync();
+            FlashTaskTrigger(markUnread: true);
+            NotifyStatus("后台任务已完成", false);
+        }
+    }
+
+    private async Task CancelTaskAsync(string id)
+    {
+        if (!_latestTasks.Any(t => t.Id == id && t.IsActive && t.State != "CANCELLING") ||
+            !_cancellingTasks.Add(id)) return;
+        RenderUnifiedFeed();
+        try
+        {
+            var reply = ReadSnapshot(await _rpc.CallAsync(["task-cancel", id]));
+            if (reply.Id != id) throw new FormatException();
+            ++_taskEpoch;
+            var updated = _latestTasks.Where(t => t.Id != id).Append(reply).ToArray();
+            await ApplyTasksAsync(updated);
+        }
+        catch (Exception ex)
+        {
+            if (_pendingPoll is { IsCompleted: false } prior) await prior;
+            await PollTasksAsync();
+            if (!_terminal.ContainsKey(id)) NotifyStatus("取消任务失败：" + ex.Message, true);
+        }
+        finally
+        {
+            _cancellingTasks.Remove(id);
+            RenderUnifiedFeed();
+        }
     }
 
     private void UpdateTaskTriggerVisuals(int runningCount)
@@ -775,9 +871,12 @@ public partial class MainWindow : Window
         brush.BeginAnimation(SolidColorBrush.ColorProperty, pulse);
     }
 
+    private sealed record FeedRow(Border Card, Action<TaskItem>? Update);
+    private readonly Dictionary<object,FeedRow> _feedRows = new();
+    private TextBlock? _emptyFeed;
+
     private void RenderUnifiedFeed()
     {
-        TaskListPanel.Children.Clear();
 
         var entries = new List<(DateTime Time, bool IsTask, TaskItem? Task, FeedMessage? Msg)>();
         foreach (var t in _latestTasks)
@@ -793,20 +892,37 @@ public partial class MainWindow : Window
         // Strict chronological ordering (newest at top)
         entries.Sort((a, b) => b.Time.CompareTo(a.Time));
 
+        var keep = entries.Select(e => (object?)e.Task?.Id ?? e.Msg!).ToHashSet();
+        foreach (var key in _feedRows.Keys.Where(k => !keep.Contains(k)).ToArray())
+        {
+            TaskListPanel.Children.Remove(_feedRows[key].Card);
+            _feedRows.Remove(key);
+        }
         if (entries.Count == 0)
         {
-            var empty = new TextBlock
-            {
-                Text = "暂无后台任务或新消息。",
-                Style = (Style)FindResource("MutedText"),
-                Margin = new Thickness(4, 12, 4, 12)
-            };
-            TaskListPanel.Children.Add(empty);
+            _emptyFeed ??= new TextBlock { Text = "暂无后台任务或新消息。",
+                Style = (Style)FindResource("MutedText"), Margin = new Thickness(4,12,4,12) };
+            if (_emptyFeed.Parent == null) TaskListPanel.Children.Add(_emptyFeed);
             return;
         }
+        if (_emptyFeed?.Parent != null) TaskListPanel.Children.Remove(_emptyFeed);
 
+        int position = 0;
         foreach (var entry in entries)
         {
+            object key = (object?)entry.Task?.Id ?? entry.Msg!;
+            if (_feedRows.TryGetValue(key, out var cached))
+            {
+                if (entry.Task != null) cached.Update!(entry.Task);
+                if (TaskListPanel.Children[position] != cached.Card)
+                {
+                    TaskListPanel.Children.Remove(cached.Card);
+                    TaskListPanel.Children.Insert(position,cached.Card);
+                }
+                position++;
+                continue;
+            }
+            Action<TaskItem>? update = null;
             var card = new Border
             {
                 CornerRadius = new CornerRadius(8),
@@ -835,71 +951,56 @@ public partial class MainWindow : Window
 
             if (entry.IsTask && entry.Task != null)
             {
-                var task = entry.Task;
-                var (bgKey, fgKey, glyph) = task.State switch
-                {
-                    "SUCCEEDED" => ("Msl.SuccessBg", "Msl.SuccessFg", "\uE73E"),
-                    "FAILED" => ("Msl.ErrorBg", "Msl.ErrorFg", "\uEA39"),
-                    "CANCELLING" => ("Msl.WarningBg", "Msl.WarningFg", "\uE946"),
-                    "QUEUED" or "RUNNING" => ("Msl.SelectedBg", "Msl.SelectedFg", "\uE946"),
-                    _ => ("Msl.NeutralBadgeBg", "Msl.NeutralBadgeFg", "\uE71A")
-                };
-                var badge = StatusBadgeHelper.CreateBadge($"任务 · {task.State}", glyph, bgKey, fgKey);
-                badge.Margin = new Thickness(0, 0, 10, 0);
-                Grid.SetColumn(badge, 1);
-
-                var desc = new TextBlock
-                {
-                    Text = string.IsNullOrWhiteSpace(task.Stage) ? task.Title : $"{task.Title} — {task.Stage}",
-                    TextWrapping = TextWrapping.Wrap,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                Grid.SetColumn(desc, 2);
-
-                row.Children.Add(badge);
+                var desc = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(desc,2);
                 row.Children.Add(desc);
-
-                if (task.IsActive)
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var bar = new ProgressBar { Width = 120, Margin = new Thickness(12,0,8,0), VerticalAlignment = VerticalAlignment.Center };
+                var unknown = new TextBlock { Text = "进度未知", Style = (Style)FindResource("MutedText"),
+                    Margin = new Thickness(12,0,8,0), VerticalAlignment = VerticalAlignment.Center };
+                var cancel = new Button { Style = (Style)FindResource("GhostButton"), Padding = new Thickness(8,3,8,3) };
+                var id = entry.Task.Id;
+                cancel.Click += async (_,_) => await CancelTaskAsync(id);
+                actions.Children.Add(bar);
+                actions.Children.Add(unknown);
+                actions.Children.Add(cancel);
+                Grid.SetColumn(actions,3);
+                row.Children.Add(actions);
+                FrameworkElement? badge = null;
+                string? state = null;
+                update = task =>
                 {
-                    var rightPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                    var pb = new ProgressBar
+                    if (state != task.State)
                     {
-                        Width = 120,
-                        Value = Math.Max(0, task.Progress) * 100,
-                        Margin = new Thickness(12, 0, 8, 0),
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    bool cancelling = task.State == "CANCELLING" || _cancellingTasks.Contains(task.Id);
-                    var cancelBtn = new Button
-                    {
-                        Content = cancelling ? "正在取消…" : "取消",
-                        Style = (Style)FindResource("GhostButton"),
-                        Padding = new Thickness(8, 3, 8, 3),
-                        IsEnabled = !cancelling
-                    };
-                    cancelBtn.Click += async (_, _) =>
-                    {
-                        _cancellingTasks.Add(task.Id);
-                        cancelBtn.Content = "正在取消…";
-                        cancelBtn.IsEnabled = false;
-                        try
+                        if (badge != null) row.Children.Remove(badge);
+                        state = task.State;
+                        var (bg,fg,glyph) = state switch
                         {
-                            await _rpc.CallAsync(["task-cancel", task.Id]);
-                            await PollTasksAsync();
-                        }
-                        catch (Exception ex)
-                        {
-                            _cancellingTasks.Remove(task.Id);
-                            cancelBtn.Content = "取消";
-                            cancelBtn.IsEnabled = true;
-                            NotifyStatus("取消任务失败：" + ex.Message, true);
-                        }
-                    };
-                    rightPanel.Children.Add(pb);
-                    rightPanel.Children.Add(cancelBtn);
-                    Grid.SetColumn(rightPanel, 3);
-                    row.Children.Add(rightPanel);
-                }
+                            "SUCCEEDED" => ("Msl.SuccessBg","Msl.SuccessFg","\uE73E"),
+                            "FAILED" => ("Msl.ErrorBg","Msl.ErrorFg","\uEA39"),
+                            "QUEUED" or "RUNNING" or "CANCELLING" => ("Msl.WarningBg","Msl.WarningFg","\uE946"),
+                            _ => ("Msl.NeutralBadgeBg","Msl.NeutralBadgeFg","\uE71A")
+                        };
+                        badge = StatusBadgeHelper.CreateBadge($"任务 · {state}",glyph,bg,fg);
+                        badge.Margin = new Thickness(0,0,10,0);
+                        Grid.SetColumn(badge,1);
+                        row.Children.Add(badge);
+                    }
+                    string text = string.IsNullOrWhiteSpace(task.Stage) ? task.Title : $"{task.Title} — {task.Stage}";
+                    if (desc.Text != text) desc.Text = text;
+                    if (!task.IsActive)
+                    {
+                        row.Children.Remove(actions);
+                        return;
+                    }
+                    bool pending = task.State == "CANCELLING" || _cancellingTasks.Contains(task.Id);
+                    cancel.Content = pending ? "正在取消…" : "取消";
+                    cancel.IsEnabled = !pending;
+                    bar.Visibility = task.Progress < 0 ? Visibility.Collapsed : Visibility.Visible;
+                    unknown.Visibility = task.Progress < 0 ? Visibility.Visible : Visibility.Collapsed;
+                    if (task.Progress >= 0) bar.Value = Math.Min(1,task.Progress)*100;
+                };
+                update(entry.Task);
             }
             else if (entry.Msg != null)
             {
@@ -925,7 +1026,8 @@ public partial class MainWindow : Window
             }
 
             card.Child = row;
-            TaskListPanel.Children.Add(card);
+            _feedRows.Add(key,new FeedRow(card,update));
+            TaskListPanel.Children.Insert(position++,card);
         }
     }
 
@@ -1117,18 +1219,20 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void SendServerCommandAsync(string id, string cmd)
+    private async Task<bool> SendServerCommandAsync(string id, string cmd)
     {
         try
         {
             await _rpc.CallAsync(["command", id, cmd]);
-            NotifyStatus($"已向实例发送指令：{cmd}", false);
-            await PollLogsAsync();
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            NotifyStatus("发送指令失败：" + ex.Message, true);
+            NotifyStatus("发送指令失败，请检查服务器状态和连接", true);
+            return false;
         }
+        NotifyStatus("指令已发送", false);
+        _ = PollLogsAsync();
+        return true;
     }
 
     private void PromptAcceptEula(InstanceItem item)
@@ -1436,7 +1540,7 @@ public partial class MainWindow : Window
     public Grid OverlayHostView => OverlayHost;
     public StackPanel TaskListPanelView => TaskListPanel;
     public bool IsTaskFeedOpen => _taskFeedOpen;
-    public string StatusBarText => _daemonStatusMessage;
+    public string StatusBarText => TaskFeedDaemonText.Text;
     public bool IsAllowCloseSet => _allowClose;
     public bool HasTrayIcon => _trayIcon != null;
     public int ModalCount => OverlayHost.Children.OfType<Grid>().Count();
@@ -1473,13 +1577,12 @@ public partial class MainWindow : Window
 
     public Task<string> RunSelfTestStaleGuard() => _workspacePage.SelfTestStaleGuard();
 
-    public void RunSelfTestApplyTheme(ThemeModePreference mode, AccentSchemeId scheme, UiDesignStyle designStyle = UiDesignStyle.MslModern)
+    public void RunSelfTestApplyTheme(ThemeModePreference mode, AccentSchemeId scheme)
     {
         _settings.ThemeMode = mode;
         _settings.AccentScheme = scheme;
-        _settings.DesignStyle = designStyle;
-        _settingsPage.SyncAppearanceSelection(mode, scheme, designStyle);
-        ThemeManager.Apply(System.Windows.Application.Current.Resources, mode, scheme, designStyle);
+        _settingsPage.SyncAppearanceSelection(mode, scheme);
+        ThemeManager.Apply(System.Windows.Application.Current.Resources, mode, scheme);
     }
 
     protected override void OnClosed(EventArgs e)

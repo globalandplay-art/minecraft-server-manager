@@ -21,6 +21,8 @@ public partial class WorkspacePage : UserControl
     private readonly ResourcesView _resourcesView;
     private readonly BackupsView _backupsView;
     private readonly ConfigView _configView;
+    private readonly PlayersView _players;
+    public event Action? OpenWhite;
 
     private InstanceItem? _current;
     private readonly ObservableCollection<SwitcherOption> _switcherOptions = [];
@@ -43,7 +45,7 @@ public partial class WorkspacePage : UserControl
     public WorkspacePage(
         IRpcClient rpc,
         Action<string, string> runInstanceAction,
-        Action<string, string> sendServerCommand,
+        Func<string, string, Task<bool>> sendServerCommand,
         Action<InstanceItem> acceptEula,
         Action<string, bool> notify,
         Func<Task> refreshInstances,
@@ -66,9 +68,13 @@ public partial class WorkspacePage : UserControl
         _networkView = new NetworkView(rpc, notify, refreshInstances, onTaskSubmitted);
         _resourcesView = new ResourcesView(rpc, notify, onTaskSubmitted);
         _backupsView = new BackupsView(rpc, notify, onTaskSubmitted, overlayHost);
-        _configView = new ConfigView(rpc, notify, refreshInstances, sendServerCommand, overlayHost);
+        _players = new PlayersView(rpc,overlayHost,notify);
+        _configView = new ConfigView(rpc, notify, refreshInstances, (id, cmd) => { _ = sendServerCommand(id, cmd); }, overlayHost);
+        _configView.ManageWhite += () => { _players.White(); OpenWhite?.Invoke(); };
     }
 
+    public void SetConnected(bool value) { _configView.SetConnected(value); _players.SetConnected(value); }
+    public void DisableCommandSending() => _consoleView.DisableSending();
     public void RefreshBackupHistory() => _backupsView.RefreshHistoryAfterTask();
 
     public void UpdateInstanceList(IReadOnlyList<InstanceItem> items)
@@ -147,6 +153,7 @@ public partial class WorkspacePage : UserControl
         _resourcesView.BindInstance(null, true);
         _backupsView.BindInstance(null, true);
         _configView.BindInstance(null, true);
+        _players.Bind(null);
         _onCurrentInstanceChanged?.Invoke(null);
         _notify(_allInstances.Count == 0 ? "实例列表为空，已进入未绑定状态" : "当前实例已消失，请重新选择实例", true);
     }
@@ -237,11 +244,12 @@ public partial class WorkspacePage : UserControl
         TabContentHost.IsEnabled = !IsInstanceTransitioning;
         TabContentHost.IsHitTestVisible = !IsInstanceTransitioning;
 
-        _consoleView.BindInstance(item.Id);
+        _consoleView.BindInstance(item);
         _networkView.BindInstance(item, switched);
         _resourcesView.BindInstance(item, switched);
         _backupsView.BindInstance(item, switched);
         _configView.BindInstance(item, switched);
+        _players.Bind(item);
         _onCurrentInstanceChanged?.Invoke(item);
     }
 
@@ -257,6 +265,7 @@ public partial class WorkspacePage : UserControl
         "network" => _networkView.GetAnimationModules(),
         "resources" => _resourcesView.GetAnimationModules(),
         "backups" => _backupsView.GetAnimationModules(),
+        "players" => [_players],
         "config" => _configView.GetAnimationModules(),
         _ => _consoleView.GetAnimationModules()
     };
@@ -266,6 +275,7 @@ public partial class WorkspacePage : UserControl
         "network" => _networkView,
         "resources" => _resourcesView,
         "backups" => _backupsView,
+        "players" => _players,
         "config" => _configView,
         _ => _consoleView
     };

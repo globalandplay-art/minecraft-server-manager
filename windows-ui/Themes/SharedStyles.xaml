@@ -229,7 +229,7 @@
         <Setter Property="Effect" Value="{DynamicResource Msl.CardShadowEffect}"/>
     </Style>
 
-    <!-- Secondary / Default Button (PCL2 V2.0 MyButton: 32 DIP height, r=3, 1px B1 border, MslHoverEffect) -->
+    <!-- Secondary / Default Button (PCL2 V2.0 MyButton: 32 DIP height, r=3, 1px B1 border) -->
     <Style TargetType="Button">
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
         <Setter Property="Background" Value="{DynamicResource Msl.SecondaryBtnBg}"/>
@@ -244,15 +244,12 @@
         <Setter Property="ToolTipService.InitialShowDelay" Value="450"/>
         <Setter Property="ToolTipService.BetweenShowDelay" Value="150"/>
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="75"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="True"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="Bd"
-                            Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}"
+                            controls:SurfaceMotion.Fill="{TemplateBinding Background}"
+                            controls:SurfaceMotion.Stroke="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="{DynamicResource Msl.ControlCornerRadius}"
                             Padding="{TemplateBinding Padding}"
@@ -267,13 +264,17 @@
                         </ContentPresenter>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SecondaryBtnHoverBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.TintBorder}"/>
+                        </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.FocusBorder}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.DisabledBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.DisabledBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.DisabledBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.DisabledBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.DisabledFg}"/>
                             <Setter Property="Cursor" Value="Arrow"/>
                         </Trigger>
@@ -283,22 +284,19 @@
         </Setter>
     </Style>
 
-    <!-- Emphasized / Primary Action Button (PCL2 V2.0: B2 text & 1px border on translucent white; Modern: solid B2) -->
+    <!-- Emphasized / Primary Action Button (PCL2 V2.0: B2 text & 1px border on translucent white) -->
     <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslPrimaryFocusVisual}"/>
         <Setter Property="Background" Value="{DynamicResource Msl.PrimaryBtnBg}"/>
         <Setter Property="Foreground" Value="{DynamicResource Msl.PrimaryBtnFg}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource Msl.PrimaryBtnBorder}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="85"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="True"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="Bd"
-                            Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}"
+                            controls:SurfaceMotion.Fill="{TemplateBinding Background}"
+                            controls:SurfaceMotion.Stroke="{TemplateBinding BorderBrush}"
                             BorderThickness="1"
                             CornerRadius="{DynamicResource Msl.ControlCornerRadius}"
                             Padding="{TemplateBinding Padding}"
@@ -313,13 +311,17 @@
                         </ContentPresenter>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.PrimaryBtnHoverBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.PrimaryBtnHoverBorder}"/>
+                        </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.PrimaryBtnPressedBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.PrimaryBtnHoverBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.PrimaryBtnPressedBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.PrimaryBtnHoverBorder}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.DisabledBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.DisabledBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.DisabledBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.DisabledBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.DisabledFg}"/>
                             <Setter Property="Cursor" Value="Arrow"/>
                         </Trigger>
@@ -329,21 +331,17 @@
         </Setter>
     </Style>
 
-    <!-- Danger Button (V2.0: independent red outline #CE2111, radial red highlight & #FF4C4C border reveal) -->
+    <!-- Danger Button (V2.0: independent red outline #CE2111, uniform red hover) -->
     <Style x:Key="DangerButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
         <Setter Property="Background" Value="{DynamicResource Msl.DangerBtnBg}"/>
         <Setter Property="Foreground" Value="{DynamicResource Msl.DangerBtnFg}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource Msl.ErrorBorder}"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="75"/>
-        <Setter Property="controls:MslHoverEffect.HighlightBrush" Value="{DynamicResource Msl.DangerHoverHighlightBrush}"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightBrush" Value="{DynamicResource Msl.ErrorHoverBorder}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="Bd"
-                            Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}"
+                            controls:SurfaceMotion.Fill="{TemplateBinding Background}"
+                            controls:SurfaceMotion.Stroke="{TemplateBinding BorderBrush}"
                             BorderThickness="1"
                             CornerRadius="{DynamicResource Msl.ControlCornerRadius}"
                             Padding="{TemplateBinding Padding}"
@@ -358,13 +356,17 @@
                         </ContentPresenter>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.DangerBtnHoverBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.ErrorHoverBorder}"/>
+                        </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.DangerBtnHoverBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.ErrorHoverBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.DangerBtnPressedBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.ErrorHoverBorder}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.DisabledBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.DisabledBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.DisabledBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.DisabledBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.DisabledFg}"/>
                             <Setter Property="Cursor" Value="Arrow"/>
                         </Trigger>
@@ -374,18 +376,15 @@
         </Setter>
     </Style>
 
-    <!-- Ghost Button (transparent trigger with pointer-following radial highlight) -->
+    <!-- Ghost Button (transparent trigger with uniform hover) -->
     <Style x:Key="GhostButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="BorderBrush" Value="Transparent"/>
         <Setter Property="Foreground" Value="{DynamicResource Msl.TextSecondary}"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="65"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="False"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                    <Border x:Name="Bd" controls:SurfaceMotion.Fill="Transparent" controls:SurfaceMotion.Stroke="Transparent" BorderThickness="1"
                             CornerRadius="{DynamicResource Msl.ControlCornerRadius}" Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                           TextElement.Foreground="{TemplateBinding Foreground}">
@@ -398,10 +397,12 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SecondaryBtnHoverBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.TintBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
@@ -414,7 +415,7 @@
         </Setter>
     </Style>
 
-    <!-- TitleBar Caption Buttons (PCL2 V2.0: 28x28 DIP on 48 DIP header, white pointer highlight) -->
+    <!-- TitleBar Caption Buttons (PCL2 V2.0: 28x28 DIP on 48 DIP header, uniform hover) -->
     <Style x:Key="TitleBarCaptionBtnStyle" TargetType="Button">
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslTitleFocusVisual}"/>
         <Setter Property="Background" Value="Transparent"/>
@@ -423,20 +424,19 @@
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="ToolTipService.InitialShowDelay" Value="450"/>
         <Setter Property="ToolTipService.BetweenShowDelay" Value="150"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="36"/>
-        <Setter Property="controls:MslHoverEffect.HighlightBrush" Value="{DynamicResource Msl.TitleBarHoverHighlightBrush}"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="False"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="14" Padding="{TemplateBinding Padding}">
+                    <Border x:Name="Bd" controls:SurfaceMotion.Fill="{TemplateBinding Background}" CornerRadius="14" Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                           TextElement.Foreground="{TemplateBinding Foreground}"/>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.TitleBarHoverBg}"/>
+                        </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#28000000"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="#28000000"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -445,31 +445,61 @@
     </Style>
 
     <!-- Top Primary Navigation RadioButton (PCL2 V2.0: Height 27, r=13.5 white capsule, Margin 5,0, FontSize 13) -->
+    <PathGeometry x:Key="Icon.Nav.Server" Figures="M 0 2.6 Q 0 -1.4 3.6 .65 L 19 9.95 Q 22.45 12 19 14.05 L 3.6 23.35 Q 0 25.4 0 21.4 Z"/>
+    <PathGeometry x:Key="Icon.Nav.Create" FillRule="EvenOdd"
+        Figures="M 4.5 0 H 12.3 Q 13.6 0 14.5 .9 L 20.1 6.5 Q 21 7.4 21 8.7 V 19.5 Q 21 24 16.5 24 H 4.5 Q 0 24 0 19.5 V 4.5 Q 0 0 4.5 0 Z
+                 M 4.5 2.8 H 12 V 7.5 Q 12 9.5 14 9.5 H 18.2 V 19.5 Q 18.2 21.2 16.5 21.2 H 4.5 Q 2.8 21.2 2.8 19.5 V 4.5 Q 2.8 2.8 4.5 2.8 Z
+                 M 14.5 4.3 L 17.2 7 H 14.5 Z
+                 M 9 11 A 1.5 1.5 0 0 1 12 11 V 12.8 H 13.8 A 1.5 1.5 0 0 1 13.8 15.8 H 12 V 17.6 A 1.5 1.5 0 0 1 9 17.6 V 15.8 H 7.2 A 1.5 1.5 0 0 1 7.2 12.8 H 9 Z"/>
+    <PathGeometry x:Key="Icon.Nav.Settings" FillRule="EvenOdd"
+        Figures="M 10.5 0
+                 L 13.5 0 Q 15.4 0 15.4 1.8
+                 L 15.4 3.5 Q 15.4 4 16.25 4.64 Q 17.1 5.1 17.66 4.77
+                 L 19.07 3.96 Q 20.63 3.06 21.642 4.701
+                 L 23.142 7.299 Q 24.092 8.944 22.533 9.844
+                 L 21.061 10.694 Q 20.628 10.944 20.499 12.001 Q 20.526 12.967 21.091 13.287
+                 L 22.498 14.103 Q 24.057 15.004 23.142 16.701
+                 L 21.642 19.299 Q 20.692 20.944 19.133 20.044
+                 L 17.661 19.194 Q 17.228 18.944 16.249 19.361 Q 15.426 19.867 15.431 20.517
+                 L 15.428 22.143 Q 15.427 23.944 13.5 24
+                 L 10.5 24 Q 8.6 24 8.6 22.2
+                 L 8.6 20.5 Q 8.6 20 7.75 19.36 Q 6.9 18.9 6.34 19.23
+                 L 4.93 20.04 Q 3.37 20.94 2.358 19.299
+                 L 0.858 16.701 Q -0.092 15.056 1.467 14.156
+                 L 2.939 13.306 Q 3.372 13.056 3.501 11.999 Q 3.474 11.033 2.909 10.713
+                 L 1.502 9.897 Q -0.057 8.996 0.858 7.299
+                 L 2.358 4.701 Q 3.308 3.056 4.867 3.956
+                 L 6.339 4.806 Q 6.772 5.056 7.751 4.639 Q 8.574 4.133 8.569 3.483
+                 L 8.572 1.857 Q 8.573 0.056 10.5 0 Z
+                 M 7.2 12 A 4.8 4.8 0 1 0 16.8 12 A 4.8 4.8 0 1 0 7.2 12 Z"/>
+
     <Style x:Key="TopNavItemStyle" TargetType="RadioButton">
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslTitleFocusVisual}"/>
         <Setter Property="Foreground" Value="{DynamicResource Msl.TitleBarFg}"/>
         <Setter Property="FontSize" Value="13"/>
         <Setter Property="FontWeight" Value="Normal"/>
         <Setter Property="Height" Value="27"/>
-        <Setter Property="Padding" Value="14,0"/>
+        <Setter Property="Width" Value="100"/>
         <Setter Property="Margin" Value="5,0"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="70"/>
-        <Setter Property="controls:MslHoverEffect.HighlightBrush" Value="{DynamicResource Msl.TitleBarHoverHighlightBrush}"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="False"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                    <Border x:Name="Bd" controls:SurfaceMotion.Fill="Transparent" controls:SurfaceMotion.Stroke="Transparent" BorderThickness="1"
                             CornerRadius="{DynamicResource Msl.TopNavCornerRadius}" Padding="{TemplateBinding Padding}">
                         <Grid VerticalAlignment="Center">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <ContentPresenter x:Name="LabelHost" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              Opacity="0.92" TextElement.Foreground="{TemplateBinding Foreground}"/>
+                            <StackPanel x:Name="LabelHost" Orientation="Horizontal" HorizontalAlignment="Center"
+                                        VerticalAlignment="Center" Opacity="0.92" IsHitTestVisible="False">
+                                <Path x:Name="NavIcon" Width="16" Height="16" Stretch="Uniform" Margin="0,0,6,0"
+                                      VerticalAlignment="Center" IsHitTestVisible="False"
+                                      Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                      Fill="{TemplateBinding Foreground}"/>
+                                <ContentPresenter VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
+                            </StackPanel>
                             <Border x:Name="Underline" Grid.Row="1" Width="20" Height="2" Margin="0,1,0,0"
                                     HorizontalAlignment="Center" CornerRadius="1"
                                     Visibility="{DynamicResource Msl.TopNavUnderlineVisibility}"
@@ -478,10 +508,11 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.TitleBarHoverBg}"/>
                             <Setter TargetName="LabelHost" Property="Opacity" Value="1"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.TitleBarSelectedBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.TitleBarSelectedBg}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.TitleBarSelectedFg}"/>
                             <Setter TargetName="LabelHost" Property="Opacity" Value="1"/>
                             <Setter TargetName="Underline" Property="Opacity" Value="1"/>
@@ -491,7 +522,7 @@
                                 <Condition Property="IsChecked" Value="True"/>
                                 <Condition Property="IsMouseOver" Value="True"/>
                             </MultiTrigger.Conditions>
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.TitleBarSelectedBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.TitleBarSelectedBg}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.TitleBarSelectedFg}"/>
                             <Setter TargetName="LabelHost" Property="Opacity" Value="1"/>
                         </MultiTrigger>
@@ -505,7 +536,7 @@
         </Setter>
     </Style>
 
-    <!-- In-Page SubTab Horizontal RadioButton (V2.0: FontSize 13, MslHoverEffect) -->
+    <!-- In-Page SubTab Horizontal RadioButton (V2.0: FontSize 13) -->
     <Style x:Key="SubTabItemStyle" TargetType="RadioButton">
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
         <Setter Property="Foreground" Value="{DynamicResource Msl.TextSecondary}"/>
@@ -514,13 +545,10 @@
         <Setter Property="Padding" Value="14,6"/>
         <Setter Property="Margin" Value="2,0"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="75"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="False"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                    <Border x:Name="Bd" controls:SurfaceMotion.Fill="Transparent" controls:SurfaceMotion.Stroke="Transparent" BorderThickness="1"
                             CornerRadius="{DynamicResource Msl.ControlCornerRadius}" Padding="{TemplateBinding Padding}">
                         <Grid>
                             <Grid.RowDefinitions>
@@ -536,11 +564,13 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.CardHoverBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.TintBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.TintBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.TintBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                             <Setter TargetName="Underline" Property="Opacity" Value="1"/>
                         </Trigger>
@@ -549,12 +579,12 @@
                                 <Condition Property="IsChecked" Value="True"/>
                                 <Condition Property="IsMouseOver" Value="True"/>
                             </MultiTrigger.Conditions>
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.SelectedHoverBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedHoverBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.FocusBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                         </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.DisabledBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.DisabledBg}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.DisabledFg}"/>
                             <Setter Property="Cursor" Value="Arrow"/>
                         </Trigger>
@@ -564,7 +594,28 @@
         </Setter>
     </Style>
 
-    <!-- Left Secondary Navigation RadioButton (PCL2 V2.0: FontSize 13, 3px brand bar, B6 selected bg, MslHoverEffect) -->
+    <!-- Left Secondary Navigation RadioButton (PCL2 V2.0: FontSize 13, 3px brand bar, B6 selected bg) -->
+    <Style x:Key="CatalogRefreshStyle" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Foreground" Value="{DynamicResource Msl.BrandMain}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource Msl.AccentBright}"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.68"/></Trigger>
+        </Style.Triggers>
+    </Style>
+
     <Style x:Key="SideNavItemStyle" TargetType="RadioButton">
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
         <Setter Property="Foreground" Value="{DynamicResource Msl.TextSecondary}"/>
@@ -574,13 +625,10 @@
         <Setter Property="Margin" Value="0,2"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="HorizontalContentAlignment" Value="Left"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="90"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="False"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                    <Border x:Name="Bd" controls:SurfaceMotion.Fill="Transparent" controls:SurfaceMotion.Stroke="Transparent" BorderThickness="1"
                             CornerRadius="{DynamicResource Msl.NavItemCornerRadius}" Padding="{TemplateBinding Padding}">
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -603,11 +651,13 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.CardHoverBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.TintBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.SideNavSelectedBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.SideNavSelectedBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                             <Setter TargetName="Bar" Property="Opacity" Value="1"/>
                         </Trigger>
@@ -616,13 +666,13 @@
                                 <Condition Property="IsChecked" Value="True"/>
                                 <Condition Property="IsMouseOver" Value="True"/>
                             </MultiTrigger.Conditions>
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.SelectedHoverBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedHoverBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.FocusBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                         </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.DisabledBg}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.DisabledBorder}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.DisabledBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.DisabledBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.DisabledFg}"/>
                             <Setter TargetName="Bd" Property="Opacity" Value="0.72"/>
                             <Setter Property="Cursor" Value="Arrow"/>
@@ -633,7 +683,7 @@
         </Setter>
     </Style>
 
-    <!-- TextBox & PasswordBox (V2.0: FontSize 13, MinHeight 32, border-only MslHoverEffect) -->
+    <!-- TextBox & PasswordBox (V2.0: FontSize 13, MinHeight 32) -->
     <Style TargetType="TextBox">
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
         <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
@@ -649,10 +699,6 @@
         <Setter Property="ToolTipService.InitialShowDelay" Value="450"/>
         <Setter Property="ToolTipService.BetweenShowDelay" Value="150"/>
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.FillEnabled" Value="False"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="80"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TextBox">
@@ -701,10 +747,6 @@
         <Setter Property="ToolTipService.InitialShowDelay" Value="450"/>
         <Setter Property="ToolTipService.BetweenShowDelay" Value="150"/>
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.FillEnabled" Value="False"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="80"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="PasswordBox">
@@ -749,8 +791,8 @@
                 <ControlTemplate TargetType="CheckBox">
                     <StackPanel Background="Transparent" MinHeight="22" Orientation="Horizontal" VerticalAlignment="Center">
                         <Border x:Name="Box" Width="16" Height="16" CornerRadius="3"
-                                Background="{DynamicResource Msl.InputBg}"
-                                BorderBrush="{DynamicResource Msl.InputBorder}" BorderThickness="1">
+                                controls:SurfaceMotion.Fill="{DynamicResource Msl.InputBg}"
+                                controls:SurfaceMotion.Stroke="{DynamicResource Msl.InputBorder}" BorderThickness="1">
                             <Path x:Name="Check" Data="M2,7 L5.5,10.5 L12,3.5" Stroke="{DynamicResource Msl.SelectedFg}"
                                   StrokeThickness="1.8" StrokeLineJoin="Round" StrokeDashArray="8.5 10" StrokeDashOffset="10" controls:FieldMotion.Marked="{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}}"/>
                         </Border>
@@ -758,17 +800,17 @@
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Box" Property="Background" Value="{DynamicResource Msl.InputHoverBg}"/>
-                            <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/>
+                            <Setter TargetName="Box" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.InputHoverBg}"/>
+                            <Setter TargetName="Box" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.FocusBorder}"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Box" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
-                            <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Msl.BrandMain}"/>
+                            <Setter TargetName="Box" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
+                            <Setter TargetName="Box" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.BrandMain}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Box" Property="Background" Value="{DynamicResource Msl.DisabledBg}"/>
-                            <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Msl.DisabledBorder}"/>
+                            <Setter TargetName="Box" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.DisabledBg}"/>
+                            <Setter TargetName="Box" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.DisabledBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.DisabledFg}"/>
                             <Setter Property="Cursor" Value="Arrow"/>
                         </Trigger>
@@ -778,7 +820,7 @@
         </Setter>
     </Style>
 
-    <!-- ComboBox (V2.0: FontSize 13, r=3, MslHoverEffect) -->
+    <!-- ComboBox (V2.0: FontSize 13, r=3) -->
     <Style TargetType="ComboBox"><Setter Property="MaxDropDownHeight" Value="260"/><Setter Property="Cursor" Value="Hand"/>
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
         <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
@@ -793,9 +835,6 @@
         <Setter Property="ToolTipService.InitialShowDelay" Value="450"/>
         <Setter Property="ToolTipService.BetweenShowDelay" Value="150"/>
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-        <Setter Property="controls:MslHoverEffect.Radius" Value="85"/>
-        <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="True"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ComboBox">
@@ -805,8 +844,8 @@
                                       Focusable="False" ClickMode="Press">
                             <ToggleButton.Template>
                                 <ControlTemplate TargetType="ToggleButton">
-                                    <Border x:Name="Bd" Background="{DynamicResource Msl.InputBg}"
-                                            BorderBrush="{DynamicResource Msl.InputBorder}"
+                                    <Border x:Name="Bd" controls:SurfaceMotion.Fill="{DynamicResource Msl.InputBg}"
+                                            controls:SurfaceMotion.Stroke="{DynamicResource Msl.InputBorder}"
                                             BorderThickness="1" CornerRadius="{DynamicResource Msl.ControlCornerRadius}" Padding="8,3">
                                         <Grid/>
                                     </Border>
@@ -869,17 +908,17 @@
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="ComboBoxItem">
-                                <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                <Border x:Name="Bd" controls:SurfaceMotion.Fill="Transparent" controls:SurfaceMotion.Stroke="Transparent" BorderThickness="1"
                                         Padding="{TemplateBinding Padding}" CornerRadius="5" Margin="3,1">
                                     <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}"/>
                                 </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsHighlighted" Value="True">
-                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.InputHoverBg}"/>
+                                        <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.InputHoverBg}"/>
                                     </Trigger>
                                     <Trigger Property="IsSelected" Value="True">
-                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
-                                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.TintBorder}"/>
+                                        <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
+                                        <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.TintBorder}"/>
                                         <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                                     </Trigger>
                                     <MultiTrigger>
@@ -887,8 +926,8 @@
                                             <Condition Property="IsSelected" Value="True"/>
                                             <Condition Property="IsHighlighted" Value="True"/>
                                         </MultiTrigger.Conditions>
-                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.SelectedHoverBg}"/>
-                                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/>
+                                        <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedHoverBg}"/>
+                                        <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.FocusBorder}"/>
                                         <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                                     </MultiTrigger>
                                 </ControlTemplate.Triggers>
@@ -944,22 +983,23 @@
                     <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
                     <Setter Property="FontSize" Value="13"/>
                     <Setter Property="MinHeight" Value="42"/>
-                    <Setter Property="Padding" Value="10,6"/>
+                    <Setter Property="Padding" Value="10,3"/>
                     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                    <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
-                    <Setter Property="controls:MslHoverEffect.Radius" Value="120"/>
-                    <Setter Property="controls:MslHoverEffect.BorderHighlightEnabled" Value="False"/>
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="ListBoxItem">
-                                <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                <Border x:Name="Bd" controls:SurfaceMotion.Fill="Transparent" controls:SurfaceMotion.Stroke="Transparent" BorderThickness="1"
                                         CornerRadius="{DynamicResource Msl.ControlCornerRadius}" Padding="{TemplateBinding Padding}" Margin="1">
                                     <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center"/>
                                 </Border>
                                 <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.CardHoverBg}"/>
+                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.TintBorder}"/>
+                        </Trigger>
                                     <Trigger Property="IsSelected" Value="True">
-                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
-                                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.TintBorder}"/>
+                                        <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
+                                        <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.TintBorder}"/>
                                         <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                                     </Trigger>
                                     <MultiTrigger>
@@ -967,8 +1007,8 @@
                                             <Condition Property="IsSelected" Value="True"/>
                                             <Condition Property="IsMouseOver" Value="True"/>
                                         </MultiTrigger.Conditions>
-                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Msl.SelectedHoverBg}"/>
-                                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/>
+                                        <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedHoverBg}"/>
+                                        <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.FocusBorder}"/>
                                         <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                                     </MultiTrigger>
                                 </ControlTemplate.Triggers>
@@ -1000,13 +1040,10 @@
                         <StackPanel>
                             <ToggleButton x:Name="HeaderToggle"
                                           IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
-                                          HorizontalAlignment="Stretch" Cursor="Hand" FocusVisualStyle="{StaticResource MslFocusVisual}"
-                                          controls:MslHoverEffect.IsEnabled="True"
-                                          controls:MslHoverEffect.Radius="120"
-                                          controls:MslHoverEffect.BorderHighlightEnabled="False">
+                                          HorizontalAlignment="Stretch" Cursor="Hand" FocusVisualStyle="{StaticResource MslFocusVisual}">
                                 <ToggleButton.Template>
                                     <ControlTemplate TargetType="ToggleButton">
-                                        <Border x:Name="HdrBd" Background="Transparent" CornerRadius="{DynamicResource Msl.CardCornerRadius}" Padding="16,12">
+                                        <Border x:Name="HdrBd" controls:SurfaceMotion.Fill="Transparent" CornerRadius="{DynamicResource Msl.CardCornerRadius}" Padding="16,12">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
@@ -1028,7 +1065,7 @@
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="HdrBd" Property="Background" Value="{DynamicResource Msl.InputHoverBg}"/>
+                                                <Setter TargetName="HdrBd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.InputHoverBg}"/>
                                                 <Setter TargetName="Chevron" Property="Stroke" Value="{DynamicResource Msl.AccentBright}"/>
                                             </Trigger>
                                             <Trigger Property="IsChecked" Value="True">
@@ -1066,11 +1103,10 @@
         <Setter Property="MinHeight" Value="30"/>
         <Setter Property="Padding" Value="10,4"/>
         <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
-        <Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Frame" Background="{DynamicResource Msl.InputBg}" BorderBrush="{DynamicResource Msl.InputBorder}" BorderThickness="1" CornerRadius="{DynamicResource Msl.ControlCornerRadius}" Padding="{TemplateBinding Padding}">
+                    <Border x:Name="Frame" controls:SurfaceMotion.Fill="{DynamicResource Msl.InputBg}" controls:SurfaceMotion.Stroke="{DynamicResource Msl.InputBorder}" BorderThickness="1" CornerRadius="{DynamicResource Msl.ControlCornerRadius}" Padding="{TemplateBinding Padding}">
                         <DockPanel>
                             <Grid Width="14" Height="14" Margin="0,0,7,0" VerticalAlignment="Center">
                                 <Ellipse Stroke="{DynamicResource Msl.TextMuted}"/>
@@ -1080,18 +1116,65 @@
                         </DockPanel>
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Msl.AccentBright}"/></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Frame" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.CardHoverBg}"/>
+                            <Setter TargetName="Frame" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.AccentBright}"/>
+                        </Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Dot" Property="Opacity" Value="1"/>
-                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
-                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Msl.BrandMain}"/>
+                            <Setter TargetName="Frame" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
+                            <Setter TargetName="Frame" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.BrandMain}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.FocusBorder}"/></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value="0.5"/></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+    <sys:Double x:Key="ListStandardIcon">32</sys:Double>
+    <sys:Double x:Key="ListDetailedIcon">36</sys:Double>
+    <sys:Double x:Key="ListCompactHeight">36</sys:Double>
+    <sys:Double x:Key="ListTitleSize">14</sys:Double>
+    <sys:Double x:Key="ListSubtitleSize">12</sys:Double>
+    <sys:Double x:Key="ListStatusSize">11</sys:Double>
+    <Thickness x:Key="ListIconGap">0,0,8,0</Thickness>
+    <Style x:Key="ListStandard" TargetType="Border">
+        <Setter Property="MinHeight" Value="42"/>
+        <Setter Property="Padding" Value="12,4"/>
+        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Background" Value="Transparent"/>
+    </Style>
+    <Style x:Key="ListDetailed" TargetType="Border" BasedOn="{StaticResource ListStandard}">
+        <Setter Property="MinHeight" Value="52"/>
+        <Setter Property="Padding" Value="11,5"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Margin" Value="0,0,0,4"/>
+    </Style>
+    <Style x:Key="ListTitle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource ListTitleSize}"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        <Setter Property="LineHeight" Value="17"/>
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+    </Style>
+    <Style x:Key="ListSubtitle" TargetType="TextBlock" BasedOn="{StaticResource ListTitle}">
+        <Setter Property="FontSize" Value="{StaticResource ListSubtitleSize}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Msl.ListSecondary}"/>
+        <Setter Property="Margin" Value="0,1,0,0"/>
+        <Setter Property="LineHeight" Value="16"/>
+    </Style>
+    <Style x:Key="ListAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="MinWidth" Value="52"/>
+        <Setter Property="MinHeight" Value="28"/>
+        <Setter Property="Height" Value="28"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Padding" Value="7,0"/>
+        <Setter Property="Foreground" Value="{DynamicResource Msl.BrandMain}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Msl.BrandMain}"/>
     </Style>
 </ResourceDictionary>

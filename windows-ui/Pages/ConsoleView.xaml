@@ -6,7 +6,6 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Group 1: Filter Toolbar -->
@@ -76,21 +75,35 @@
             </ListBox>
         </Border>
 
-        <!-- Quick Command Chips -->
-        <WrapPanel x:Name="ChipsPanel" Grid.Row="2" Margin="0,8,0,8">
-            <TextBlock Text="快捷指令：" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-        </WrapPanel>
-
+        <Border x:Name="Suggestions" Grid.Row="1" VerticalAlignment="Bottom" HorizontalAlignment="Left"
+                Visibility="Collapsed" Panel.ZIndex="5" CornerRadius="4" Margin="0,0,0,4"
+                BorderThickness="1" Background="{DynamicResource Msl.SurfaceBg}" BorderBrush="{DynamicResource Msl.TintBorder}">
+            <Border.RenderTransform><TranslateTransform x:Name="DropOffset"/></Border.RenderTransform>
+            <ListBox x:Name="Choices" MaxHeight="208" Background="Transparent" BorderThickness="0" Padding="0"
+                     Focusable="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto" PreviewMouseLeftButtonDown="Choose">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                        <Setter Property="Height" Value="26"/>
+                        <Setter Property="Margin" Value="0"/>
+                        <Setter Property="Padding" Value="8,1"/>
+                        <Setter Property="Focusable" Value="False"/>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+            </ListBox>
+        </Border>
         <!-- Command Input -->
-        <Grid x:Name="CommandRow" Grid.Row="3">
+        <Grid x:Name="CommandRow" Grid.Row="2">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBox x:Name="CommandBox" Grid.Column="0" Margin="0,0,10,0"
                      PreviewKeyDown="CommandBox_KeyDown"
-                     ToolTip="输入服务端命令（无需斜杠），回车发送，↑↓ 切换历史"/>
-            <Button Grid.Column="1" Content="发送" Style="{StaticResource PrimaryButton}" Click="Send_Click"/>
+                     ToolTip="输入 / 查看建议，Tab 补全，回车发送，↑↓ 切换建议或历史"/>
+            <Button Grid.Column="1" Content="公告" ToolTip="填入 /say，确认后发送" Click="Announcement_Click" Margin="0,0,8,0"/>
+            <Button x:Name="SendButton" Grid.Column="2" Content="发送" IsEnabled="False" Style="{StaticResource PrimaryButton}" Click="Send_Click"/>
         </Grid>
     </Grid>
 </UserControl>

@@ -35,8 +35,6 @@
                     <Border x:Name="LocalPanel" Style="{StaticResource MslCard}">
                         <StackPanel>
                             <TextBlock Text="仅本机" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
-                            <TextBlock Text="仅这台电脑可以连接（127.0.0.1），也是启用 SakuraFrp 穿透的前提。"
-                                       Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
                             <Button Content="应用设置" Style="{StaticResource PrimaryButton}"
                                     HorizontalAlignment="Left" x:Name="ApplyLocal" Click="BindLocal_Click" ToolTip="将监听地址绑定为 127.0.0.1（需停服）"/>
                         </StackPanel>
@@ -46,8 +44,6 @@
                     <Border x:Name="LanPanel" Style="{StaticResource MslCard}" Visibility="Collapsed">
                         <StackPanel>
                             <TextBlock Text="局域网" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
-                            <TextBlock Text="同局域网设备可通过所选私有 IPv4 地址和端口加入。"
-                                       Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
                             <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -145,7 +141,7 @@
                                      AutomationProperties.Name="SakuraFrp 隧道" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                      Background="Transparent" BorderThickness="0" Visibility="Collapsed">
                                 <ListBox.ItemContainerStyle>
-                                    <Style TargetType="ListBoxItem"><Setter Property="Cursor" Value="Hand"/><Setter Property="controls:MslHoverEffect.IsEnabled" Value="True"/><Setter Property="controls:MslHoverEffect.Radius" Value="170"/>
+                                    <Style TargetType="ListBoxItem"><Setter Property="Cursor" Value="Hand"/>
                                         <Setter Property="ToolTip" Value="{Binding Detail}"/>
                                         <Setter Property="ToolTipService.Placement" Value="Mouse"/>
                                         <Setter Property="AutomationProperties.Name" Value="{Binding Detail}"/>
@@ -154,8 +150,8 @@
                                             <Setter.Value>
                                                 <ControlTemplate TargetType="ListBoxItem">
                                                     <Grid Background="Transparent" Margin="0,2" >
-                                                        <Border x:Name="Tile" CornerRadius="4" Background="{DynamicResource Msl.SurfaceBg}"
-                                                                BorderBrush="{DynamicResource Msl.BorderSubtle}" BorderThickness="1"/>
+                                                        <Border x:Name="Tile" CornerRadius="4" controls:SurfaceMotion.Fill="{DynamicResource Msl.SurfaceBg}"
+                                                                controls:SurfaceMotion.Stroke="{DynamicResource Msl.BorderSubtle}" BorderThickness="1"/>
                                                         
                                                         <Grid Margin="12,8">
                                                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -176,17 +172,21 @@
                                                         </Grid>
                                                     </Grid>
                                                     <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Tile" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.CardHoverBg}"/>
+                                                            <Setter TargetName="Tile" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.TintBorder}"/>
+                                                        </Trigger>
                                                         <DataTrigger Binding="{Binding Compatible}" Value="True">
                                                             <Setter TargetName="Badge" Property="Background" Value="{DynamicResource Msl.SuccessBg}"/>
                                                             <Setter TargetName="BadgeText" Property="Foreground" Value="{DynamicResource Msl.SuccessFg}"/>
                                                         </DataTrigger>
                                                         
                                                         <Trigger Property="IsSelected" Value="True">
-                                                            <Setter TargetName="Tile" Property="Background" Value="{DynamicResource Msl.SelectedBg}"/>
+                                                            <Setter TargetName="Tile" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
                                                             <Setter TargetName="Title" Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
-                                                            <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Msl.AccentBright}"/>
+                                                            <Setter TargetName="Tile" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.AccentBright}"/>
                                                         </Trigger>
-                                                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Msl.FocusBorder}"/></Trigger>
+                                                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.FocusBorder}"/></Trigger>
                                                     </ControlTemplate.Triggers>
                                                 </ControlTemplate>
                                             </Setter.Value>

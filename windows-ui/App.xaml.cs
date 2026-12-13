@@ -81,7 +81,7 @@ public partial class App : System.Windows.Application
         }
 
         var settings = UiSettings.Load(dataDir);
-        ThemeManager.Apply(Resources, settings.ThemeMode, settings.AccentScheme, settings.DesignStyle);
+        ThemeManager.Apply(Resources, settings.ThemeMode, settings.AccentScheme);
 
         var rpc = new LocalRpcClient(dataDir, jarPath, javaPath);
         var window = new MainWindow(rpc, settings);

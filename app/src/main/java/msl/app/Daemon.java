@@ -294,6 +294,11 @@ final class Daemon {
                 }
                 yield backupPolicyMap(id, next);
             }
+            case "players-get" -> PlayerManagement.snapshot(data,id(args));
+            case "world-check" -> {
+                Path world = PlayerManagement.world(data,id(args),args.get(2));
+                yield Map.of("exists",Files.isDirectory(world, LinkOption.NOFOLLOW_LINKS),"path",world.toString());
+            }
             case "config-get" -> InstanceConfig.read(data, id(args));
             case "resources-updates" -> Resources.manage(data, args);
             case "modrinth-search" -> {
@@ -406,7 +411,7 @@ final class Daemon {
             case "logs" -> logs(id(args));
             case "resources-list", "resources-info", "resources-install", "resources-update", "resources-rollback",
                     "resources-import", "resources-disable", "resources-enable", "resources-remove",
-                    "config-save", "sakura-arm", "sakura-arm-vault", "sakura-stop", "tunnel-bind-new", "tunnel-bind", "tunnel-unbind", "import-copy", "recover",
+                    "player-change", "config-save", "sakura-arm", "sakura-arm-vault", "sakura-stop", "tunnel-bind-new", "tunnel-bind", "tunnel-unbind", "import-copy", "recover",
                     "install", "install-paper", "install-fabric", "install-forge", "install-neoforge", "accept-eula",
                     "bind-game", "start", "stop", "restart", "start-all", "stop-all", "command", "shutdown" -> {
                 synchronized (mutations) {
@@ -460,6 +465,29 @@ final class Daemon {
             case "resources-list", "resources-info", "resources-install", "resources-update", "resources-rollback",
                     "resources-import", "resources-disable", "resources-enable", "resources-remove" ->
                     Resources.manage(data, args);
+            case "player-change" -> {
+                if (args.size()!=5 || !args.get(3).matches("[A-Za-z0-9_]{1,16}")) throw new IOException("玩家名称无效");
+                var playerId=id(args);
+                String action=args.get(2), name=args.get(3);
+                String state=Data.JSON.valueToTree(status(playerId)).path("state").asText();
+                if ("RUNNING".equals(state)) {
+                    String cmd=switch(action) {
+                        case "white+" -> "whitelist add";
+                        case "white-" -> "whitelist remove";
+                        case "ops+" -> "op";
+                        case "ops-" -> "deop";
+                        case "ban+" -> "ban";
+                        case "ban-" -> "pardon";
+                        case "kick" -> "kick";
+                        default -> throw new IOException("未知操作");
+                    };
+                    control(playerId,List.of("command",cmd+" "+name),5000);
+                    yield Map.of("pending",true);
+                }
+                if (!"STOPPED".equals(state) || !action.endsWith("-")) throw new IOException("当前状态不允许该操作");
+                PlayerManagement.remove(data,playerId,action.substring(0,action.length()-1),name,args.get(4));
+                yield Map.of("pending",false);
+            }
             case "config-save" -> {
                 if (args.size() != 3) throw new IOException("Usage: config-save UUID JSON");
                 yield InstanceConfig.save(data, id(args), args.get(2));

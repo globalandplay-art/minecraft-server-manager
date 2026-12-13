@@ -14,7 +14,7 @@
                     <ContentControl x:Name="CurrentCoreIconHost" Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center"/>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock x:Name="CurrentTitleText" Text="当前版本：未绑定" Style="{StaticResource SectionTitle}"/>
-                        <TextBlock x:Name="CurrentHintText" Text="更换版本将更新服务端核心并自动适配 Java 运行时，世界存档、配置与模组/插件将完整保留。"
+                        <TextBlock x:Name="CurrentHintText" Visibility="Collapsed"
                                    Style="{StaticResource MutedText}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                     <Button Grid.Column="2" Content="重新拉取" Style="{StaticResource GhostButton}"

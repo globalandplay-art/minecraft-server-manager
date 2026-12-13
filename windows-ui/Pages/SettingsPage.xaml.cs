@@ -15,14 +15,13 @@ namespace Msl.Desktop.Pages;
 public partial class SettingsPage : UserControl
 {
     private readonly IRpcClient _rpc;
-    private readonly Action<ThemeModePreference, AccentSchemeId, UiDesignStyle> _onAppearanceChanged;
+    private readonly Action<ThemeModePreference, AccentSchemeId> _onAppearanceChanged;
     private readonly Action<string, bool> _notify;
     private readonly Action _onSafeExit;
     private readonly Action<string> _onRequestChangeDataDir;
 
     private ThemeModePreference _mode;
     private AccentSchemeId _scheme;
-    private UiDesignStyle _designStyle;
     private bool _initializing = true;
     private string _activeSection = "personalization";
     private string _requestedSection = "personalization";
@@ -33,7 +32,7 @@ public partial class SettingsPage : UserControl
     public SettingsPage(
         IRpcClient rpc,
         UiSettings initial,
-        Action<ThemeModePreference, AccentSchemeId, UiDesignStyle> onAppearanceChanged,
+        Action<ThemeModePreference, AccentSchemeId> onAppearanceChanged,
         Action<string, bool> notify,
         Action onSafeExit,
         Action<string> onRequestChangeDataDir)
@@ -47,7 +46,6 @@ public partial class SettingsPage : UserControl
 
         _mode = initial.ThemeMode;
         _scheme = initial.AccentScheme;
-        _designStyle = initial.DesignStyle;
         DataDirBox.Text = _rpc.DataDirectory;
 
         switch (_mode)
@@ -56,8 +54,6 @@ public partial class SettingsPage : UserControl
             case ThemeModePreference.Dark: ModeDark.IsChecked = true; break;
             default: ModeSystem.IsChecked = true; break;
         }
-        StylePcl2Classic.IsChecked = _designStyle == UiDesignStyle.Pcl2Classic;
-        StyleMslModern.IsChecked = _designStyle != UiDesignStyle.Pcl2Classic;
 
         BuildPaletteCards();
         BuildSemanticBadges();
@@ -97,11 +93,11 @@ public partial class SettingsPage : UserControl
             RuntimePanel.Visibility = targetKey == "runtime" ? Visibility.Visible : Visibility.Collapsed;
             AboutPanel.Visibility = targetKey == "about" ? Visibility.Visible : Visibility.Collapsed;
 
-            (SectionHeading.Text, SectionSubtitle.Text) = targetKey switch
+            SectionHeading.Text = targetKey switch
             {
-                "runtime" => ("Java 与数据目录", "查看本机自动缓存的 Temurin 运行时与受保护的实例数据目录。"),
-                "about" => ("关于与安全退出", "确认运行架构信息并安全停止所有服务端与后台守护进程。"),
-                _ => ("个性化", "外观模式与四套八阶主题配色均在此配置，选择后立即生效并持久保存。")
+                "runtime" => "运行环境",
+                "about" => "安全退出",
+                _ => "外观设置"
             };
 
             if (targetKey == "runtime") RefreshRuntimesAsync();
@@ -197,7 +193,7 @@ public partial class SettingsPage : UserControl
             {
                 if (_initializing) return;
                 _scheme = palette.Id;
-                _onAppearanceChanged(_mode, _scheme, _designStyle);
+                _onAppearanceChanged(_mode, _scheme);
             };
             _paletteButtons[palette.Id] = rb;
             PaletteWrap.Children.Add(rb);
@@ -216,29 +212,19 @@ public partial class SettingsPage : UserControl
         SemanticPreviewRow.Children.Add(e);
     }
 
-    public void SyncAppearanceSelection(ThemeModePreference mode, AccentSchemeId scheme, UiDesignStyle designStyle = UiDesignStyle.MslModern)
+    public void SyncAppearanceSelection(ThemeModePreference mode, AccentSchemeId scheme)
     {
         _initializing = true;
         _mode = mode;
         _scheme = scheme;
-        _designStyle = designStyle;
         switch (mode)
         {
             case ThemeModePreference.Light: ModeLight.IsChecked = true; break;
             case ThemeModePreference.Dark: ModeDark.IsChecked = true; break;
             default: ModeSystem.IsChecked = true; break;
         }
-        StylePcl2Classic.IsChecked = designStyle == UiDesignStyle.Pcl2Classic;
-        StyleMslModern.IsChecked = designStyle != UiDesignStyle.Pcl2Classic;
         if (_paletteButtons.TryGetValue(scheme, out var rb)) rb.IsChecked = true;
         _initializing = false;
-    }
-
-    private void DesignStyle_Checked(object sender, RoutedEventArgs e)
-    {
-        if (_initializing) return;
-        _designStyle = sender == StylePcl2Classic ? UiDesignStyle.Pcl2Classic : UiDesignStyle.MslModern;
-        _onAppearanceChanged(_mode, _scheme, _designStyle);
     }
 
     private void ThemeMode_Checked(object sender, RoutedEventArgs e)
@@ -247,7 +233,7 @@ public partial class SettingsPage : UserControl
         if (sender == ModeSystem) _mode = ThemeModePreference.System;
         else if (sender == ModeLight) _mode = ThemeModePreference.Light;
         else if (sender == ModeDark) _mode = ThemeModePreference.Dark;
-        _onAppearanceChanged(_mode, _scheme, _designStyle);
+        _onAppearanceChanged(_mode, _scheme);
     }
 
     private void ChangeDataDir_Click(object sender, RoutedEventArgs e)
@@ -295,10 +281,11 @@ public partial class SettingsPage : UserControl
             foreach (var n in arr)
             {
                 if (n == null) continue;
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+                var row = new StackPanel { Orientation = Orientation.Horizontal, MinHeight = (double)FindResource("ListCompactHeight"), Margin = new Thickness(10,0,10,0) };
                 row.Children.Add(StatusBadgeHelper.CreateBadge($"Java {n["major"]}", "\uE73E", "Msl.SuccessBg", "Msl.SuccessFg"));
                 row.Children.Add(new TextBlock
                 {
+                    FontSize = 13,
                     Text = $"  {n["platform"]}/{n["arch"]}  ·  {n["executable"]}",
                     VerticalAlignment = VerticalAlignment.Center
                 });

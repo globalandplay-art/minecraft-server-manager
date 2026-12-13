@@ -21,7 +21,7 @@
 
                 <Button x:Name="BackToListBtn" Grid.Column="0" Style="{StaticResource GhostButton}"
                         Width="32" Height="32" Padding="0" Margin="0,0,8,0"
-                        Click="Back_Click" ToolTip="返回实例列表" AutomationProperties.Name="返回实例列表">
+                        Click="Back_Click" ToolTip="返回服务器列表" AutomationProperties.Name="返回服务器列表">
                     <Path Width="10" Height="12" Data="M7.5,1.5 L2.5,6 L7.5,10.5"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                           StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
@@ -37,7 +37,7 @@
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                     <ContentControl x:Name="CoreBadgeHost" Visibility="Collapsed"/>
                     <ContentControl x:Name="StateBadgeHost" Margin="0,0,8,0"/>
-                    <TextBlock x:Name="BoundIdHint" Text="" Style="{StaticResource MutedText}"
+                    <TextBlock x:Name="BoundIdHint" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Text="" Style="{StaticResource MutedText}"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="160"/>
                 </StackPanel>
 

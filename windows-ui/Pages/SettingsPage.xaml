@@ -4,28 +4,13 @@
     <Grid x:Name="PageRoot" ClipToBounds="True">
     <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Visible">
         <StackPanel Margin="20,20,20,20">
-            <StackPanel x:Name="HeaderGroup" Margin="0,0,0,12">
-                <TextBlock x:Name="SectionHeading" Text="个性化" Style="{StaticResource PageTitle}"/>
-                <TextBlock x:Name="SectionSubtitle" Text=""
-                           Style="{StaticResource MutedText}" Visibility="Collapsed"/>
+            <StackPanel x:Name="HeaderGroup" Visibility="Collapsed">
+                <TextBlock x:Name="SectionHeading" Text="外观设置" Style="{StaticResource PageTitle}"/>
             </StackPanel>
 
             <Grid x:Name="BodyGroup">
                 <!-- 1. Personalization -->
                 <StackPanel x:Name="PersonalizationPanel">
-                    <Border Style="{StaticResource MslCard}" Margin="0,0,0,12">
-                        <StackPanel>
-                            <TextBlock Text="界面风格" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
-                            <WrapPanel>
-                                <RadioButton x:Name="StyleMslModern" Content="MSL 现代风" GroupName="DesignStyle" Width="156" Margin="0,0,10,0"
-                                             Style="{StaticResource FieldChoice}" Checked="DesignStyle_Checked"
-                                             ToolTip="现代圆角与实心强调按钮"/>
-                                <RadioButton x:Name="StylePcl2Classic" Content="PCL2 经典风" GroupName="DesignStyle" Width="156"
-                                             Style="{StaticResource FieldChoice}" Checked="DesignStyle_Checked"
-                                             ToolTip="轻量描边按钮、胶囊顶栏与柔和投影卡片"/>
-                            </WrapPanel>
-                        </StackPanel>
-                    </Border>
 
                     <Border Style="{StaticResource MslCard}" Margin="0,0,0,12">
                         <StackPanel>

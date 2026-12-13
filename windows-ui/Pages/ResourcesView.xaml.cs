@@ -201,7 +201,7 @@ public partial class ResourcesView : UserControl
             }
             InstalledListBox.ItemsSource = rows;
             _loadedInstalledInstanceId = targetId;
-            UpdatesBanner.Text = $"「{_current.Name}」共 {rows.Count} 个{(type == "plugins" ? "插件" : "模组")}，点击「检查 Modrinth 更新」可核对版本。";
+            UpdatesBanner.Text = $"「{_current.Name}」共 {rows.Count} 个{(type == "plugins" ? "插件" : "模组")}";
             UpdateInstalledButtons();
         }
         catch (Exception ex)

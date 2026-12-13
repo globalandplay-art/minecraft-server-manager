@@ -19,7 +19,6 @@ public partial class ConfigView : UserControl
     private readonly IRpcClient _rpc;
     private readonly Action<string, bool> _notify;
     private readonly Func<Task> _refreshInstances;
-    private readonly Action<string, string> _sendCommand;
 
     private InstanceItem? _current;
     private string? _loadedInstanceId;
@@ -36,13 +35,22 @@ public partial class ConfigView : UserControl
 
     private readonly Grid? _dialogHost;
     private bool _saving;
+    private bool _restoredDraft;
+    private bool _connected=true;
+    public void SetConnected(bool value) { if (_connected!=value) { _connected=value; UpdateSave(); } }
     private void UpdateSave()
     {
-        SaveConfigBtn.IsEnabled = !_saving && HasUnsavedChanges && _current?.State == "STOPPED";
+        UndoBtn.IsEnabled = !_saving && HasUnsavedChanges;
+        ReloadConfigBtn.IsEnabled = !_saving && _current != null;
+        string? issue=HasUnsavedChanges ? Invalid(CaptureForm()) : null;
+        SaveConfigBtn.Content=_saving?"保存中…":"保存设置";
+        SaveConfigBtn.IsEnabled = _connected && issue==null && !_saving && HasUnsavedChanges && _current?.State == "STOPPED";
+        if (!_connected) { ConfigStatusText.Text="连接中断，已保留草稿"; return; }
+        if (issue!=null) {ConfigStatusText.Text=issue;return;}
         if (_current == null || _loadedInstanceId != _current.Id) return;
         ConfigStatusText.Text = _current.State != "STOPPED"
             ? (_isDirty ? "修改已保留，停服后可保存" : "停服后可保存更改")
-            : _isDirty ? "有未保存的修改" : "配置已载入";
+            : _isDirty ? (_restoredDraft ? "已恢复未保存的草稿" : "修改尚未保存") : "配置已载入";
     }
 
     public ConfigView(IRpcClient rpc, Action<string, bool> notify, Func<Task> refreshInstances, Action<string, string> sendCommand, Grid? dialogHost = null)
@@ -50,9 +58,9 @@ public partial class ConfigView : UserControl
         InitializeComponent();
         _rpc = rpc;
         _dialogHost = dialogHost;
+        InitControls();
         _notify = notify;
         _refreshInstances = refreshInstances;
-        _sendCommand = sendCommand;
 
         foreach (var tb in new[] { NameBox, PortBox, MemBox, MaxPlayersBox, MotdBox, WorldBox, SeedBox, MaxRestartBox })
         {
@@ -65,17 +73,17 @@ public partial class ConfigView : UserControl
             cb.Checked += (_, _) => MarkDirty();
             cb.Unchecked += (_, _) => MarkDirty();
         }
-        PlayerBox.TextChanged += (_, _) => UpdatePlayerActionState();
-        SayBox.TextChanged += (_, _) => UpdatePlayerActionState();
-        UpdatePlayerActionState();
     }
 
     private void MarkDirty()
     {
         if (_suppressDirty || _loadedInstanceId == null || _loadedInstanceId != _current?.Id) return;
-        _isDirty = true;
+        _restoredDraft = false;
+        _isDirty = !_baseline.TryGetValue(_loadedInstanceId, out var saved) || saved != CaptureForm();
+        if (!_isDirty) _savedDrafts.Remove(_loadedInstanceId);
         _editRevision++;
         _savedDraftRevisions[_loadedInstanceId] = _editRevision;
+        if (_saving) _savedDrafts[_loadedInstanceId]=CaptureForm();
         UpdateSave();
     }
 
@@ -104,7 +112,7 @@ public partial class ConfigView : UserControl
         _editRevision++;
     }
 
-    public IReadOnlyList<FrameworkElement> GetAnimationModules() => [ConfigGroup, PlayerGroup];
+    public IReadOnlyList<FrameworkElement> GetAnimationModules() => ConfigGroup.Children.OfType<FrameworkElement>().ToArray();
 
     public void BindInstance(InstanceItem? item, bool forceSwitch)
     {
@@ -115,16 +123,15 @@ public partial class ConfigView : UserControl
             PreserveCurrentDraft();
         }
         _current = item;
-        if (!switched) { UpdateSave(); UpdatePlayerActionState(); return; }
+        if (!switched) { UpdateSave(); return; }
 
         // Immediately end previous instance's submittable state and clear transient player/say targets
         _loadedInstanceId = null;
+        _restoredDraft = false;
         _isDirty = false;
         _editRevision++;
         _loadSeq++;
         SaveConfigBtn.IsEnabled = false;
-        ClearPlayerInputs();
-        UpdatePlayerActionState();
 
         if (item == null)
         {
@@ -138,8 +145,9 @@ public partial class ConfigView : UserControl
         if (_savedDrafts.TryGetValue(item.Id, out var draft))
         {
             ApplyDraft(draft);
+            _restoredDraft = true;
             _loadedInstanceId = item.Id;
-            _isDirty = true;
+            _isDirty = !_baseline.TryGetValue(item.Id,out var original) || original!=draft;
             _editRevision = _savedDraftRevisions.TryGetValue(item.Id, out var rev) ? rev : (_editRevision + 1);
             UpdateSave();
             
@@ -148,12 +156,6 @@ public partial class ConfigView : UserControl
 
         ClearConfigInputs();
         _ = LoadAsync();
-    }
-
-    private void ClearPlayerInputs()
-    {
-        PlayerBox.Clear();
-        SayBox.Clear();
     }
 
     private void ClearConfigInputs()
@@ -167,20 +169,6 @@ public partial class ConfigView : UserControl
         WorldBox.Text = "";
         SeedBox.Text = "";
         _suppressDirty = false;
-    }
-
-    private void UpdatePlayerActionState()
-    {
-        bool hasInstance = _current?.State == "RUNNING";
-        PlayerHint.Visibility = hasInstance ? Visibility.Collapsed : Visibility.Visible;
-        bool hasPlayer = hasInstance && !string.IsNullOrWhiteSpace(PlayerBox.Text);
-        WlAddBtn.IsEnabled = hasPlayer;
-        WlRemBtn.IsEnabled = hasPlayer;
-        OpAddBtn.IsEnabled = hasPlayer;
-        OpRemBtn.IsEnabled = hasPlayer;
-        KickBtn.IsEnabled = hasPlayer;
-        BanBtn.IsEnabled = hasPlayer;
-        SayBtn.IsEnabled = hasInstance && !string.IsNullOrWhiteSpace(SayBox.Text);
     }
 
     private void Reload_Click(object sender, RoutedEventArgs e)
@@ -208,6 +196,7 @@ public partial class ConfigView : UserControl
         string targetId = _current.Id;
         long seq = ++_loadSeq;
         _loadedInstanceId = null;
+        _restoredDraft = false;
         _isDirty = false;
         SaveConfigBtn.IsEnabled = false;
         ConfigStatusText.Text = $"正在读取「{_current.Name}」配置…";
@@ -244,6 +233,7 @@ public partial class ConfigView : UserControl
             _suppressDirty = false;
 
             _loadedInstanceId = targetId;
+            _baseline[targetId] = CaptureForm();
             _isDirty = false;
             _editRevision++;
             bool running = _current.IsActive;
@@ -328,13 +318,31 @@ public partial class ConfigView : UserControl
             _notify("当前配置尚未完成加载或与实例不一致，无法保存", true);
             return;
         }
-        if (_saving || !_isDirty || _current.State != "STOPPED") return;
+        if (!_connected || _saving || !_isDirty || _current.State != "STOPPED") return;
+        var submitted = CaptureForm();
+        if (Invalid(submitted) is {} error) { _notify(error,true); return; }
         _saving = true;
         UpdateSave();
         string saveTargetId = _loadedInstanceId;
         long submittedRevision = _editRevision;
         try
         {
+            if (_baseline.TryGetValue(saveTargetId, out var previous) && previous.World != submitted.World)
+            {
+                var result = await _rpc.CallAsync(["world-check",saveTargetId,submitted.World]);
+                if (_current?.Id != saveTargetId || _editRevision != submittedRevision || _dialogHost == null) return;
+                string action = result?["exists"]?.GetValue<bool>() == true ? "切换到已有世界" : "下次启动将创建新世界";
+                if (_confirmedWorld != (saveTargetId,submitted.World))
+                {
+                    OverlayHelper.ShowConfirm(_dialogHost,"切换世界？",action+"，旧世界会保留。建议先备份。","确认保存",true,() =>
+                    {
+                        if (_current?.Id == saveTargetId && CaptureForm() == submitted)
+                        { _confirmedWorld = (saveTargetId,submitted.World); Save_Click(sender,e); }
+                    });
+                    return;
+                }
+                _confirmedWorld = default;
+            }
             var payload = new
             {
                 name = NameBox.Text.Trim(),
@@ -363,9 +371,10 @@ public partial class ConfigView : UserControl
             };
             string json = JsonSerializer.Serialize(payload);
             await _rpc.CallAsync(["config-save", saveTargetId, json]);
+            _baseline[saveTargetId] = submitted;
             if (_current?.Id == saveTargetId && _loadedInstanceId == saveTargetId)
             {
-                if (_editRevision == submittedRevision)
+                if (CaptureForm() == submitted)
                 {
                     _savedDrafts.Remove(saveTargetId);
                     _savedDraftRevisions.Remove(saveTargetId);
@@ -393,33 +402,75 @@ public partial class ConfigView : UserControl
         finally { _saving = false; UpdateSave(); }
     }
 
-    private void PlayerCmd_Click(object sender, RoutedEventArgs e)
+    private readonly Dictionary<string,ConfigDraft> _baseline = new();
+    private (string?,string?) _confirmedWorld;
+    public event Action? ManageWhite;
+    private void White_Click(object sender,RoutedEventArgs e) => ManageWhite?.Invoke();
+    private void Undo_Click(object sender,RoutedEventArgs e)
     {
-        if (_current == null || sender is not Button btn || btn.Tag is not string prefix) return;
-        string player = PlayerBox.Text.Trim();
-        if (string.IsNullOrEmpty(player)) { _notify("请先输入玩家 ID", true); return; }
-        if (_current.State != "RUNNING") return;
-        var id = _current.Id;
-        if (prefix is "op " or "ban ")
-        {
-            if (_dialogHost == null) return;
-            var impact = prefix == "op " ? "将获得管理员权限" : "将无法加入服务器";
-            OverlayHelper.ShowConfirm(_dialogHost, $"{btn.Content}？", $"在「{_current.Name}」中，玩家 {player} {impact}。", btn.Content.ToString()!, true, () =>
-            {
-                if (_current?.Id == id && _current.State == "RUNNING" && PlayerBox.Text.Trim() == player)
-                    _sendCommand(id, prefix + player);
-            });
-            return;
-        }
-        _sendCommand(id, prefix + player);
+        if (_loadedInstanceId is {} id && !_saving && _baseline.TryGetValue(id,out var d))
+        { ApplyDraft(d); MarkDirty(); }
     }
-
-    private void Say_Click(object sender, RoutedEventArgs e)
+    private static string? Invalid(ConfigDraft d)
     {
-        if (_current == null) return;
-        string msg = SayBox.Text.Trim();
-        if (string.IsNullOrEmpty(msg)) return;
-        SayBox.Clear();
-        _sendCommand(_current.Id, "say " + msg);
+        if (string.IsNullOrWhiteSpace(d.Name)) return "请输入服务器名称";
+        if (!int.TryParse(d.Port,out int p) || p is <1024 or >65535) return "端口范围为 1024～65535";
+        if (!int.TryParse(d.Mem,out int m) || m is <512 or >65536) return "内存范围为 512～65536 MiB";
+        if (!int.TryParse(d.MaxPlayers,out int n) || n is <1 or >1000) return "玩家人数范围为 1～1000";
+        if (!int.TryParse(d.MaxRestarts,out int k) || k is <0 or >5) return "重启次数范围为 0～5";
+        if (string.IsNullOrWhiteSpace(d.World) || d.World.Trim()!=d.World || d.World is "." or ".." || d.World.IndexOfAny(System.IO.Path.GetInvalidFileNameChars())>=0) return "世界文件夹名称无效";
+        return null;
+    }
+    private void Step_Click(object sender,RoutedEventArgs e)
+    {
+        var tag=((Button)sender).Tag.ToString()!;
+        bool players=tag.StartsWith("players");
+        var box=players?MaxPlayersBox:MaxRestartBox;
+        if (int.TryParse(box.Text,out var n)) box.Text=Math.Clamp((long)n+(tag.EndsWith("+")?1:-1),players?1:0,players?1000:5).ToString();
+    }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct PhysicalMemory
+    {
+        public uint Size, Load;
+        public ulong Total, Available, Page, FreePage, Virtual, FreeVirtual, Extended;
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool GlobalMemoryStatusEx(ref PhysicalMemory status);
+    private void InitControls()
+    {
+        bool syncing=false;
+        MemBox.TextChanged+=(_,_)=>{
+            if (!int.TryParse(MemBox.Text,out var value)) return;
+            syncing=true; Memory.Value=value; syncing=false;
+            var mem=new PhysicalMemory { Size=64 };
+            if (GlobalMemoryStatusEx(ref mem))
+            {
+                var available=mem.Available/1048576;
+                MemoryHint.Text=$"可用 {available} MiB · 共 {mem.Total/1048576} MiB"+((long)value>(long)available?" · 超出当前可用内存":"");
+            }
+        };
+        Memory.ValueChanged+=(_,_)=>{if(!syncing) MemBox.Text=Math.Round(Memory.Value).ToString();};
+        OnlineCheck.Unchecked+=(_,_)=>{
+            if (_suppressDirty || _current == null || _loadedInstanceId != _current.Id) return;
+            var id=_current.Id;
+            OnlineCheck.IsChecked=true;
+            if (_dialogHost!=null) OverlayHelper.ShowConfirm(_dialogHost,"关闭正版验证？",
+                "服务器将不再验证正版账户，玩家可能冒用他人身份。UUID、权限与存档归属可能变化，白名单不能替代身份验证。保存设置后生效。","确认关闭",true,()=>{
+                    if (_current?.Id!=id || _loadedInstanceId!=id) return;
+                    _suppressDirty=true; OnlineCheck.IsChecked=false; _suppressDirty=false; MarkDirty();
+                });
+        };
+    }
+    private async void OpenWorld_Click(object sender,RoutedEventArgs e)
+    {
+        if (_loadedInstanceId is not {} id) return;
+        var name=WorldBox.Text;
+        try {
+            var v=await _rpc.CallAsync(["world-check",id,name]);
+            if (_current?.Id!=id || name!=WorldBox.Text) return;
+            if (v?["exists"]?.GetValue<bool>()!=true) { _notify("世界目录尚未创建",true); return; }
+            var dir=v!["path"]!.GetValue<string>();
+            if (System.IO.Directory.Exists(dir)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dir){UseShellExecute=true});
+        } catch { _notify("无法打开世界目录，请检查目录名称和连接",true); }
     }
 }

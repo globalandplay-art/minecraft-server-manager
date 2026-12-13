@@ -119,7 +119,7 @@ final class InstanceConfig {
                     if (!propsNode.has(key)) continue;
                     String val = propsNode.get(key).asText("").trim();
                     if (key.equals("level-name")) {
-                        Backups.validateWorldDirName(val, "level-name");
+                        PlayerManagement.world(data,id,val);
                     }
                     if (key.equals("max-players") || key.equals("spawn-protection")
                             || key.equals("view-distance") || key.equals("simulation-distance")) {

@@ -200,7 +200,7 @@ public static class StatusBadgeHelper
     {
         if (!_blockIconCache.TryGetValue(categoryKey, out var bmp))
         {
-            bmp = LoadEmbeddedBlockBitmap(categoryKey) ?? RenderIsometricBlockBitmap(categoryKey);
+            bmp = TrimBlockPadding(LoadEmbeddedBlockBitmap(categoryKey) ?? RenderIsometricBlockBitmap(categoryKey));
             if (!bmp.IsFrozen) bmp.Freeze();
             _blockIconCache[categoryKey] = bmp;
         }
@@ -216,6 +216,26 @@ public static class StatusBadgeHelper
         };
         RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
         return img;
+    }
+
+    private static BitmapSource TrimBlockPadding(BitmapSource source)
+    {
+        var pixels = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+        int w = pixels.PixelWidth, h = pixels.PixelHeight;
+        var data = new byte[w * h * 4];
+        pixels.CopyPixels(data, w * 4, 0);
+        int left = w, top = h, right = -1, bottom = -1;
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            if (data[(y * w + x) * 4 + 3] == 0) continue;
+            left = Math.Min(left, x);
+            right = Math.Max(right, x);
+            top = Math.Min(top, y);
+            bottom = Math.Max(bottom, y);
+        }
+        if (right < 0 || (left == 0 && top == 0 && right == w - 1 && bottom == h - 1)) return source;
+        return new CroppedBitmap(source, new System.Windows.Int32Rect(left, top, right-left+1, bottom-top+1));
     }
 
     private static BitmapSource? LoadEmbeddedBlockBitmap(string categoryKey)

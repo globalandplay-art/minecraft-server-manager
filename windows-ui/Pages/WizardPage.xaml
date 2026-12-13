@@ -5,10 +5,8 @@
     <Grid x:Name="PageRoot" ClipToBounds="True">
     <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Visible">
         <StackPanel Margin="20,20,20,20">
-            <StackPanel x:Name="HeaderGroup" Margin="0,0,0,12">
-                <TextBlock x:Name="SectionHeading" Text="官方源新建" Style="{StaticResource PageTitle}"/>
-                <TextBlock x:Name="SectionSubtitle" Text="选择 Minecraft 版本与服务端核心，自动匹配所需 Java 运行时。"
-                           Style="{StaticResource MutedText}" Margin="0,4,0,0"/>
+            <StackPanel x:Name="HeaderGroup" Visibility="Collapsed">
+                <TextBlock x:Name="SectionHeading" Text="新建服务器" Style="{StaticResource PageTitle}"/>
             </StackPanel>
 
             <Grid x:Name="BodyGroup">
@@ -16,34 +14,16 @@
                 <Grid x:Name="OfficialPanel" ClipToBounds="True">
                     <!-- Step 1: Version Catalog -->
                     <StackPanel x:Name="Step1VersionsView">
-                        <!-- Search / Refresh Card -->
-                        <Border x:Name="FilterCard" Style="{StaticResource MslCard}" Padding="14,10" Margin="0,0,0,10">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBox x:Name="VersionFilterBox" Grid.Column="0" Margin="0,0,10,0"
-                                         TextChanged="VersionFilter_Changed"
-                                         ToolTip="搜索 Minecraft 版本号，例如 1.21.4、26.4-pre-3、24w14potato"/>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock x:Name="VersionStatusText" Text="正在拉取版本…" Style="{StaticResource MutedText}"
-                                               VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                    <Button Content="刷新" Style="{StaticResource GhostButton}" Click="ReloadVersions_Click" ToolTip="重新获取官方版本目录"/>
-                                </StackPanel>
-                            </Grid>
-                        </Border>
-
+                        <TextBlock x:Name="VersionStatusText" Style="{StaticResource MutedText}"
+                                   AutomationProperties.LiveSetting="Polite" Margin="0,0,0,10"/>
                         <!-- Latest Release Card -->
                         <Border x:Name="LatestReleaseCard" Style="{StaticResource MslCard}" Padding="16,12" Margin="0,0,0,10"
                                 Visibility="Collapsed">
                             <StackPanel>
                                 <TextBlock Text="最新版本" FontSize="12" FontWeight="SemiBold"
                                            Foreground="{DynamicResource Msl.LinkFg}" Margin="0,0,0,8"/>
-                                <Border x:Name="LatestReleaseBtn" CornerRadius="{DynamicResource Msl.ControlCornerRadius}" Padding="10,8" Cursor="Hand"
+                                <Border x:Name="LatestReleaseBtn" Style="{StaticResource ListStandard}" Cursor="Hand"
                                         Background="Transparent" BorderBrush="{DynamicResource Msl.BorderSubtle}" BorderThickness="1"
-                                        controls:MslHoverEffect.IsEnabled="True" controls:MslHoverEffect.Radius="120"
-                                        MouseEnter="LatestRelease_MouseEnter" MouseLeave="LatestRelease_MouseLeave"
                                         MouseLeftButtonUp="LatestRelease_Click">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -51,13 +31,11 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <ContentControl x:Name="LatestBlockIconHost" Grid.Column="0" Width="28" Height="28"
-                                                        Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                        <ContentControl x:Name="LatestBlockIconHost" Grid.Column="0" Width="{StaticResource ListStandardIcon}" Height="{StaticResource ListStandardIcon}"
+                                                        Margin="{StaticResource ListIconGap}" VerticalAlignment="Center"/>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock x:Name="LatestVersionText" Text="1.21.4" FontSize="13" FontWeight="Normal"
-                                                       FontFamily="Segoe UI, Microsoft YaHei UI"/>
-                                            <TextBlock x:Name="LatestVersionSubText" Text="最新正式版" FontSize="12"
-                                                       FontWeight="Normal" Style="{StaticResource MutedText}" Margin="0,2,0,0"/>
+                                            <TextBlock x:Name="LatestVersionText" Text="1.21.4" Style="{StaticResource ListTitle}"/>
+                                            <TextBlock x:Name="LatestVersionSubText" Text="最新正式版" Style="{StaticResource ListSubtitle}"/>
                                         </StackPanel>
                                         <Path x:Name="LatestCheckIcon" Grid.Column="2" Width="12" Height="10" Stretch="Uniform"
                                               Data="M1.5,5.5 L4.5,8.5 L10.5,2" Stroke="{DynamicResource Msl.BrandMain}"

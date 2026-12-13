@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$OutputDir = "dist\MSL-Windows-x64",
     [string]$ZipPath = "",
     [string]$VersionTag = "",
@@ -130,7 +130,7 @@ try {
 MSL · Minecraft Server Manager (Windows)
 ========================================
 1. 双击 MSL.Desktop.exe 即可直接启动（已自动探测同目录下的 MSL.jar 与 runtime\bin\java.exe）。
-2. 默认实例数据目录：%LOCALAPPDATA%\MSL-Data（可在「设置 -> Java 与数据目录」中更改）。
+2. 默认实例数据目录：%LOCALAPPDATA%\MSL-Data（可在「设置 -> 运行环境」中更改）。
 3. 打包模式：$modeLabel
 4. 迭代版本：$VersionTag
 "@

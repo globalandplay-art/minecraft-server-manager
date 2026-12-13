@@ -33,7 +33,7 @@
                         <Button x:Name="RemoveResourceBtn" Content="移入回收区" Style="{StaticResource DangerButton}" Margin="0,0,0,0" IsEnabled="False" Click="Remove_Click"/>
                     </WrapPanel>
                 </Border>
-                <TextBlock x:Name="UpdatesBanner" Grid.Row="1" Text="点击「检查 Modrinth 更新」可核对已安装资源。"
+                <TextBlock x:Name="UpdatesBanner" Grid.Row="1" Text=""
                            Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,8"/>
                 <Border Grid.Row="2" Style="{StaticResource MslCard}" Padding="8">
                     <ListBox x:Name="InstalledListBox" BorderThickness="0" Background="Transparent"
@@ -56,14 +56,14 @@
                                     </Border>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
-                                            <TextBlock Text="{Binding DisplayTitle}" FontWeight="SemiBold" FontSize="13"
+                                            <TextBlock Text="{Binding DisplayTitle}" FontWeight="Normal" FontSize="{StaticResource ListTitleSize}"
                                                        Foreground="{DynamicResource Msl.TextPrimary}" VerticalAlignment="Center"/>
                                             <TextBlock Text="{Binding FileSubLabel}" FontSize="12" Margin="6,0,0,0"
                                                        Foreground="{DynamicResource Msl.TextSecondary}" VerticalAlignment="Center"/>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal">
                                             <Border Background="{DynamicResource Msl.TintSoftBg}" CornerRadius="3" Padding="6,1" Margin="0,0,6,0">
-                                                <TextBlock Text="{Binding StatusLabel}" FontSize="12" Foreground="{DynamicResource Msl.SelectedFg}"/>
+                                                <TextBlock Text="{Binding StatusLabel}" FontSize="{StaticResource ListStatusSize}" Foreground="{DynamicResource Msl.SelectedFg}"/>
                                             </Border>
                                             <Border Background="{DynamicResource Msl.TintSoftBg}" CornerRadius="3" Padding="6,1" Margin="0,0,6,0"
                                                     Visibility="{Binding RollbackVisibility}">
@@ -143,7 +143,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <Border Grid.Column="0" Width="40" Height="40" CornerRadius="8" Margin="0,0,12,0"
+                                    <Border Grid.Column="0" Width="{StaticResource ListDetailedIcon}" Height="{StaticResource ListDetailedIcon}" CornerRadius="6" Margin="0,0,10,0"
                                             Background="{DynamicResource Msl.TintSoftBg}"
                                             BorderBrush="{DynamicResource Msl.TintBorder}" BorderThickness="1"
                                             VerticalAlignment="Center">
@@ -157,7 +157,7 @@
                                     </Border>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
-                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13"
+                                            <TextBlock Text="{Binding Title}" FontWeight="Normal" FontSize="{StaticResource ListTitleSize}"
                                                        Foreground="{DynamicResource Msl.TextPrimary}" VerticalAlignment="Center"/>
                                             <TextBlock Text="{Binding SlugSuffix}" FontSize="12" Margin="6,0,0,0"
                                                        Foreground="{DynamicResource Msl.TextSecondary}" VerticalAlignment="Center"/>

@@ -440,97 +440,107 @@ public static class UiMotion
         return handle;
     }
 
-    /// <summary>
-    /// PCL2-style horizontal inertial slide between two stacked views inside a clipped host:
-    /// forward=true slides outgoing left (0 -> -48) and incoming in from right (+64 -> 0);
-    /// forward=false reverses the inertia (outgoing 0 -> +48, incoming -48 -> 0).
-    /// </summary>
+    internal static double Speed { get; set; } = 1;
+    internal static TimeSpan Span(int ms) => TimeSpan.FromMilliseconds(ms / Math.Clamp(Speed, .25, 1));
+    internal static IEasingFunction Curve(int ms) => ms == 90
+        ? new CubicEase { EasingMode = EasingMode.EaseOut }
+        : new QuadraticEase { EasingMode = ms == 340 ? EasingMode.EaseInOut : EasingMode.EaseOut };
+
+    internal static void Tween(DependencyObject target, DependencyProperty property, double to, int ms)
+    {
+        double from = (double)target.GetValue(property);
+        var owner = (IAnimatable)target;
+        target.SetValue(property, to);
+        DoubleAnimation? animation = ms == 0 || from == to ? null :
+            new DoubleAnimation(from, to, Span(ms)) { EasingFunction = Curve(ms), FillBehavior = FillBehavior.Stop };
+        owner.BeginAnimation(property, animation, HandoffBehavior.SnapshotAndReplace);
+    }
+
+    // One active visual tree. A reversal keeps the currently visible group values.
     public static TransitionHandle PlayHorizontalSlideTransition(
-        FrameworkElement outgoing,
-        FrameworkElement incoming,
-        bool forward)
+        FrameworkElement outgoing, FrameworkElement incoming, bool forward, Action? swapped = null)
     {
         var handle = new TransitionHandle();
-        var outTt = EnsureTranslate(outgoing);
-        var inTt = EnsureTranslate(incoming);
+        static IEnumerable<FrameworkElement> Groups(FrameworkElement page) =>
+            page is Panel p ? p.Children.OfType<FrameworkElement>() : new[] { page };
+        var old = Groups(outgoing).ToArray();
+        var next = Groups(incoming).ToArray();
+        var all = old.Concat(next).ToArray();
+        var direction = forward ? 1 : -1;
 
-        void FinishClean()
+        void Stop(bool freeze)
         {
-            outgoing.IsHitTestVisible = true;
+            foreach (var group in all)
+            {
+                var t = EnsureTranslate(group);
+                double op = group.Opacity, x = t.X;
+                group.BeginAnimation(UIElement.OpacityProperty, null);
+                t.BeginAnimation(TranslateTransform.XProperty, null);
+                group.Opacity = freeze ? op : 1;
+                t.X = freeze ? x : 0;
+            }
+            outgoing.Unloaded -= Unload;
+            incoming.Unloaded -= Unload;
+            handle.OnFinalReset = null;
+            handle.OnCancelRestore = null;
+        }
+        void Finish()
+        {
+            if (handle.Cancelled) return;
+            if (outgoing.Visibility == Visibility.Visible) swapped?.Invoke();
+            Stop(false);
             outgoing.Visibility = Visibility.Collapsed;
-            ClearElementClocks(outgoing, outTt);
-
-            incoming.IsHitTestVisible = true;
             incoming.Visibility = Visibility.Visible;
-            ClearElementClocks(incoming, inTt);
+            outgoing.IsHitTestVisible = incoming.IsHitTestVisible = true;
+        }
+        void Unload(object sender, RoutedEventArgs e) => Finish();
+        void Move(FrameworkElement group, double opacity, double x, int ms, int delay, Action? done)
+        {
+            var t = EnsureTranslate(group);
+            DoubleAnimation Track(double start, double end) => new(start, end, Span(ms))
+            {
+                BeginTime = Span(delay),
+                EasingFunction = new QuadraticEase { EasingMode = opacity == 0 ? EasingMode.EaseIn : EasingMode.EaseOut }
+            };
+            var fade = Track(group.Opacity, opacity);
+            if (done != null) fade.Completed += (_, _) => { if (!handle.Cancelled) done(); };
+            t.BeginAnimation(TranslateTransform.XProperty, Track(t.X, x));
+            group.BeginAnimation(UIElement.OpacityProperty, fade);
+        }
+        void Enter(bool resume)
+        {
+            outgoing.Visibility = Visibility.Collapsed;
+            swapped?.Invoke();
+            incoming.Visibility = Visibility.Visible;
+            incoming.IsHitTestVisible = true;
+            incoming.Unloaded += Unload;
+            for (int i = 0; i < next.Length; i++)
+            {
+                var g = next[i];
+                if (!resume)
+                {
+                    g.Opacity = 0;
+                    EnsureTranslate(g).X = 16 * direction;
+                }
+                Move(g, 1, 0, 180, resume ? 0 : 30 + Math.Min(i * 20, 60), i == next.Length - 1 ? Finish : null);
+            }
         }
 
-        if (!AnimationsEnabled)
+        if (!AnimationsEnabled || !outgoing.IsLoaded && !incoming.IsLoaded || old.Length == 0 || next.Length == 0)
         {
-            FinishClean();
+            Finish();
             return handle;
         }
-
-        handle.OnCancelRestore = FinishClean;
-
-        double outToX = forward ? -48.0 : 48.0;
-        double inFromX = forward ? 64.0 : -48.0;
-
-        outgoing.IsHitTestVisible = false;
-        outgoing.Visibility = Visibility.Visible;
-        outgoing.BeginAnimation(UIElement.OpacityProperty, null);
-        outTt.BeginAnimation(TranslateTransform.XProperty, null);
-        outgoing.Opacity = 1.0;
-        outTt.X = 0;
-
-        incoming.IsHitTestVisible = true;
-        incoming.Visibility = Visibility.Visible;
-        incoming.BeginAnimation(UIElement.OpacityProperty, null);
-        inTt.BeginAnimation(TranslateTransform.XProperty, null);
-        incoming.Opacity = 0;
-        inTt.X = inFromX;
-
-        var outDuration = TimeSpan.FromMilliseconds(155);
-        var inDuration = TimeSpan.FromMilliseconds(245);
-        var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
-        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-
-        var outFade = new DoubleAnimation(1.0, 0.0, outDuration) { EasingFunction = easeIn, FillBehavior = FillBehavior.HoldEnd };
-        var outSlide = new DoubleAnimation(0.0, outToX, outDuration) { EasingFunction = easeIn, FillBehavior = FillBehavior.HoldEnd };
-        outFade.Completed += (_, _) =>
+        handle.OnFinalReset = Finish;
+        outgoing.Unloaded += Unload;
+        handle.OnCancelRestore = () => Stop(true);
+        if (incoming.Visibility == Visibility.Visible) Enter(true);
+        else
         {
-            if (handle.Cancelled) return;
-            outgoing.Visibility = Visibility.Collapsed;
-            outgoing.IsHitTestVisible = true;
-            ClearElementClocks(outgoing, outTt);
-        };
-
-        var inFade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(140))
-        {
-            BeginTime = TimeSpan.FromMilliseconds(35),
-            EasingFunction = easeOut,
-            FillBehavior = FillBehavior.HoldEnd
-        };
-        var inSlide = new DoubleAnimation(inFromX, 0.0, inDuration)
-        {
-            BeginTime = TimeSpan.FromMilliseconds(25),
-            EasingFunction = easeOut,
-            FillBehavior = FillBehavior.HoldEnd
-        };
-        inSlide.Completed += (_, _) =>
-        {
-            if (handle.Cancelled) return;
-            handle.OnCancelRestore = null;
-            ClearElementClocks(incoming, inTt);
-        };
-
-        handle.Animated.Add((outgoing, outTt));
-        handle.Animated.Add((incoming, inTt));
-        outgoing.BeginAnimation(UIElement.OpacityProperty, outFade);
-        outTt.BeginAnimation(TranslateTransform.XProperty, outSlide);
-        incoming.BeginAnimation(UIElement.OpacityProperty, inFade);
-        inTt.BeginAnimation(TranslateTransform.XProperty, inSlide);
-
+            outgoing.IsHitTestVisible = false;
+            for (int i = 0; i < old.Length; i++)
+                Move(old[i], 0, -12 * direction, 130, 0, i == old.Length - 1 ? () => Enter(false) : null);
+        }
         return handle;
     }
 

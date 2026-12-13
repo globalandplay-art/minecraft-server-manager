@@ -43,6 +43,7 @@ public partial class WizardPage : UserControl
     private string? _selectedVersionSpec;
     private bool _selectedCoreReady;
     private long _coreCheckSeq;
+    private bool _configuring;
     private bool _suppressNameTrack;
     private string _lastAutoName = "";
     private bool _customNameEdited;
@@ -69,19 +70,22 @@ public partial class WizardPage : UserControl
     public WizardPage(IRpcClient rpc, Action<string, bool> notify, Action onSubmitted)
     {
         InitializeComponent();
+        SurfaceMotion.Card(LatestReleaseBtn, false);
         _rpc = rpc;
         _notify = notify;
         _onSubmitted = onSubmitted;
-        LatestBlockIconHost.Content = StatusBadgeHelper.CreateVersionBlockIcon("release", 28);
+        LatestBlockIconHost.Content = StatusBadgeHelper.CreateVersionBlockIcon("release", (double)FindResource("ListStandardIcon"));
         BuildCoreCards();
         UpdateMrpackSubmitState();
-        _ = LoadCatalogAsync(forceRefresh: false);
+        _ = RefreshCatalogAsync();
     }
 
     public FrameworkElement AnimationViewport => Scroller;
 
     public IReadOnlyList<FrameworkElement> GetAnimationModules()
     {
+        // Relinquish step clocks before the outer navigation takes over the same modules.
+        _stepTransition?.ResetAfterSwap();
         var list = new List<FrameworkElement> { HeaderGroup };
         if (OfficialPanel.Visibility == Visibility.Visible)
         {
@@ -93,7 +97,7 @@ public partial class WizardPage : UserControl
             }
             else
             {
-                list.Add(FilterCard);
+
                 if (LatestReleaseCard.Visibility == Visibility.Visible) list.Add(LatestReleaseCard);
                 list.Add(ExpRelease);
                 list.Add(ExpSnapshot);
@@ -124,11 +128,11 @@ public partial class WizardPage : UserControl
             MrpackPanel.Visibility = targetKey == "mrpack" ? Visibility.Visible : Visibility.Collapsed;
             CopyPanel.Visibility = targetKey == "copy" ? Visibility.Visible : Visibility.Collapsed;
 
-            (SectionHeading.Text, SectionSubtitle.Text) = targetKey switch
+            SectionHeading.Text = targetKey switch
             {
-                "mrpack" => ("导入 .mrpack 整合包", "解析 Modrinth 整合包清单并自动下载服务端文件，自动跳过纯客户端模组。"),
-                "copy" => ("复制导入现有目录", "安全复制本地已停服的 Minecraft 服务端目录，自动校验世界存档与启动脚本。"),
-                _ => ("官方源新建", "选择游戏版本与服务端核心，配置实例参数后开始下载。")
+                "mrpack" => "导入整合包",
+                "copy" => "导入已有服务器",
+                _ => "新建服务器"
             };
         }
 
@@ -176,91 +180,85 @@ public partial class WizardPage : UserControl
         _sectionTransition = exitHandle;
     }
 
-    private void ReloadVersions_Click(object sender, RoutedEventArgs e)
+    public enum RefreshState { Idle, Refreshing, Succeeded, Failed }
+    public RefreshState CatalogState { get; private set; }
+    public event Action<RefreshState>? CatalogStateChanged;
+    private Task? _catalogRequest;
+    private long _providerGeneration;
+
+    public Task RefreshCatalogAsync()
     {
-        _providerCache.Clear();
-        _ = LoadCatalogAsync(forceRefresh: true);
+        Dispatcher.VerifyAccess();
+        if (_catalogRequest is { IsCompleted: false }) return _catalogRequest;
+        if (CatalogState == RefreshState.Refreshing) return Task.CompletedTask;
+        return _catalogRequest = LoadCatalogAsync(++_catalogLoadSeq);
     }
 
-    private async Task LoadCatalogAsync(bool forceRefresh)
+    private void SetCatalogState(RefreshState state, string message)
     {
-        long seq = ++_catalogLoadSeq;
-        _catalogReady = false;
-        _releases = [];
-        _snapshots = [];
-        _olds = [];
-        _aprilFools = [];
-        _snapshotPopulated = false;
-        _oldPopulated = false;
-        _aprilPopulated = false;
+        CatalogState = state;
+        VersionStatusText.Text = message;
+        CatalogStateChanged?.Invoke(state);
+    }
 
-        LatestReleaseCard.Visibility = Visibility.Collapsed;
-        ReleaseListHost.Children.Clear();
-        SnapshotListHost.Children.Clear();
-        OldListHost.Children.Clear();
-        AprilFoolsListHost.Children.Clear();
-        VersionStatusText.Text = "正在拉取官方版本目录…";
-
+    private async Task LoadCatalogAsync(long seq)
+    {
+        SetCatalogState(RefreshState.Refreshing, "正在获取版本列表…");
         try
         {
-            JsonNode? res = null;
+            JsonNode? response;
+            bool legacy = false;
             try
             {
-                res = await _rpc.CallAsync(["vanilla-catalog"], 25_000);
+                response = await _rpc.CallAsync(["vanilla-catalog"], 25_000);
             }
             catch (Exception ex) when (ex.Message.Contains("Unknown", StringComparison.OrdinalIgnoreCase))
             {
-                // Fallback only for minimal mocks/legacy endpoints lacking vanilla-catalog
-                res = await _rpc.CallAsync(["versions", "vanilla"], 25_000);
+                legacy = true;
+                response = await _rpc.CallAsync(["versions", "vanilla"], 25_000);
             }
             if (seq != _catalogLoadSeq) return;
-
-            if (res is JsonArray arr)
+            var next = ParseCatalog(response, legacy);
+            RenderVersionCatalog(next);
+            _providerGeneration++;
+            _providerCache.Clear();
+            if (_configuring && _selectedMcVersion is {} active)
             {
-                foreach (var n in arr)
-                {
-                    if (n == null) continue;
-                    string id;
-                    string type = "release";
-                    string rawTime = "";
-
-                    if (n is JsonObject obj)
-                    {
-                        id = obj["id"]?.GetValue<string>() ?? "";
-                        type = obj["type"]?.GetValue<string>() ?? "release";
-                        rawTime = obj["releaseTime"]?.GetValue<string>() ?? "";
-                    }
-                    else
-                    {
-                        id = n.GetValue<string>();
-                    }
-                    if (string.IsNullOrWhiteSpace(id)) continue;
-
-                    var cat = ClassifyVersion(id, type, rawTime);
-                    string dateText = FormatReleaseTime(rawTime);
-                    var entry = new CatalogEntry(id, cat, dateText);
-                    switch (cat)
-                    {
-                        case VersionCategory.Release: _releases.Add(entry); break;
-                        case VersionCategory.AprilFools: _aprilFools.Add(entry); break;
-                        case VersionCategory.Snapshot: _snapshots.Add(entry); break;
-                        case VersionCategory.Old: _olds.Add(entry); break;
-                    }
-                }
+                if (_provider != "vanilla") { _selectedCoreReady = false; UpdateSubmitState(); }
+                _ = CheckCoresForVersionAsync(active.Id);
             }
-
-            _catalogReady = true;
-            ApplyVersionFilter();
-            int total = _releases.Count + _snapshots.Count + _olds.Count + _aprilFools.Count;
-            VersionStatusText.Text = $"共 {total} 个版本（正式 {_releases.Count} · 预览 {_snapshots.Count}）";
+            SetCatalogState(RefreshState.Succeeded,
+                $"共 {next.Count} 个版本（正式版 {_releases.Count} · 预览版 {_snapshots.Count}）");
         }
         catch (Exception ex)
         {
             if (seq != _catalogLoadSeq) return;
-            _catalogReady = false;
-            VersionStatusText.Text = "拉取版本失败：" + ex.Message;
-            _notify("拉取版本列表失败：" + ex.Message, true);
+            System.Diagnostics.Trace.TraceWarning("Catalog refresh: {0}", ex.Message);
+            SetCatalogState(RefreshState.Failed, "刷新失败，点击刷新图标重试");
         }
+    }
+
+    private static List<CatalogEntry> ParseCatalog(JsonNode? response, bool legacy)
+    {
+        if (response is not JsonArray { Count: > 0 } items) throw new FormatException();
+        var result = new List<CatalogEntry>(items.Count);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in items)
+        {
+            var obj = node as JsonObject;
+            string? id = obj == null ? node?.GetValue<string>() : obj["id"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(id) || !ids.Add(id)) throw new FormatException();
+            if (legacy != (obj == null)) throw new FormatException();
+            string type = legacy ? "release" : obj!["type"]?.GetValue<string>() ?? throw new FormatException();
+            if (type is not ("release" or "snapshot" or "old_alpha" or "old_beta")) throw new FormatException();
+            string time = obj?["releaseTime"]?.GetValue<string>() ?? "";
+            if (obj?.ContainsKey("releaseTime") == true &&
+                !DateTimeOffset.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out _))
+                throw new FormatException();
+            result.Add(new CatalogEntry(id, ClassifyVersion(id, type, time), FormatReleaseTime(time)));
+        }
+        if (!items.Any(x => legacy || x?["type"]?.ToString() == "release")) throw new FormatException();
+        return result;
     }
 
     private static VersionCategory ClassifyVersion(string id, string type, string rawTime)
@@ -287,90 +285,55 @@ public partial class WizardPage : UserControl
         return rawTime;
     }
 
-    private void VersionFilter_Changed(object sender, TextChangedEventArgs e) => ApplyVersionFilter();
-
-    private void ApplyVersionFilter()
+    private void RenderVersionCatalog(List<CatalogEntry> next)
     {
-        if (!_catalogReady) return;
-        string q = VersionFilterBox.Text.Trim();
-        bool filtering = !string.IsNullOrEmpty(q);
-
-        // Latest release card
-        if (!filtering && _releases.Count > 0)
+        var groups = next.ToLookup(v => v.Category);
+        void Update(VersionCategory category, ref List<CatalogEntry> current, StackPanel host, bool render)
         {
-            var latest = _releases[0];
-            LatestVersionText.Text = latest.Id;
-            LatestVersionSubText.Text = string.IsNullOrEmpty(latest.DateText)
-                ? "最新正式版"
-                : $"最新正式版，发布于 {latest.DateText}";
-            LatestReleaseCard.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            LatestReleaseCard.Visibility = Visibility.Collapsed;
+            if (_catalogReady && current.SequenceEqual(groups[category]) && (render || host.Children.Count == 0)) return;
+            current = groups[category].ToList();
+            foreach (Border row in host.Children.OfType<Border>())
+                if (row.Tag is CatalogEntry old && _versionRows.TryGetValue(old.Id, out var item) && item.Row == row)
+                    _versionRows.Remove(old.Id);
+            if (render) PopulateCategoryHost(host, current);
+            else host.Children.Clear();
         }
 
-        List<CatalogEntry> FilterList(List<CatalogEntry> src) =>
-            filtering ? src.Where(v => v.Id.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList() : src;
-
-        var relFiltered = FilterList(_releases);
-        var snapFiltered = FilterList(_snapshots);
-        var oldFiltered = FilterList(_olds);
-        var aprilFiltered = FilterList(_aprilFools);
-
-        ExpRelease.Header = "正式版";
-        ExpSnapshot.Header = "预览版";
-        ExpOld.Header = "远古版";
-        ExpAprilFools.Header = "愚人节版";
-
-        _versionRows.Clear();
-        PopulateCategoryHost(ReleaseListHost, relFiltered);
-
-        if (filtering)
+        var previous = _releases.FirstOrDefault();
+        Update(VersionCategory.Release, ref _releases, ReleaseListHost, true);
+        Update(VersionCategory.Snapshot, ref _snapshots, SnapshotListHost, _snapshotPopulated = ExpSnapshot.IsExpanded);
+        Update(VersionCategory.Old, ref _olds, OldListHost, _oldPopulated = ExpOld.IsExpanded);
+        Update(VersionCategory.AprilFools, ref _aprilFools, AprilFoolsListHost, _aprilPopulated = ExpAprilFools.IsExpanded);
+        if (!_catalogReady || previous != _releases.FirstOrDefault())
         {
-            _snapshotPopulated = true;
-            _oldPopulated = true;
-            _aprilPopulated = true;
-            PopulateCategoryHost(SnapshotListHost, snapFiltered);
-            PopulateCategoryHost(OldListHost, oldFiltered);
-            PopulateCategoryHost(AprilFoolsListHost, aprilFiltered);
-            ExpRelease.IsExpanded = relFiltered.Count > 0;
-            ExpSnapshot.IsExpanded = snapFiltered.Count > 0;
-            ExpOld.IsExpanded = oldFiltered.Count > 0;
-            ExpAprilFools.IsExpanded = aprilFiltered.Count > 0;
+            LatestReleaseCard.Visibility = _releases.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (_releases.FirstOrDefault() is { } latest)
+            {
+                LatestVersionText.Text = latest.Id;
+                LatestVersionSubText.Text = $"最新正式版，发布于 {latest.DateText}";
+            }
         }
-        else
-        {
-            _snapshotPopulated = ExpSnapshot.IsExpanded;
-            _oldPopulated = ExpOld.IsExpanded;
-            _aprilPopulated = ExpAprilFools.IsExpanded;
-            if (_snapshotPopulated) PopulateCategoryHost(SnapshotListHost, snapFiltered); else SnapshotListHost.Children.Clear();
-            if (_oldPopulated) PopulateCategoryHost(OldListHost, oldFiltered); else OldListHost.Children.Clear();
-            if (_aprilPopulated) PopulateCategoryHost(AprilFoolsListHost, aprilFiltered); else AprilFoolsListHost.Children.Clear();
-        }
+        _catalogReady = true;
+        UpdateVersionRowSelectionVisuals();
     }
 
     private void CategoryExpander_Expanded(object sender, RoutedEventArgs e)
     {
         if (!_catalogReady) return;
-        string q = VersionFilterBox.Text.Trim();
-        List<CatalogEntry> FilterList(List<CatalogEntry> src) =>
-            string.IsNullOrEmpty(q) ? src : src.Where(v => v.Id.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
-
         if (sender == ExpSnapshot && !_snapshotPopulated)
         {
             _snapshotPopulated = true;
-            PopulateCategoryHost(SnapshotListHost, FilterList(_snapshots));
+            PopulateCategoryHost(SnapshotListHost, _snapshots);
         }
         else if (sender == ExpOld && !_oldPopulated)
         {
             _oldPopulated = true;
-            PopulateCategoryHost(OldListHost, FilterList(_olds));
+            PopulateCategoryHost(OldListHost, _olds);
         }
         else if (sender == ExpAprilFools && !_aprilPopulated)
         {
             _aprilPopulated = true;
-            PopulateCategoryHost(AprilFoolsListHost, FilterList(_aprilFools));
+            PopulateCategoryHost(AprilFoolsListHost, _aprilFools);
         }
     }
 
@@ -383,44 +346,44 @@ public partial class WizardPage : UserControl
         {
             host.Children.Add(new TextBlock
             {
-                Text = "暂无匹配版本",
+                Text = "暂无版本",
                 Style = (Style)FindResource("MutedText"),
                 Margin = new Thickness(8, 6, 8, 6)
             });
             return;
         }
 
-        foreach (var entry in entries)
+        int index = 0;
+        void Append()
         {
-            host.Children.Add(BuildVersionRow(entry));
+            if (entries != _releases && entries != _snapshots && entries != _olds && entries != _aprilFools) return;
+            int end = Math.Min(index + (index == 0 ? 24 : 56), entries.Count);
+            for (; index < end; index++)
+            {
+                var entry = entries[index];
+                var row = BuildVersionRow(entry);
+                if (entry.Id == _selectedMcVersion?.Id)
+                {
+                    SurfaceMotion.Card(row, true, plain: true);
+                    _versionRows[entry.Id].CheckIcon.Visibility = Visibility.Visible;
+                }
+                host.Children.Add(row);
+            }
+            if (index < entries.Count)
+                host.Dispatcher.InvokeAsync(Append, System.Windows.Threading.DispatcherPriority.Background);
         }
-        UpdateVersionRowSelectionVisuals();
+        Append();
     }
 
     private Border BuildVersionRow(CatalogEntry entry)
     {
         var row = new Border
         {
-            CornerRadius = new CornerRadius(7),
-            BorderThickness = new Thickness(1),
-            BorderBrush = Brushes.Transparent,
-            Padding = new Thickness(10, 7, 10, 7),
-            Margin = new Thickness(0, 0, 0, 3),
-            Background = Brushes.Transparent,
+            Style = (Style)FindResource("ListStandard"),
             Cursor = Cursors.Hand,
             Tag = entry
         };
-        row.MouseEnter += (_, _) =>
-        {
-            bool selected = _selectedMcVersion?.Id == entry.Id;
-            row.SetResourceReference(Border.BorderBrushProperty, selected ? "Msl.FocusBorder" : "Msl.TintBorder");
-        };
-        row.MouseLeave += (_, _) =>
-        {
-            bool selected = _selectedMcVersion?.Id == entry.Id;
-            if (selected) row.SetResourceReference(Border.BorderBrushProperty, "Msl.TintBorder");
-            else row.BorderBrush = Brushes.Transparent;
-        };
+
         row.MouseLeftButtonUp += (_, _) => OpenVersionStep2(entry);
 
         var grid = new Grid();
@@ -436,27 +399,12 @@ public partial class WizardPage : UserControl
             VersionCategory.AprilFools => "april_fools",
             _ => "old"
         };
-        var icon = StatusBadgeHelper.CreateVersionBlockIcon(catKey, 26);
-        icon.Margin = new Thickness(0, 0, 12, 0);
-        Grid.SetColumn(icon, 0);
+        var icon = StatusBadgeHelper.CreateVersionBlockIcon(catKey, (double)FindResource("ListStandardIcon"));
+        icon.Margin = (Thickness)FindResource("ListIconGap");
         grid.Children.Add(icon);
-
         var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        textStack.Children.Add(new TextBlock
-        {
-            Text = entry.Id,
-            FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"),
-            FontSize = 13,
-            FontWeight = FontWeights.Normal
-        });
-        textStack.Children.Add(new TextBlock
-        {
-            Text = entry.DateText,
-            FontSize = 12,
-            FontWeight = FontWeights.Normal,
-            Style = (Style)FindResource("MutedText"),
-            Margin = new Thickness(0, 1, 0, 0)
-        });
+        textStack.Children.Add(new TextBlock { Text = entry.Id, Style = (Style)FindResource("ListTitle") });
+        textStack.Children.Add(new TextBlock { Text = entry.DateText, Style = (Style)FindResource("ListSubtitle") });
         Grid.SetColumn(textStack, 1);
         grid.Children.Add(textStack);
 
@@ -477,6 +425,8 @@ public partial class WizardPage : UserControl
         grid.Children.Add(checkIcon);
 
         row.Child = grid;
+        SurfaceMotion.Card(row, false, plain: true);
+
         _versionRows[entry.Id] = (row, checkIcon, entry);
         return row;
     }
@@ -486,48 +436,16 @@ public partial class WizardPage : UserControl
         foreach (var (id, tuple) in _versionRows)
         {
             bool selected = _selectedMcVersion?.Id == id;
-            if (selected)
-            {
-                tuple.Row.SetResourceReference(Border.BackgroundProperty, "Msl.SelectedBg");
-                tuple.Row.SetResourceReference(Border.BorderBrushProperty, "Msl.TintBorder");
-                tuple.CheckIcon.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                tuple.Row.Background = Brushes.Transparent;
-                tuple.Row.BorderBrush = Brushes.Transparent;
-                tuple.CheckIcon.Visibility = Visibility.Collapsed;
-            }
+            SurfaceMotion.Card(tuple.Row, selected, plain: true);
+            tuple.CheckIcon.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
         }
 
         if (LatestReleaseBtn != null)
         {
             bool latestSelected = _releases.Count > 0 && _selectedMcVersion?.Id == _releases[0].Id;
-            if (latestSelected)
-            {
-                LatestReleaseBtn.SetResourceReference(Border.BackgroundProperty, "Msl.SelectedBg");
-                LatestReleaseBtn.SetResourceReference(Border.BorderBrushProperty, "Msl.TintBorder");
-                LatestCheckIcon.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                LatestReleaseBtn.Background = Brushes.Transparent;
-                LatestReleaseBtn.SetResourceReference(Border.BorderBrushProperty, "Msl.BorderSubtle");
-                LatestCheckIcon.Visibility = Visibility.Collapsed;
-            }
+            SurfaceMotion.Card(LatestReleaseBtn, latestSelected);
+            LatestCheckIcon.Visibility = latestSelected ? Visibility.Visible : Visibility.Collapsed;
         }
-    }
-
-    private void LatestRelease_MouseEnter(object sender, MouseEventArgs e)
-    {
-        bool latestSelected = _releases.Count > 0 && _selectedMcVersion?.Id == _releases[0].Id;
-        LatestReleaseBtn.SetResourceReference(Border.BorderBrushProperty, latestSelected ? "Msl.FocusBorder" : "Msl.TintBorder");
-    }
-
-    private void LatestRelease_MouseLeave(object sender, MouseEventArgs e)
-    {
-        bool latestSelected = _releases.Count > 0 && _selectedMcVersion?.Id == _releases[0].Id;
-        LatestReleaseBtn.SetResourceReference(Border.BorderBrushProperty, latestSelected ? "Msl.TintBorder" : "Msl.BorderSubtle");
     }
 
     private void LatestRelease_Click(object sender, MouseButtonEventArgs e)
@@ -568,6 +486,7 @@ public partial class WizardPage : UserControl
 
     private void OpenVersionStep2(CatalogEntry entry)
     {
+        _configuring = true;
         _selectedMcVersion = entry;
         UpdateVersionRowSelectionVisuals();
         SelectedMcVersionText.Text = entry.Id;
@@ -581,7 +500,7 @@ public partial class WizardPage : UserControl
         Step2VersionIcon.Content = StatusBadgeHelper.CreateVersionBlockIcon(catKey, 28);
         foreach (var kv in _coreCards)
         {
-            kv.Value.IconHost.Content = StatusBadgeHelper.CreateVersionBlockIcon(catKey, 24);
+            kv.Value.IconHost.Content = StatusBadgeHelper.CreateVersionBlockIcon(catKey, (double)FindResource("ListStandardIcon"));
         }
 
         // Default to Vanilla selected and immediately ready
@@ -597,14 +516,14 @@ public partial class WizardPage : UserControl
         UpdateSubmitState();
 
         _stepTransition?.Cancel();
-        _stepTransition = UiMotion.PlayHorizontalSlideTransition(Step1VersionsView, Step2ConfigView, forward: true);
-        Scroller.ScrollToVerticalOffset(0);
+        _stepTransition = UiMotion.PlayHorizontalSlideTransition(Step1VersionsView, Step2ConfigView, forward: true, swapped: () => Scroller.ScrollToVerticalOffset(0));
 
         _ = CheckCoresForVersionAsync(entry.Id);
     }
 
     private void BackToVersions_Click(object sender, RoutedEventArgs e)
     {
+        _configuring = false;
         _coreCheckSeq++;
         _stepTransition?.Cancel();
         _stepTransition = UiMotion.PlayHorizontalSlideTransition(Step2ConfigView, Step1VersionsView, forward: false);
@@ -628,9 +547,7 @@ public partial class WizardPage : UserControl
 
             var card = new Border
             {
-                Style = (Style)FindResource("MslCard"),
-                Padding = new Thickness(16, 12, 16, 12),
-                Margin = new Thickness(0, 0, 0, 8),
+                Style = (Style)FindResource("ListStandard"),
                 Cursor = Cursors.Hand
             };
 
@@ -646,17 +563,17 @@ public partial class WizardPage : UserControl
             };
             var iconHost = new ContentControl
             {
-                Width = 24,
-                Height = 24,
-                Margin = new Thickness(0, 0, 10, 0),
+                Width = (double)FindResource("ListStandardIcon"),
+                Height = (double)FindResource("ListStandardIcon"),
+                Margin = (Thickness)FindResource("ListIconGap"),
                 VerticalAlignment = VerticalAlignment.Center,
-                Content = StatusBadgeHelper.CreateVersionBlockIcon("release", 24)
+                Content = StatusBadgeHelper.CreateVersionBlockIcon("release", (double)FindResource("ListStandardIcon"))
             };
             var nameBlock = new TextBlock
             {
                 Text = title,
-                FontSize = 13,
-                FontWeight = FontWeights.SemiBold,
+                FontSize = (double)FindResource("ListTitleSize"),
+                FontWeight = FontWeights.Normal,
                 VerticalAlignment = VerticalAlignment.Center
             };
             titlePanel.Children.Add(iconHost);
@@ -677,8 +594,8 @@ public partial class WizardPage : UserControl
             {
                 Text = core == "vanilla" ? "✓" : ">",
                 Style = (Style)FindResource("MutedText"),
-                FontSize = 13,
-                FontWeight = FontWeights.SemiBold,
+                FontSize = (double)FindResource("ListTitleSize"),
+                FontWeight = FontWeights.Normal,
                 VerticalAlignment = VerticalAlignment.Center
             };
             Grid.SetColumn(arrowBlock, 2);
@@ -695,6 +612,7 @@ public partial class WizardPage : UserControl
     private async Task CheckCoresForVersionAsync(string mcVersion)
     {
         long seq = ++_coreCheckSeq;
+        long generation = _providerGeneration;
 
         foreach (var core in CoreOrder.Skip(1))
         {
@@ -721,10 +639,10 @@ public partial class WizardPage : UserControl
                             if (n != null) versions.Add(n.GetValue<string>());
                         }
                     }
-                    _providerCache[core] = versions;
+                    if (generation == _providerGeneration && seq == _coreCheckSeq) _providerCache[core] = versions;
                 }
 
-                if (seq != _coreCheckSeq || _selectedMcVersion?.Id != mcVersion) return;
+                if (generation != _providerGeneration || seq != _coreCheckSeq || _selectedMcVersion?.Id != mcVersion) return;
 
                 string? matchedSpec = MatchCoreVersionSpec(core, mcVersion, versions);
                 bool supported = matchedSpec != null;
@@ -746,7 +664,7 @@ public partial class WizardPage : UserControl
             }
             catch
             {
-                if (seq != _coreCheckSeq || _selectedMcVersion?.Id != mcVersion) return;
+                if (generation != _providerGeneration || seq != _coreCheckSeq || _selectedMcVersion?.Id != mcVersion) return;
                 var cur = _coreCards[core];
                 _coreCards[core] = (cur.Card, cur.IconHost, cur.StatusText, cur.ArrowText, null, false);
                 cur.Card.Opacity = 0.55;
@@ -822,8 +740,7 @@ public partial class WizardPage : UserControl
         {
             if (!_coreCards.TryGetValue(core, out var info)) continue;
             bool selected = _provider == core;
-            info.Card.SetResourceReference(Border.BackgroundProperty, selected ? "Msl.SelectedBg" : "Msl.CardBg");
-            info.Card.SetResourceReference(Border.BorderBrushProperty, selected ? "Msl.TintBorder" : "Msl.BorderSubtle");
+            SurfaceMotion.Card(info.Card, selected);
             if (core == "vanilla")
             {
                 info.StatusText.Text = selected ? "默认原版 · 已选择" : "点击切回原版";
