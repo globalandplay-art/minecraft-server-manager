@@ -27,8 +27,15 @@ $env:JAVA_HOME=''
 $env:DOTNET_ROOT=''
 $env:PATH="$env:SystemRoot\System32;$env:SystemRoot"
 function Invoke-Setup([string]$File,[string]$Arguments) {
+    $since=Get-Date
     $proc=Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -WindowStyle Hidden
-    if (!$proc.WaitForExit(180000) -or $proc.ExitCode) {throw "Setup failed $File $($proc.ExitCode)"}
+    if (!$proc.WaitForExit(180000) -or $proc.ExitCode) {
+        foreach ($log in (Get-ChildItem $env:TEMP -File -Filter '*.tmp' | Where-Object { $_.LastWriteTime -ge $since -and $_.Length -lt 2048 })) {
+            $line=Get-Content -LiteralPath $log.FullName -First 1 -ErrorAction SilentlyContinue
+            if ($line -like 'MSL-Setup:*') {Write-Host $line}
+        }
+        throw "Setup failed $File $($proc.ExitCode)"
+    }
 }
 foreach ($dir in "$env:LOCALAPPDATA\Programs\MSL","$base\中文 MSL (é)") {
     $params = if ($dir -like "$base*") {"/S /D=$dir"} else {'/S'}

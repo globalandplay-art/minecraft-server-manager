@@ -66,7 +66,11 @@ FunctionEnd
     FileClose $1
   notify:
     DetailPrint "$2"
-    MessageBox MB_ICONSTOP "$2" /SD IDOK
+    GetTempFileName $4 "$TEMP"
+    FileOpen $5 "$4" w
+    FileWriteUTF16LE /BOM $5 "MSL-Setup: $2"
+    FileClose $5
+    MessageBox MB_ICONSTOP "$2$\r$\n日志：$4" /SD IDOK
     SetErrorLevel 1
     Abort
   success:

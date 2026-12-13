@@ -104,7 +104,7 @@ internal static class Program
         if (isolated) return;
         phase = "当前用户没有安装登记权限";
         using var registration = Registry.CurrentUser.OpenSubKey(Reg);
-        using var writable = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall",true);
+        using var writable = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall",true);
         Require(writable != null);
         phase = "已有安装，请使用原安装路径";
         if (registration?.GetValue("InstallLocation") is string location)
@@ -323,9 +323,9 @@ internal static class Program
             Execute(args[2],args[0]=="remove",args[3]);
             return 0;
         }
-        catch
+        catch (Exception error)
         {
-            try { File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"error.txt"),phase,Encoding.Unicode); } catch { }
+            try { File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"error.txt"),phase + " (" + error.GetType().Name + ")",Encoding.Unicode); } catch { }
             return 1;
         }
     }
