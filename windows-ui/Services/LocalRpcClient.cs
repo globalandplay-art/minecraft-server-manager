@@ -137,7 +137,8 @@ public sealed class LocalRpcClient : IRpcClient
             WorkingDirectory = Path.GetDirectoryName(jar) ?? AppContext.BaseDirectory
         };
         psi.ArgumentList.Add("-jar");
-        psi.ArgumentList.Add(jar);
+        // WorkingDirectory is the JAR directory. Avoid passing a non-ACP installation path to java.exe.
+        psi.ArgumentList.Add(Path.GetFileName(jar));
         psi.ArgumentList.Add("--data");
         psi.ArgumentList.Add(_dataDir);
         psi.ArgumentList.Add("daemon");

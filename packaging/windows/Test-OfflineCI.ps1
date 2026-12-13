@@ -45,7 +45,10 @@ foreach ($dir in "$env:LOCALAPPDATA\Programs\MSL","$base\中文 MSL (é)") {
         "PASS NSIS $dir installation $pass"
     }
     Set-Content "$dir\runtime\user.txt" 'keep'
-    Invoke-Setup "$dir\Uninstall.exe" "/S _?=$dir"
+    Invoke-Setup "$dir\Uninstall.exe" "/S"
+    $deadline = (Get-Date).AddSeconds(90)
+    while (((Test-Path $reg) -or (Test-Path "$dir\Uninstall.exe")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+    if (Test-Path "$dir\Uninstall.exe") {throw 'Uninstaller left behind'}
     if ((Test-Path $reg) -or (Test-Path $desk) -or (Test-Path $menu) -or (Test-Path "$dir\MSL.jar")) {throw 'Uninstall incomplete'}
     if ((Get-Content "$dir\runtime\user.txt") -ne 'keep' -or (Get-Content "$data\level.dat") -ne 'keep'){throw 'Data loss'}
     "PASS NSIS uninstall and preservation $dir"

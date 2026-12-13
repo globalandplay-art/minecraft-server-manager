@@ -20,6 +20,16 @@ function Invoke-TransactionCase($label,$mode,$expect,$index=$manifest) {
     if(!$p.WaitForExit(120000)){throw "Timeout $label"}
     if ($p.ExitCode -ne $expect) {
         if(Test-Path "$dir/error.txt"){Get-Content "$dir/error.txt"}
+        if ($label -eq 'fresh') {
+            $probe = "$test\诊断 MSL (é)"
+            Copy-Item $source $probe -Recurse
+            Push-Location $probe
+            try {
+                & '.\runtime\bin\java.exe' -version
+                & '.\runtime\bin\java.exe' -jar MSL.jar --help | Select-Object -First 2
+                Get-ChildItem "$env:TEMP\MSL-probe-*\daemon.log" -ErrorAction SilentlyContinue | ForEach-Object {Get-Content $_.FullName -Tail 5}
+            } finally {Pop-Location}
+        }
         throw "$label returned $($p.ExitCode)"
     }
     "PASS $label"
