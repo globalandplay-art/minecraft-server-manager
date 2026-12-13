@@ -45,11 +45,15 @@ foreach ($dir in "$env:LOCALAPPDATA\Programs\MSL","$base\中文 MSL (é)") {
         foreach ($item in $desk,$menu,"$dir\Uninstall.exe","$dir\MSL.Desktop.exe") {
             if (!(Test-Path -LiteralPath $item)){throw "Missing $item"}
         }
-        foreach ($line in Get-Content "$setup.files.tsv") {
+        $original = @(Get-Content "$setup.files.tsv")
+        $installed = @(Get-Content -LiteralPath "$dir\MSL.files")
+        if ($installed.Count -ne $original.Count + 1 -or ($installed[0..($original.Count-1)] -join "`n") -cne ($original -join "`n")) {throw 'Manifest changed during extraction'}
+        if ($installed[-1] -cne "$((Get-FileHash -LiteralPath "$dir\Uninstall.exe").Hash)`t$((Get-Item -LiteralPath "$dir\Uninstall.exe").Length)`tUninstall.exe") {throw 'Uninstaller receipt mismatch'}
+        foreach ($line in $original) {
             $hash,$size,$file=$line -split "\t"
-            if ((Get-FileHash -LiteralPath "$dir\$file").Hash -ne $hash){throw "Installed file mismatch $file"}
+            if ((Get-FileHash -LiteralPath "$dir\$file").Hash -ne $hash -or (Get-Item -LiteralPath "$dir\$file").Length -ne [long]$size){throw "Installed file mismatch $file"}
         }
-        "PASS NSIS $dir installation $pass"
+        "PASS NSIS $dir installation $pass ($($original.Count) original paths, sizes and SHA256 + generated uninstaller)"
     }
     Set-Content "$dir\runtime\user.txt" 'keep'
     Invoke-Setup "$dir\Uninstall.exe" "/S"

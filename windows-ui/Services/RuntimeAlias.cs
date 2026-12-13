@@ -54,8 +54,11 @@ internal sealed class RuntimeAlias : IDisposable
         try
         {
             if (IsOurs()) Directory.Delete(link, recursive:false);
-            Directory.Delete(parent, recursive:false);
         }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        // ResolveLinkTarget can throw when mklink failed. Only remove an empty parent.
+        try { Directory.Delete(parent, recursive:false); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }

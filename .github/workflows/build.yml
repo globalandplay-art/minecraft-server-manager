@@ -41,6 +41,8 @@ jobs:
                       el = tc.find(tag)
                       if el is not None:
                           print(f"FAILED: {tc.attrib.get('classname')}.{tc.attrib.get('name')}: {el.attrib.get('message')}")
+                          if tc.attrib.get("name", "").startswith("repro2_deleteAfterUnprotectedCheck"):
+                              print(root.findtext("system-err", ""))
                           if el.text:
                               print(el.text.strip())
           PY
@@ -59,6 +61,7 @@ jobs:
                   $node = if ($tc.failure) { $tc.failure } else { $tc.error }
                   Write-Host "FAILED: $($tc.classname).$($tc.name): $($node.message)"
                   Write-Host $node.'#text'
+                  if ($tc.name -like 'repro2_deleteAfterUnprotectedCheck*') { Write-Host $x.testsuite.'system-err'.InnerText }
                 }
               }
             }
