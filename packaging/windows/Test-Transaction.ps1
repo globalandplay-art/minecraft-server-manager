@@ -16,6 +16,7 @@ $env:DOTNET_ROOT=''
 function Invoke-TransactionCase($label,$mode,$expect,$index=$manifest) {
     [IO.File]::WriteAllText("$source/MSL.files",$index)
     $sum=(Get-FileHash "$source/MSL.files").Hash
+    $before=@(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'msl-jre-*' | ForEach-Object FullName)
     $p=Start-Process $exe -ArgumentList "$mode ""$dest"" ""$source"" $sum isolated" -WindowStyle Hidden -PassThru
     if(!$p.WaitForExit(120000)){throw "Timeout $label"}
     if ($p.ExitCode -ne $expect) {
@@ -32,6 +33,9 @@ function Invoke-TransactionCase($label,$mode,$expect,$index=$manifest) {
         }
         throw "$label returned $($p.ExitCode)"
     }
+    if (Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'msl-jre-*' | Where-Object FullName -notin $before) { throw 'Runtime alias leaked' }
+    if ($label -eq 'rollback' -and (Get-Content "$dir/error.txt" -Raw) -notmatch '启动验证失败') { throw 'Rollback did not reach startup probe' }
+    if ($label -eq 'checksum' -and (Get-Content "$dir/error.txt" -Raw) -notmatch '06 SHA256 MSL.jar expected=.*actual=') { throw 'Missing digest diagnostic' }
     "PASS $label"
 }
 "Testing $dest"
@@ -44,7 +48,7 @@ try { Invoke-TransactionCase locked install 1 } finally {$handle.Dispose()}
 $jar="$source/MSL.jar"
 [IO.File]::WriteAllText($jar,'bad jar')
 Invoke-TransactionCase checksum install 1
-$broken=$manifest.Replace($hash,(Get-FileHash $jar).Hash)
+$broken=$manifest.Replace("$hash`t$((Get-Item "$dest/MSL.jar").Length)`tMSL.jar","$((Get-FileHash $jar).Hash)`t$((Get-Item $jar).Length)`tMSL.jar")
 Invoke-TransactionCase rollback install 1 $broken
 if ((Get-FileHash "$dest/MSL.jar").Hash -ne $hash -or (Test-Path "$dest.msl-transaction")) {throw 'Rollback incomplete'}
 Copy-Item "$dir/payload/MSL.jar" $source -Force

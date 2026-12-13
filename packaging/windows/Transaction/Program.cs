@@ -43,20 +43,27 @@ internal static class Program
         return path;
     }
 
-    static Dictionary<string,string> Read(string file)
+    static Dictionary<string,string> Read(string file, Dictionary<string,long>? sizes = null)
     {
         var result = new Dictionary<string,string>(Win);
+        var stage = phase;
+        int row = 0;
         foreach (var line in File.ReadLines(file))
         {
+            phase = $"{stage} row={++row}";
             var fields = line.Split('\t');
             Require(fields.Length == 3 && Regex.IsMatch(fields[0], "^[A-F0-9]{64}$"));
             var name = fields[2].Replace('/', '\\');
+            phase += " " + new string(name.Take(200).Where(c => !char.IsControl(c)).ToArray());
+            Require(long.TryParse(fields[1],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out long size));
+            sizes?.Add(name,size);
             Require(name is "MSL.Desktop.exe" or "MSL.jar" or "msl.cmd" or "trust.json" or "trust.json.sig"
                 or "Uninstall.exe" or "MSL.version" or Index || name.StartsWith("runtime\\") || name.StartsWith("licenses\\"));
             Require(name.Split('\\').All(p => p.Length > 0 && !p.EndsWith('.') && !p.EndsWith(' ')
                 && p.IndexOfAny(Path.GetInvalidFileNameChars()) < 0));
             result.Add(name, fields[0]);
         }
+        phase = stage;
         return result;
     }
 
@@ -220,15 +227,71 @@ internal static class Program
         var next = new Dictionary<string,string>(Win);
         if (!uninstall)
         {
-            phase = "安装包文件校验失败";
+            phase = "01 安装源路径";
+            Require(Path.IsPathFullyQualified(source));
+            Safe(source);
+            // NSIS may pass TEMP using a DOS short name. Compare canonical paths on both sides.
+            source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
+            Safe(source);
+            Require(Directory.Exists(source) && !Inside(root,source) && !Inside(source,root));
+            phase = "02 MSL.files 缺失";
             var manifest = At(source,Index);
-            Require(Hash(manifest)==expected);
-            next = Read(manifest);
-            Require(next.ContainsKey("MSL.Desktop.exe") && next.ContainsKey("MSL.jar") && next.ContainsKey(@"runtime\bin\java.exe"));
-            foreach (var (name,digest) in next) Require(Hash(At(source,name))==digest);
+            Require(File.Exists(manifest));
+            phase = "03 MSL.files SHA256";
+            var actual = Hash(manifest);
+            if (actual != expected) {
+                phase += $" expected={expected} actual={actual}";
+                throw new InvalidDataException();
+            }
+            phase = "04 MSL.files 解析";
+            var sizes = new Dictionary<string,long>(Win);
+            next = Read(manifest,sizes);
+            Require(!next.ContainsKey(Index) && !next.ContainsKey("Uninstall.exe"));
+            foreach (var name in new[]{"MSL.Desktop.exe","MSL.jar",@"runtime\bin\java.exe","trust.json","trust.json.sig","MSL.version"})
+            {
+                phase = "05 必要文件 " + name;
+                Require(next.ContainsKey(name) && File.Exists(At(source,name)));
+            }
+            // Walk actual NSIS output without following junctions. The compiled digest
+            // binds this comparison to the original build payload, before augmentation.
+            var seen = new HashSet<string>(Win);
+            var dirs = new Stack<string>();
+            dirs.Push(source);
+            while (dirs.TryPop(out var dir))
+            {
+                foreach (var path in Directory.EnumerateFileSystemEntries(dir))
+                {
+                    var name = Path.GetRelativePath(source,path);
+                    phase = "06 解压路径 " + name;
+                    Safe(path);
+                    if (Directory.Exists(path)) { dirs.Push(path); continue; }
+                    if (name is Index or "Uninstall.exe") continue;
+                    phase = "06 多余或重复文件 " + name;
+                    Require(seen.Add(name) && next.ContainsKey(name));
+                    phase = "06 SHA256 " + name;
+                    var length = new FileInfo(path).Length;
+                    actual = Hash(path);
+                    if (actual != next[name] || length != sizes[name]) {
+                        phase += $" expected={next[name]}/{sizes[name]} actual={actual}/{length}";
+                        throw new InvalidDataException();
+                    }
+                }
+            }
+            foreach (var name in next.Keys) {
+                phase = "06 缺少文件 " + name;
+                Require(seen.Contains(name));
+            }
+            phase = "07 Uninstall.exe";
             var un = At(source,"Uninstall.exe");
-            File.AppendAllText(manifest,Hash(un)+"\t"+new FileInfo(un).Length+"\tUninstall.exe\n");
-            next = Read(manifest);
+            using (var stream = File.OpenRead(un))
+                Require(stream.Length > 0 && (isolated || (stream.ReadByte() == 'M' && stream.ReadByte() == 'Z')));
+            phase = "08 追加并重新解析 MSL.files";
+            var unHash = Hash(un);
+            File.AppendAllText(manifest,unHash+"\t"+new FileInfo(un).Length+"\tUninstall.exe\n");
+            var updated = Read(manifest);
+            Require(updated.Count == next.Count+1 && updated["Uninstall.exe"] == unHash &&
+                next.All(pair => updated.TryGetValue(pair.Key,out var hash) && hash == pair.Value));
+            next = updated;
             next.Add(Index,Hash(manifest));
         }
 
@@ -236,11 +299,12 @@ internal static class Program
         phase = "文件正被占用或已修改，请退出程序并检查安装目录";
         foreach (var name in files.ToArray())
         {
+            phase = "09 目标路径和所有权 " + name;
             var dest=At(root,name);
             Require(!Directory.Exists(dest));
             if (!File.Exists(dest)) continue;
             Require(previous.TryGetValue(name,out var digest));
-            phase = "文件占用或已修改：" + name;
+            phase = "09 文件占用或已修改：" + name;
             CheckLock(dest);
             if (Hash(dest)!=digest)
             {
