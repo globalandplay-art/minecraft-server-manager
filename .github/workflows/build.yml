@@ -93,7 +93,8 @@ jobs:
       - name: Verify packaged CLI and local daemon
         shell: pwsh
         run: |
-          $data = Join-Path $env:RUNNER_TEMP ("MSL 测试 " + [Guid]::NewGuid())
+          $prefix = if ($IsWindows) { "MSL Tést " } else { "MSL 测试 " }
+          $data = Join-Path $env:RUNNER_TEMP ($prefix + [Guid]::NewGuid())
           java -jar app/build/libs/MSL.jar --help
           if ($LASTEXITCODE -ne 0) { throw "CLI help failed" }
           try {
