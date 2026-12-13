@@ -1,0 +1,20 @@
+{
+    "schemaVersion":  1,
+    "product":  "msl",
+    "trustVersion":  1,
+    "rootKeyId":  "root-v1",
+    "publishedAt":  "2026-12-13T08:32:15Z",
+    "expiresAt":  "2027-12-13T08:32:15Z",
+    "authorizedKeys":  [
+                           {
+                               "keyId":  "production-v1",
+                               "environment":  "production",
+                               "publicKeyPem":  "-----BEGIN PUBLIC KEY-----\r\nMCowBQYDK2VwAyEATtlObJRBCu6MaYHCyBx+8lr/Ts5gWPA7OOiM+IgqxHc=\r\n-----END PUBLIC KEY-----",
+                               "notBefore":  "2026-12-13T08:27:15Z",
+                               "notAfter":  "2027-12-13T08:32:15Z"
+                           }
+                       ],
+    "revokedKeyIds":  [
+
+                      ]
+}

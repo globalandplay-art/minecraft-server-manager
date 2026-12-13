@@ -21,9 +21,19 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - if: runner.os == 'Linux'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - if: runner.os == 'Linux'
         run: ./gradlew --no-daemon clean build
       - if: runner.os == 'Windows'
         run: .\gradlew.bat --no-daemon clean build
+      - name: Run Ed25519 update security tests and verify trust metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet run --project windows-ui/Msl.Updater.Security.Tests/Msl.Updater.Security.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw "Msl.Updater.Security.Tests failed" }
       - name: Build and verify Windows WPF desktop AcceptanceSuite
         if: runner.os == 'Windows'
         shell: pwsh

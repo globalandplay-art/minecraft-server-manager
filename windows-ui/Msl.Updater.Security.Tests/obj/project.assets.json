@@ -1,0 +1,130 @@
+{
+  "version": 3,
+  "targets": {
+    "net8.0": {
+      "BouncyCastle.Cryptography/2.5.1": {
+        "type": "package",
+        "compile": {
+          "lib/net6.0/BouncyCastle.Cryptography.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net6.0/BouncyCastle.Cryptography.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "Msl.Updater.Security/1.0.0": {
+        "type": "project",
+        "framework": ".NETCoreApp,Version=v8.0",
+        "dependencies": {
+          "BouncyCastle.Cryptography": "[2.5.1]"
+        },
+        "compile": {
+          "bin/placeholder/Msl.Updater.Security.dll": {}
+        },
+        "runtime": {
+          "bin/placeholder/Msl.Updater.Security.dll": {}
+        }
+      }
+    }
+  },
+  "libraries": {
+    "BouncyCastle.Cryptography/2.5.1": {
+      "sha512": "zy8TMeTP+1FH2NrLaNZtdRbBdq7u5MI+NFZQOBSM69u5RFkciinwzV2eveY6Kjf5MzgsYvvl6kTStsj3JrXqkg==",
+      "type": "package",
+      "path": "bouncycastle.cryptography/2.5.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "bouncycastle.cryptography.2.5.1.nupkg.sha512",
+        "bouncycastle.cryptography.nuspec",
+        "lib/net461/BouncyCastle.Cryptography.dll",
+        "lib/net461/BouncyCastle.Cryptography.xml",
+        "lib/net6.0/BouncyCastle.Cryptography.dll",
+        "lib/net6.0/BouncyCastle.Cryptography.xml",
+        "lib/netstandard2.0/BouncyCastle.Cryptography.dll",
+        "lib/netstandard2.0/BouncyCastle.Cryptography.xml",
+        "packageIcon.png"
+      ]
+    },
+    "Msl.Updater.Security/1.0.0": {
+      "type": "project",
+      "path": "../Msl.Updater.Security/Msl.Updater.Security.csproj",
+      "msbuildProject": "../Msl.Updater.Security/Msl.Updater.Security.csproj"
+    }
+  },
+  "projectFileDependencyGroups": {
+    "net8.0": [
+      "Msl.Updater.Security >= 1.0.0"
+    ]
+  },
+  "packageFolders": {
+    "C:\\Users\\29104\\.gemini\\antigravity\\brain\\4c5fd447-1fbf-4dc0-898f-a7ba01d77bbe\\scratch\\nuget": {}
+  },
+  "project": {
+    "version": "1.0.0",
+    "restore": {
+      "projectUniqueName": "D:\\MSL\\minecraft-server-manager-msl-release\\windows-ui\\Msl.Updater.Security.Tests\\Msl.Updater.Security.Tests.csproj",
+      "projectName": "Msl.Updater.Security.Tests",
+      "projectPath": "D:\\MSL\\minecraft-server-manager-msl-release\\windows-ui\\Msl.Updater.Security.Tests\\Msl.Updater.Security.Tests.csproj",
+      "packagesPath": "C:\\Users\\29104\\.gemini\\antigravity\\brain\\4c5fd447-1fbf-4dc0-898f-a7ba01d77bbe\\scratch\\nuget",
+      "outputPath": "D:\\MSL\\minecraft-server-manager-msl-release\\windows-ui\\Msl.Updater.Security.Tests\\obj\\",
+      "projectStyle": "PackageReference",
+      "configFilePaths": [
+        "C:\\Users\\29104\\.gemini\\antigravity\\brain\\4c5fd447-1fbf-4dc0-898f-a7ba01d77bbe\\scratch\\appdata\\NuGet\\NuGet.Config"
+      ],
+      "originalTargetFrameworks": [
+        "net8.0"
+      ],
+      "sources": {
+        "https://api.nuget.org/v3/index.json": {}
+      },
+      "frameworks": {
+        "net8.0": {
+          "targetAlias": "net8.0",
+          "projectReferences": {
+            "D:\\MSL\\minecraft-server-manager-msl-release\\windows-ui\\Msl.Updater.Security\\Msl.Updater.Security.csproj": {
+              "projectPath": "D:\\MSL\\minecraft-server-manager-msl-release\\windows-ui\\Msl.Updater.Security\\Msl.Updater.Security.csproj"
+            }
+          }
+        }
+      },
+      "warningProperties": {
+        "warnAsError": [
+          "NU1605"
+        ]
+      },
+      "restoreAuditProperties": {
+        "enableAudit": "true",
+        "auditLevel": "low",
+        "auditMode": "direct"
+      }
+    },
+    "frameworks": {
+      "net8.0": {
+        "targetAlias": "net8.0",
+        "imports": [
+          "net461",
+          "net462",
+          "net47",
+          "net471",
+          "net472",
+          "net48",
+          "net481"
+        ],
+        "assetTargetFallback": true,
+        "warn": true,
+        "frameworkReferences": {
+          "Microsoft.NETCore.App": {
+            "privateAssets": "all"
+          }
+        },
+        "runtimeIdentifierGraphPath": "C:\\Users\\29104\\.gemini\\antigravity\\brain\\4c5fd447-1fbf-4dc0-898f-a7ba01d77bbe\\scratch\\dotnet\\sdk\\8.0.428/PortableRuntimeIdentifierGraph.json"
+      }
+    }
+  }
+}

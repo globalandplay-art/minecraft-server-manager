@@ -9,3 +9,5 @@ UI 和 CLI 不直接控制 Minecraft PID。Supervisor 持有所创建进程的 s
 备份与恢复采用可信历史世界正向授权登记表（`trusted-worlds.json`）、内容 SHA-256 指纹校验、TOCTOU 隔离暂存归档复制、ZIP 全条目（含目录）与实时压缩比炸弹限制、符号链接/Windows NTFS 联接点阻断以及事务回滚日志校验；Daemon 安全退出会按序停服、停止接收新修改请求、清理排队任务并等待运行中任务回滚释放完成。
 
 受管公网穿透需绑定当前实例回环端口并显式确认。SakuraFrp 凭据使用本地加密凭据库保管，未签名 Windows 构建产物显式标记为未签名。
+
+软件更新采用独立的 Ed25519 签名与 SHA-256 完整性校验体系（离线根密钥 `root-v1` 签发 `trust.json` 授权正式发布密钥 `production-v1`，与开发密钥 `development-v1` 严格隔离；客户端先验签原始字节再解析 JSON，支持密钥轮换、撤销、有效期与防降级校验）。Ed25519 不等同于 Windows Authenticode 代码签名，不能消除 SmartScreen 提示；详见 `docs/UPDATE-SIGNING.md`。

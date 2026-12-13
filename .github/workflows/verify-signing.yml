@@ -1,0 +1,155 @@
+name: Verify Cloud Ed25519 Signing (Dry Run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Test version label (e.g. 2026-12-13_16-45)'
+        required: false
+        default: '2026-12-13_16-45'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-dry-run:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      test_version: ${{ steps.prep.outputs.test_version }}
+      source_sha: ${{ steps.prep.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build JAR and run Ed25519 security suites
+        run: |
+          ./gradlew --no-daemon :core:test :app:fatJar
+          dotnet run --project windows-ui/Msl.Updater.Security.Tests/Msl.Updater.Security.Tests.csproj -c Release
+
+      - name: Prepare dry-run unsigned bundle
+        id: prep
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${{ inputs.version }}"
+          [[ "$ver" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?|[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}(-[0-9]{2})?)$ ]]
+          mkdir -p dry-run-assets
+          cp app/build/libs/MSL.jar dry-run-assets/
+          cp trust-out/trust.json dry-run-assets/trust.json
+          cp trust-out/trust.json.sig dry-run-assets/trust.json.sig
+          zip -j dry-run-assets/MSL-DryRun-Test-Only.zip dry-run-assets/MSL.jar
+          rm -f dry-run-assets/MSL.jar
+          echo "test_version=$ver" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msl-signing-dry-run-unsigned
+          path: dry-run-assets/
+
+  sign-dry-run:
+    needs: build-dry-run
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-dry-run.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: msl-signing-dry-run-unsigned
+          path: dry-run-assets
+
+      - name: Sign dry-run update.json and verify root trust chain
+        env:
+          TEST_VERSION: ${{ needs.build-dry-run.outputs.test_version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          MSL_ED25519_PROD_KEY_PEM: ${{ secrets.MSL_ED25519_PROD_KEY_PEM }}
+          MSL_ED25519_PROD_KEY_PASSPHRASE: ${{ secrets.MSL_ED25519_PROD_KEY_PASSPHRASE }}
+          MSL_ED25519_PROD_KEY_ID: ${{ vars.MSL_ED25519_PROD_KEY_ID || 'production-v1' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${MSL_ED25519_PROD_KEY_PEM:-}" ]]; then
+            echo "Missing MSL_ED25519_PROD_KEY_PEM in environment 'release-signing'" >&2
+            exit 1
+          fi
+          zip_file="dry-run-assets/MSL-DryRun-Test-Only.zip"
+          zip_size=$(stat -c%s "$zip_file")
+          zip_sha=$(sha256sum "$zip_file" | awk '{print $1}')
+          pub_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          exp_at=$(date -u -d "+10 minutes" +"%Y-%m-%dT%H:%M:%SZ")
+          cat > dry-run-assets/update.json <<EOF
+          {
+            "schemaVersion": 1,
+            "product": "msl",
+            "channel": "beta",
+            "version": "${TEST_VERSION}",
+            "buildNumber": ${BUILD_NUMBER},
+            "publishedAt": "${pub_at}",
+            "expiresAt": "${exp_at}",
+            "keyId": "${MSL_ED25519_PROD_KEY_ID}",
+            "platform": "windows",
+            "arch": "x64",
+            "fileName": "MSL-DryRun-Test-Only.zip",
+            "fileSize": ${zip_size},
+            "sha256": "${zip_sha}"
+          }
+          EOF
+          key_tmp=$(mktemp)
+          derived_pub=$(mktemp)
+          auth_pub=$(mktemp)
+          trap 'shred -u "$key_tmp" "$derived_pub" "$auth_pub" 2>/dev/null || rm -f "$key_tmp" "$derived_pub" "$auth_pub"' EXIT
+          printf '%s\n' "$MSL_ED25519_PROD_KEY_PEM" > "$key_tmp"
+          chmod 600 "$key_tmp"
+          pass_args=()
+          if grep -q "BEGIN ENCRYPTED PRIVATE KEY" "$key_tmp"; then
+            if [[ -z "${MSL_ED25519_PROD_KEY_PASSPHRASE:-}" ]]; then
+              echo "Encrypted PKCS#8 key requires MSL_ED25519_PROD_KEY_PASSPHRASE" >&2
+              exit 1
+            fi
+            pass_args=(-passin env:MSL_ED25519_PROD_KEY_PASSPHRASE)
+          fi
+          openssl pkeyutl -sign -inkey "$key_tmp" "${pass_args[@]}" -rawin -in dry-run-assets/update.json -out dry-run-assets/update.json.sig
+          openssl pkey -in "$key_tmp" "${pass_args[@]}" -pubout -out "$derived_pub"
+          python3 - "$MSL_ED25519_PROD_KEY_ID" "$auth_pub" <<'PY'
+          import json, sys
+          key_id, out_path = sys.argv[1], sys.argv[2]
+          with open("dry-run-assets/trust.json", "r", encoding="utf-8") as f:
+              trust = json.load(f)
+          for ak in trust.get("authorizedKeys", []):
+              if ak.get("keyId") == key_id and ak.get("environment") == "production":
+                  with open(out_path, "w", encoding="utf-8") as o:
+                      o.write(ak["publicKeyPem"].replace("\r\n", "\n").strip() + "\n")
+                  sys.exit(0)
+          raise SystemExit(f"Key {key_id} not authorized in trust.json")
+          PY
+          diff -u <(tr -d '\r' < "$derived_pub") <(tr -d '\r' < "$auth_pub")
+          dotnet run --project windows-ui/Msl.Updater.Security.Tests/Msl.Updater.Security.Tests.csproj -c Release -- --verify-bundle dry-run-assets beta windows x64 1
+          if grep -rnE "BEGIN (ENCRYPTED )?PRIVATE KEY" dry-run-assets/; then
+            echo "Private key material leaked into artifacts!" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msl-signing-dry-run-signed
+          path: dry-run-assets/
