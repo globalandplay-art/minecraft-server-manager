@@ -102,23 +102,91 @@ jobs:
           MSL_ED25519_PROD_KEY_PASSPHRASE: ${{ secrets.MSL_ED25519_PROD_KEY_PASSPHRASE }}
         run: |
           set +x
-          set -euo pipefail
           umask 077
           ulimit -c 0
-          pem="$MSL_ED25519_PROD_KEY_PEM"
-          pass="$MSL_ED25519_PROD_KEY_PASSPHRASE"
-          unset MSL_ED25519_PROD_KEY_PEM MSL_ED25519_PROD_KEY_PASSPHRASE
-          [[ "$pem" == '-----BEGIN ENCRYPTED PRIVATE KEY-----'* && -n "$pass" ]]
-          key=$(mktemp /dev/shm/msl.XXXXXXXXXX)
-          trap 'rm -f -- "$key"' EXIT
-          trap 'exit 1' HUP INT TERM
-          printf '%s\n' "$pem" > "$key"
-          unset pem
-          openssl pkey -in "$key" -passin fd:3 -pubout -outform DER -out derived.der 3<<<"$pass"
-          cmp -s expected.der derived.der
-          openssl pkeyutl -sign -rawin -inkey "$key" -passin fd:3 -in message -out signature 3<<<"$pass"
-          unset pass
-          rm -f -- "$key"
+          exec python3 -I - <<'SIGNER'
+          import base64, hmac, os, re, signal, stat, subprocess, tempfile
+          from pathlib import Path
+
+          os.umask(0o077)
+          pem = os.environb.pop(b'MSL_ED25519_PROD_KEY_PEM', b'')
+          password = os.environb.pop(b'MSL_ED25519_PROD_KEY_PASSPHRASE', b'')
+          key = None
+          failed = False
+          stage = '01 secrets'
+          reason = 'missing encrypted key or password'
+
+          def check(ok):
+              if not ok:
+                  raise ValueError()
+              print('PASS ' + stage, flush=True)
+
+          def interrupt(*_):
+              raise InterruptedError()
+
+          def openssl(*args):
+              # No inherited credentials, shell arguments containing secrets, or diagnostic output.
+              return subprocess.run(['/usr/bin/openssl', *args, '-passin', 'stdin'],
+                  input=password + b'\n', stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                  env={'LC_ALL': 'C'}, pass_fds=(key.fileno(),), timeout=20, check=True).stdout
+
+          try:
+              for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                  signal.signal(sig, interrupt)
+              check(pem and password)
+              stage = '02 text compatibility'
+              reason = 'password contains a line break or exceeds OpenSSL input limit; preserve spaces but remove accidental newlines'
+              pem = pem.strip().removeprefix(b'\xef\xbb\xbf').strip().replace(b'\r\n', b'\n')
+              check(not re.search(rb'[\r\n]', password) and len(password) <= 1022)
+              stage = '03 encrypted PKCS8 PEM'
+              reason = 'expected one encrypted PKCS8 PEM with real line breaks and valid base64; check encoding and delimiters'
+              match = re.fullmatch(rb'-----BEGIN ENCRYPTED PRIVATE KEY-----[ \t]*\n([A-Za-z0-9+/= \t\n]+)\n[ \t]*-----END ENCRYPTED PRIVATE KEY-----', pem)
+              if not match:
+                  raise ValueError()
+              body = b''.join(match[1].split())
+              der = base64.b64decode(body, validate=True)
+              check(der.startswith(b'\x30') and base64.b64encode(der) == body)
+              pem = b'-----BEGIN ENCRYPTED PRIVATE KEY-----\n' + b'\n'.join(body[i:i+64] for i in range(0,len(body),64)) + b'\n' + b'-----END ENCRYPTED PRIVATE KEY-----\n'
+              stage = '04 anonymous key file'
+              reason = 'cannot write an unlinked owner-only 0600 regular file in /dev/shm'
+              key = tempfile.TemporaryFile(dir='/dev/shm')
+              key.write(pem)
+              key.flush()
+              info = os.fstat(key.fileno())
+              path = '/proc/self/fd/' + str(key.fileno())
+              check(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+                    and info.st_uid == os.getuid() and info.st_nlink == 0 and info.st_size == len(pem))
+              stage = '05 OpenSSL decryption'
+              reason = 'PKCS8 decryption or private key validation failed; check password, key integrity and supported cipher'
+              openssl('pkey', '-in', path, '-noout', '-check')
+              check(True)
+              stage = '06 Ed25519 SPKI export'
+              reason = 'public export failed or key is not Ed25519'
+              public = openssl('pkey', '-in', path, '-pubout', '-outform', 'DER')
+              check(len(public) == 44 and public.startswith(bytes.fromhex('302a300506032b6570032100')))
+              stage = '07 root-authorized SPKI'
+              reason = 'derived SPKI does not match the authorized production key; check the key pair and key ID'
+              check(hmac.compare_digest(public, Path('expected.der').read_bytes()))
+              stage = '08 Ed25519 signature'
+              reason = 'OpenSSL signing failed, invalid signature length or output error'
+              signature = openssl('pkeyutl', '-sign', '-rawin', '-inkey', path, '-in', 'message')
+              check(len(signature) == 64 and Path('signature').write_bytes(signature) == 64)
+          except BaseException:
+              failed = True
+              print('FAIL ' + stage + ': ' + reason, flush=True)
+          finally:
+              try:
+                  if key is not None:
+                      key.close()
+                      if not key.closed:
+                          raise OSError()
+                  print('PASS 09 cleanup: no named private key retained', flush=True)
+              except BaseException:
+                  failed = True
+                  print('FAIL 09 cleanup: could not close anonymous key file', flush=True)
+          if failed:
+              raise SystemExit(1)
+          SIGNER
       - id: proof
         name: Check detached signature without secrets
         run: |
