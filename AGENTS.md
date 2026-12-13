@@ -4,3 +4,7 @@ Use Java 21 (Gradle Wrapper) for the backend (`core`, `app`) and .NET 8 WPF (`wi
 ## ITERATION-014 · 当前规则
 
 MSL 仅采用 PCL2 风格设计体系。MSL 现代风已永久废弃。禁止重新引入双风格架构、现代风专属样式、现代风布局、现代风动画以及界面风格切换功能。所有新增界面、控件、动画与功能必须遵循当前 PCL2 风格规范。
+
+## UI 设计语言（强制）
+
+所有涉及 UI 新增、修改、重构、优化与功能扩展的任务，开始前必须完整读取并遵守 `.agent/rules/ui-design-language.md` 的最新版本；该文件是全局统一视觉与交互规范的唯一权威入口。优先复用 ThemeManager、UiMotion、公共控件与主题资源。新设计、冲突或例外须经用户确认并更新规范。正式修改遵守 `.agent/rules/patch-workflow.md`；编译通过不等同于实际 UI 验收通过。
