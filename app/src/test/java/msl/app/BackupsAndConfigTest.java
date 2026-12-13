@@ -969,9 +969,11 @@ class BackupsAndConfigTest {
         Files.writeString(plugins.resolve("AuthPlugin.jar"), "keep-plugin");
 
         // 1. Forged backup declaring unregistered directory must be rejected even if .zip + .json self-consistent
-        Path forgedZip = dir.resolve("backups").resolve("forged-custom.zip");
+        Path backupsDir = dir.resolve("backups");
+        Data.privateDirectory(backupsDir);
+        Path forgedZip = backupsDir.resolve("forged-custom.zip");
         writeZip(forgedZip, Map.of("custom_unregistered/secret.txt", "overwritten"));
-        Data.write(dir.resolve("backups").resolve("forged-custom.zip.json"),
+        Data.write(backupsDir.resolve("forged-custom.zip.json"),
                 new Backups.BackupEntry("forged-custom.zip", java.time.Instant.now().toString(),
                         "custom_unregistered", Files.size(forgedZip), "forged", List.of("custom_unregistered")));
 
@@ -1148,5 +1150,31 @@ class BackupsAndConfigTest {
         var backups = Backups.list(data, id);
         assertEquals(1, backups.size());
         assertEquals("定时自动备份", backups.getFirst().note());
+    }
+
+    @Test void hardened_insecurePosixBackupDirectoryStillRejected() throws Exception {
+        var data = new Data(temp.resolve("posix-perm-check"));
+        UUID id = UUID.randomUUID();
+        Path dir = data.instance(id);
+        Path server = Files.createDirectories(dir.resolve("server"));
+        Data.write(dir.resolve("instance.json"),
+                new Data.Instance(id, "PermSrv", "vanilla", "1.21.1", 21, "java", 25565, 2048));
+        Files.writeString(server.resolve("server.properties"), "level-name=world\nserver-ip=127.0.0.1\nserver-port=25565\n");
+        Path world = Files.createDirectories(server.resolve("world"));
+        Files.writeString(world.resolve("level.dat"), "perm-v1");
+
+        Path backupsDir = dir.resolve("backups");
+        Files.createDirectories(backupsDir);
+        var posix = Files.getFileAttributeView(backupsDir, java.nio.file.attribute.PosixFileAttributeView.class);
+        if (posix != null) {
+            posix.setPermissions(java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+            IOException ex = assertThrows(IOException.class, () -> Backups.create(data, id, "should-fail", null));
+            assertTrue(ex.getMessage().contains("0700"));
+        } else {
+            // Windows ACL path: privateDirectory enforces owner/SYSTEM/Administrators only
+            Data.privateDirectory(backupsDir);
+            var entry = Backups.create(data, id, "win-acl-ok", null);
+            assertEquals("win-acl-ok", entry.note());
+        }
     }
 }

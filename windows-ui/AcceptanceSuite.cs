@@ -1436,43 +1436,81 @@ public static class AcceptanceSuite
                     return Task.FromResult<JsonNode?>(new JsonObject());
                 };
 
-                var w = new MainWindow(mock, new UiSettings(), enableTray: false);
-                w.Show();
-                await Task.Delay(120);
+                var prevAnimPref = UiMotion.ForceAnimationsForTest;
+                try
+                {
+                    UiMotion.ForceAnimationsForTest = true;
+                    var w = new MainWindow(mock, new UiSettings(), enableTray: false);
+                    w.Show();
+                    await WaitUntilAsync(async () => { await Task.Delay(20); return w.IsLoaded && w.WorkspacePageView != null; }, 3000);
 
-                w.RunSelfTestOpen(sameA);
-                await Task.Delay(320);
-                await FlushUiAsync();
+                    w.RunSelfTestOpen(sameA);
+                    var startBtn = FindByName<Button>(w.WorkspacePageView, "StartBtn")!;
+                    var tabHost = FindByName<Grid>(w.WorkspacePageView, "TabContentHost")!;
+                    await WaitUntilAsync(async () =>
+                    {
+                        await Task.Delay(20);
+                        return w.WorkspacePageView.IsLoaded
+                            && tabHost.Children.Count > 0
+                            && tabHost.ActualHeight > 0
+                            && (tabHost.Children[0] as FrameworkElement)?.ActualHeight > 0
+                            && w.WorkspacePageView.CurrentInstance?.Id == sameA.Id
+                            && !w.WorkspacePageView.IsInstanceTransitioning;
+                    }, 4000);
+                    await Task.Delay(350);
+                    await FlushUiAsync();
 
-                mock.Calls.Clear();
-                w.WorkspacePageView.UpdateInstanceList(sameList);
-                w.WorkspacePageView.RequestSwitchTo(sameB);
+                    mock.Calls.Clear();
+                    w.WorkspacePageView.UpdateInstanceList(sameList);
+                    w.WorkspacePageView.RequestSwitchTo(sameB);
 
-                // Immediately simulate background polling while exit transition is in flight
-                w.WorkspacePageView.UpdateInstanceList(sameList);
-                var startBtn = FindByName<Button>(w.WorkspacePageView, "StartBtn")!;
-                var tabHost = FindByName<Grid>(w.WorkspacePageView, "TabContentHost")!;
-                bool disabledDuringSwitch = w.WorkspacePageView.IsInstanceTransitioning
-                    && !startBtn.IsEnabled
-                    && !tabHost.IsEnabled;
-                Click(startBtn);
-                int startCallsDuringTransition = mock.Calls.Count(c => c.Length > 0 && c[0] == "start");
+                    // Immediately simulate background polling while exit transition is in flight
+                    w.WorkspacePageView.UpdateInstanceList(sameList);
+                    bool disabledDuringSwitch = w.WorkspacePageView.IsInstanceTransitioning
+                        && !startBtn.IsEnabled
+                        && !tabHost.IsEnabled;
+                    Click(startBtn);
+                    int startCallsDuringTransition = mock.Calls.Count(c => c.Length > 0 && c[0] == "start");
+                    string diagMid = $"animEnabled={UiMotion.AnimationsEnabled}, wsLoaded={w.WorkspacePageView.IsLoaded}, tabH={tabHost.ActualHeight:F0}, isTrans={w.WorkspacePageView.IsInstanceTransitioning}, startEn={startBtn.IsEnabled}, tabEn={tabHost.IsEnabled}";
 
-                // Wait for switch transition to settle onto same-id-2
-                await Task.Delay(420);
-                await FlushUiAsync();
-                bool settledOnB = !w.WorkspacePageView.IsInstanceTransitioning
-                    && w.WorkspacePageView.CurrentInstance?.Id == sameB.Id
-                    && startBtn.IsEnabled;
-                Click(startBtn);
-                await Task.Delay(80);
-                bool startSubmittedExactB = mock.Calls.Any(c => c.Length >= 2 && c[0] == "start" && c[1] == sameB.Id);
+                    // Wait for switch transition to settle onto same-id-2 with explicit timeout
+                    await WaitUntilAsync(async () =>
+                    {
+                        await Task.Delay(20);
+                        return !w.WorkspacePageView.IsInstanceTransitioning
+                            && w.WorkspacePageView.CurrentInstance?.Id == sameB.Id
+                            && startBtn.IsEnabled;
+                    }, 4000);
+                    await FlushUiAsync();
+                    bool settledOnB = !w.WorkspacePageView.IsInstanceTransitioning
+                        && w.WorkspacePageView.CurrentInstance?.Id == sameB.Id
+                        && startBtn.IsEnabled;
+                    Click(startBtn);
+                    await WaitUntilAsync(async () =>
+                    {
+                        await Task.Delay(20);
+                        return mock.Calls.Any(c => c.Length >= 2 && c[0] == "start" && c[1] == sameB.Id);
+                    }, 1500);
+                    bool startSubmittedExactB = mock.Calls.Any(c => c.Length >= 2 && c[0] == "start" && c[1] == sameB.Id);
 
-                await w.CloseCleanlyForTestAsync(mock);
-                Assert(disabledDuringSwitch && startCallsDuringTransition == 0 && settledOnB && startSubmittedExactB,
-                    "Mock-14. 实例切页动画期禁全栏动作、轮询不误重启用、同名异ID目标严格绑定",
-                    $"disabled={disabledDuringSwitch}, callsMid={startCallsDuringTransition}, settledB={settledOnB}, submittedB={startSubmittedExactB}",
-                    $"disabled={disabledDuringSwitch}, callsMid={startCallsDuringTransition}, currentId={w.WorkspacePageView.CurrentInstance?.Id}");
+                    // Also verify immediate switch when system animations are disabled
+                    UiMotion.ForceAnimationsForTest = false;
+                    w.WorkspacePageView.RequestSwitchTo(sameA);
+                    bool noAnimImmediateA = !w.WorkspacePageView.IsInstanceTransitioning
+                        && w.WorkspacePageView.CurrentInstance?.Id == sameA.Id
+                        && startBtn.IsEnabled;
+
+                    string diagBeforeClose = $"mid=[{diagMid}], disabledMid={disabledDuringSwitch}, callsMid={startCallsDuringTransition}, settledB={settledOnB}, submittedB={startSubmittedExactB}, noAnimA={noAnimImmediateA}, finalId={w.WorkspacePageView.CurrentInstance?.Id}";
+                    await w.CloseCleanlyForTestAsync(mock);
+                    Assert(disabledDuringSwitch && startCallsDuringTransition == 0 && settledOnB && startSubmittedExactB && noAnimImmediateA,
+                        "Mock-14. 实例切页动画期禁全栏动作、轮询不误重启用、同名异ID目标严格绑定",
+                        $"disabled={disabledDuringSwitch}, callsMid={startCallsDuringTransition}, settledB={settledOnB}, submittedB={startSubmittedExactB}, noAnimA={noAnimImmediateA}",
+                        diagBeforeClose);
+                }
+                finally
+                {
+                    UiMotion.ForceAnimationsForTest = prevAnimPref;
+                }
             }).Task.Unwrap();
 
             // 15. Safe-exit: live shutdown-status progress beyond delay + Daemon-unreachable explicit desktop-only close

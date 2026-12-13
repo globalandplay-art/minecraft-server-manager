@@ -25,9 +25,42 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - if: runner.os == 'Linux'
-        run: ./gradlew --no-daemon clean build
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! ./gradlew --no-daemon clean build; then
+            python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for p in sorted(glob.glob("*/build/test-results/test/TEST-*.xml")):
+              root = ET.parse(p).getroot()
+              for tc in root.findall("testcase"):
+                  for tag in ("failure", "error"):
+                      el = tc.find(tag)
+                      if el is not None:
+                          print(f"FAILED: {tc.attrib.get('classname')}.{tc.attrib.get('name')}: {el.attrib.get('message')}")
+                          if el.text:
+                              print(el.text.strip())
+          PY
+            exit 1
+          fi
       - if: runner.os == 'Windows'
-        run: .\gradlew.bat --no-daemon clean build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\gradlew.bat --no-daemon clean build
+          if ($LASTEXITCODE -ne 0) {
+            Get-ChildItem -Path 'core\build\test-results\test','app\build\test-results\test' -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue | ForEach-Object {
+              [xml]$x = Get-Content $_.FullName
+              foreach ($tc in $x.testsuite.testcase) {
+                if ($tc.failure -or $tc.error) {
+                  $node = if ($tc.failure) { $tc.failure } else { $tc.error }
+                  Write-Host "FAILED: $($tc.classname).$($tc.name): $($node.message)"
+                  Write-Host $node.'#text'
+                }
+              }
+            }
+            exit 1
+          }
       - name: Run Ed25519 update security tests and verify trust metadata
         shell: pwsh
         run: |
