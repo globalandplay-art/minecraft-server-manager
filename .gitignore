@@ -7,3 +7,6 @@ windows-ui/obj/
 windows-ui/publish/
 dist/
 release-assets/
+
+bin/
+obj/
