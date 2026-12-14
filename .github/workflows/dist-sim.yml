@@ -14,58 +14,10 @@ jobs:
       files: ${{ steps.accept.outputs.files }}
     steps:
       - run: if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Use a new push for a new build number' }
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: {persist-credentials: false}
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with:
-          dotnet-version: '8.0.x'
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-      - run: .\gradlew.bat --no-daemon clean build
-      - name: Run Ed25519 update security tests and verify trust metadata
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          dotnet run --project windows-ui/Msl.Updater.Security.Tests/Msl.Updater.Security.Tests.csproj -c Release
-          if ($LASTEXITCODE -ne 0) { throw "Msl.Updater.Security.Tests failed" }
-      - name: Build and verify Windows WPF desktop AcceptanceSuite
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          dotnet publish windows-ui/Msl.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o "$env:RUNNER_TEMP\wpf-ci-pub"
-          if ($LASTEXITCODE -ne 0) { throw "WPF publish failed with exit code $LASTEXITCODE" }
-          Copy-Item app/build/libs/MSL.jar "$env:RUNNER_TEMP\wpf-ci-pub\MSL.jar" -Force
-          $accData = Join-Path $env:RUNNER_TEMP ("msl-acc-data-" + [Guid]::NewGuid())
-          $accOut = Join-Path $env:RUNNER_TEMP ("msl-acc-out-" + [Guid]::NewGuid())
-          New-Item -ItemType Directory -Force -Path "$accData\instances\52b3088a-e2b3-42c1-ac99-dc3b17dba770\server", "$accData\instances\2c94a94c-fa70-4e75-a262-a6406a6bef71\server" | Out-Null
-          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-          [System.IO.File]::WriteAllText("$accData\instances\52b3088a-e2b3-42c1-ac99-dc3b17dba770\instance.json", '{"id":"52b3088a-e2b3-42c1-ac99-dc3b17dba770","name":"实例A","provider":"vanilla","version":"1.21.1","javaMajor":21,"javaExecutable":"java","port":25565,"memoryMiB":1024}', $utf8NoBom)
-          [System.IO.File]::WriteAllText("$accData\instances\2c94a94c-fa70-4e75-a262-a6406a6bef71\instance.json", '{"id":"2c94a94c-fa70-4e75-a262-a6406a6bef71","name":"实例B","provider":"paper","version":"1.21.1@1","javaMajor":21,"javaExecutable":"java","port":25566,"memoryMiB":1024}', $utf8NoBom)
-          $p = Start-Process -FilePath "$env:RUNNER_TEMP\wpf-ci-pub\MSL.Desktop.exe" -ArgumentList @('--data', $accData, '--acceptance', $accOut) -PassThru
-          if (-not $p.WaitForExit(180000)) {
-            $p.Kill()
-            throw "WPF AcceptanceSuite timed out"
-          }
-          if ($p.ExitCode -ne 0) {
-            if (Test-Path "$accOut\acceptance.txt") { Get-Content "$accOut\acceptance.txt" }
-            throw "WPF AcceptanceSuite failed with exit code $($p.ExitCode)"
-          }
-      - name: Verify offline NSIS installation on disposable Windows
-        id: accept
-        env:
-          MSL_RUNNER_KIND: github-hosted
-          MSL_SIMULATION: '1'
-        run: ./packaging/windows/Test-OfflineCI.ps1
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: accepted
-          path: delivery/
-          if-no-files-found: error
-          retention-days: 1
+      - name: Build gate fixture
+        run: Write-Host 'Synthetic build succeeded'
+      - name: Inject install failure
+        run: throw 'Intentional install failure for dependency test'
   sign:
     needs: [build]
     runs-on: windows-latest
