@@ -79,35 +79,30 @@ internal static class Program
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var pointer = Path.Combine(local, "MSL", "data-dir.txt");
         var data = new List<string> { Path.Combine(local,"MSL-Data"), Path.GetDirectoryName(pointer)! };
-        if (File.Exists(pointer))
+        phase = $"读取数据目录配置 {pointer}";
+        if (Present(pointer,false))
         {
             var custom = File.ReadAllText(pointer).Trim().TrimStart('\uFEFF').Trim();
             if (custom.Length > 0) data.Add(Path.GetFullPath(custom));
         }
         journal = root + ".msl-transaction";
+        phase = $"检查安装事务目录 {journal}";
         Safe(journal);
         foreach (var path in data)
         {
+            phase = $"校验数据目录边界 {path}";
             Safe(path);
             foreach (var target in new[] {root,journal})
                 Require(!Inside(target,path) && !Inside(path,target));
         }
-        phase = "请先在 MSL 中完成任务、停服并安全退出";
-        foreach (var path in data.Where(Directory.Exists))
-        {
-            CheckLock(Path.Combine(path,"daemon.lock"));
-            var instances = Path.Combine(path,"instances");
-            Safe(instances);
-            if (Directory.Exists(instances))
-                foreach (var dir in Directory.EnumerateDirectories(instances))
-                {
-                    Safe(dir);
-                    CheckLock(Path.Combine(dir,"supervisor.lock"));
-                    Require(!File.Exists(Path.Combine(dir,"active.json")));
-                }
-        }
+        foreach (var path in data.Distinct(Win)) CheckData(path);
+        phase = "枚举 MSL.Desktop 进程";
         foreach (var process in Process.GetProcessesByName("MSL.Desktop"))
-            using (process) Require(process.HasExited);
+            using (process)
+            {
+                phase = $"检查 MSL.Desktop PID {process.Id}，请完成任务、停服并安全退出";
+                Require(process.HasExited);
+            }
         if (isolated) return;
         phase = "当前用户没有安装登记权限";
         using var registration = Registry.CurrentUser.OpenSubKey(Reg);
@@ -118,11 +113,102 @@ internal static class Program
             Require(Win.Equals(Path.TrimEndingDirectorySeparator(location), root));
     }
 
+    static bool Present(string path, bool directory)
+    {
+        Safe(path);
+        try
+        {
+            var attr = File.GetAttributes(path);
+            Require((attr & FileAttributes.ReparsePoint) == 0 && attr.HasFlag(FileAttributes.Directory) == directory);
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    static void CheckData(string path)
+    {
+        phase = $"检查数据目录 {path}";
+        if (!Present(path,true)) return;
+        CheckLock(Path.Combine(path,"daemon.lock"));
+        var instances = Path.Combine(path,"instances");
+        phase = $"枚举实例目录 {instances}";
+        if (!Present(instances,true)) return;
+        foreach (var dir in Directory.GetDirectories(instances))
+        {
+            phase = $"检查实例 {dir}";
+            Safe(dir);
+            var state = Path.Combine(dir,"active.json");
+            phase = $"检查运行记录 {state}";
+            var active = Present(state,false);
+            try { CheckLock(Path.Combine(dir,"supervisor.lock")); }
+            catch (IOException e) when (active && Busy(e))
+            {
+                var locked = phase;
+                phase = $"检查运行记录 {state}";
+                phase = locked + "，同时存在运行记录，" + Describe(state);
+                throw;
+            }
+            phase = $"复核运行记录 {state}";
+            if (active || Present(state,false))
+            {
+                phase = $"检查运行记录 {state}，监管锁空闲，";
+                phase += Describe(state) + "。请在 MSL 中核实实例并安全恢复";
+                throw new InvalidOperationException();
+            }
+        }
+    }
+
+    static string Describe(string file)
+    {
+        // Observation only. Never authorize installation based on a PID or a stale record.
+        try
+        {
+            using var stream = File.OpenRead(file);
+            if (stream.Length > 65536) return "记录过大，无法判断运行状态";
+            using var doc = System.Text.Json.JsonDocument.Parse(stream);
+            var obj = doc.RootElement;
+            if (obj.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                !obj.TryGetProperty("pid",out var id) || id.ValueKind != System.Text.Json.JsonValueKind.Number ||
+                !id.TryGetInt32(out var pid) || pid <= 0 ||
+                !obj.TryGetProperty("started",out var start) || start.ValueKind != System.Text.Json.JsonValueKind.String ||
+                !start.TryGetDateTimeOffset(out var time)) return "记录缺少有效进程身份";
+            Process process;
+            try { process = Process.GetProcessById(pid); }
+            catch (ArgumentException) { return $"PID {pid} 已不存在，疑似残留记录"; }
+            using (process)
+            {
+                if (process.HasExited) return $"PID {pid} 已退出，疑似残留记录";
+                return new DateTimeOffset(process.StartTime).ToUnixTimeMilliseconds() == time.ToUnixTimeMilliseconds()
+                    ? $"服务器进程 PID {pid} 与启动时间匹配，请先安全停服"
+                    : $"PID {pid} 启动时间不符，疑似进程号复用或残留记录";
+            }
+        }
+        catch (System.Text.Json.JsonException) { return "记录格式无效，无法确认停服"; }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        { return $"无法核实进程身份 ({e.GetType().Name})"; }
+    }
+
+    static bool Busy(Exception e) => (e.HResult & 65535) is 32 or 33;
+
     static void CheckLock(string file)
     {
-        Safe(file);
-        if (!File.Exists(file)) return;
+        phase = $"检查独占访问 {file}";
+        if (!Present(file,false)) return;
         using var handle = File.Open(file,FileMode.Open,FileAccess.Read,FileShare.None);
+    }
+
+    static string Failure(Exception e)
+    {
+        var reason = e switch
+        {
+            UnauthorizedAccessException => "权限不足，访问被拒绝，无法完成安全检查。请核对当前账户和路径权限",
+            IOException when Busy(e) => "文件正被占用，请完成任务、停服并退出 MSL 后重试",
+            System.ComponentModel.Win32Exception w => w.Message,
+            IOException => e.Message,
+            _ => ""
+        };
+        return $"{phase} {reason} ({e.GetType().Name}, 0x{e.HResult:X8})".Replace('\r',' ').Replace('\n',' ');
     }
 
     static void Move(string from, string to)
@@ -217,7 +303,7 @@ internal static class Program
         var previous = new Dictionary<string,string>(Win);
         if (File.Exists(index))
         {
-            using var registration = Registry.CurrentUser.OpenSubKey(Reg);
+            using var registration = isolated ? null : Registry.CurrentUser.OpenSubKey(Reg);
             var receipt = isolated ? File.ReadAllText(At(root,"MSL.receipt")) : registration?.GetValue("ManifestHash") as string;
             Require(receipt == Hash(index));
             previous = Read(index);
@@ -389,7 +475,7 @@ internal static class Program
         }
         catch (Exception error)
         {
-            try { File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"error.txt"),phase + " (" + error.GetType().Name + ")",Encoding.Unicode); } catch { }
+            try { File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"error.txt"),Failure(error),Encoding.Unicode); } catch { }
             return 1;
         }
     }

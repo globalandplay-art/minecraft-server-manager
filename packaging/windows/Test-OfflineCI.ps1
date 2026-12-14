@@ -15,8 +15,16 @@ if (!(Test-Path $compiler)) {
 $zip = "$base\jre.zip"
 curl.exe -fsSL --retry 3 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip' -o $zip
 if ($LASTEXITCODE) {throw 'JRE download failed'}
-$setup = "$base\MSL-Windows-x64-Setup.exe"
-& "$PSScriptRoot\Build-Offline.ps1" -RuntimeZip $zip -Desktop "$env:RUNNER_TEMP\wpf-ci-pub" -Setup $setup -Compiler $compiler -ValidationDirectory "$base\verify"
+$version=[DateTime]::UtcNow.AddHours(8).ToString('yyyy-MM-dd_HH-mm')
+$dest=New-Item -ItemType Directory "$env:RUNNER_TEMP\delivery"
+$setup = "$dest\MSL-$version-win-x64.exe"
+& "$PSScriptRoot\Build-Offline.ps1" -RuntimeZip $zip -Desktop "$env:RUNNER_TEMP\wpf-ci-pub" -Version $version -Setup $setup -Compiler $compiler -ValidationDirectory "$base\verify"
+if (@(Get-Content "$setup.files.tsv").Count -ne 326) { throw 'count' }
+foreach($n in 'trust.json','trust.json.sig'){if((Get-FileHash "$base/verify/payload/$n").Hash -ne (Get-FileHash "trust-out/$n").Hash){throw $n}}
+(Get-FileHash $setup).Hash
+(Get-FileHash "$setup.files.tsv").Hash
+(Get-FileHash "$base/verify/Transaction.exe").Hash
+Copy-Item trust-out/trust.json* $dest
 & "$PSScriptRoot\Test-Transaction.ps1" "$base\verify"
 $desk = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'MSL.lnk'
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'MSL\MSL.lnk'
