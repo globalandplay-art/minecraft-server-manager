@@ -1,7 +1,7 @@
 name: Build and test
 on:
   push:
-    branches-ignore: ['ci/dist-004-00[12]-*']
+    branches-ignore: ['ci/ledger-003a-*', 'ci/dist-004-00[12]-*']
   pull_request:
 permissions:
   contents: read
