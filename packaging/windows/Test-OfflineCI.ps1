@@ -16,6 +16,9 @@ $zip = "$base\jre.zip"
 curl.exe -fsSL --retry 3 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip' -o $zip
 if ($LASTEXITCODE) {throw 'JRE download failed'}
 $version=[datetime]::UtcNow.AddHours(8).ToString('yyyy-MM-dd_HH-mm')
+if ($env:MSL_SIMULATION -eq '1') {
+    $version=[datetime]::ParseExact($env:MSL_VERSION,'yyyy-MM-dd_HH-mm',[cultureinfo]::InvariantCulture).ToString('yyyy-MM-dd_HH-mm')
+}
 $setup = "$base\MSL-$version-win-x64.exe"
 & "$PSScriptRoot\Build-Offline.ps1" -RuntimeZip $zip -Desktop "$env:RUNNER_TEMP\wpf-ci-pub" -Setup $setup -Version $version -Compiler $compiler -ValidationDirectory "$base\verify"
 $digest=(Get-FileHash $setup).Hash
@@ -76,7 +79,7 @@ if ($env:MSL_SIMULATION -eq '1') {
     $target=New-Item -ItemType Directory "$env:GITHUB_WORKSPACE/delivery"
     Copy-Item $setup,"$setup.files.tsv" $target
     $env:GITHUB_SHA | Set-Content "$target/source.txt"
-    "Simulation only. Windows x64 / $version / run $env:GITHUB_RUN_ID / build $env:GITHUB_RUN_NUMBER. Transaction + default and Unicode NSIS install, overwrite, uninstall PASS. 326 files. EXE $digest" | Set-Content "$target/build-report.txt"
+    "Simulation only. Windows x64 / $version / run $env:GITHUB_RUN_ID / build $env:MSL_BUILD. Transaction + default and Unicode NSIS install, overwrite, uninstall PASS. 326 files. EXE $digest" | Set-Content "$target/build-report.txt"
     "exe=$digest" >> $env:GITHUB_OUTPUT
     "files=$((Get-FileHash "$setup.files.tsv").Hash)" >> $env:GITHUB_OUTPUT
 }

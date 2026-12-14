@@ -1,4 +1,4 @@
-param([ValidateSet('sign','verify','deliver','audit')][string]$Mode)
+param([ValidateSet('sign','verify','preflight','deliver','audit')][string]$Mode)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_RUN_ATTEMPT -ne '1') {throw 'Duplicate run number'}
 $exe = @(Get-ChildItem delivery/*.exe)
@@ -15,12 +15,12 @@ if ($Mode -ne 'sign') {
     if ((Get-FileHash delivery/SHA256SUMS.txt).Hash -ne $env:EXPECT_SUMS) {throw 'Checksum list changed'}
     if (Compare-Object @(Get-Sums) @(Get-Content delivery/SHA256SUMS.txt)) {throw 'Asset mismatch'}
 }
-dotnet run --project scripts/DistSimulation/Simulation.csproj -c Release -- $Mode delivery $env:GITHUB_RUN_NUMBER
+dotnet run --project scripts/DistSimulation/Simulation.csproj -c Release -- $Mode delivery $env:MSL_BUILD
 if ($LASTEXITCODE) {throw 'Verification failed'}
 if ($Mode -eq 'sign') {
     "root=$((Get-FileHash delivery/test-root.pem).Hash)" >> $env:GITHUB_OUTPUT
     $sums = @(Get-Sums)
-    if ($sums.Count -ne 9) {throw "Unexpected asset count $($sums.Count)"}
+    if ($sums.Count -ne 11) {throw "Unexpected asset count $($sums.Count)"}
     $sums | Set-Content delivery/SHA256SUMS.txt
     "sums=$((Get-FileHash delivery/SHA256SUMS.txt).Hash)" >> $env:GITHUB_OUTPUT
     $sums
