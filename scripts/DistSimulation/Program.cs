@@ -22,6 +22,9 @@ void WriteSigned(string n, object value, Ed25519PrivateKeyParameters key) {
     File.WriteAllBytes(At(n), bytes);
     File.WriteAllBytes(At(n+".sig"), V.SignRawBytes(bytes,key));
 }
+var source=File.ReadAllText(At("source.txt")).Trim();
+var request=$"dev-{build}";
+var digest=(string n)=>V.ComputeSha256Hex(At(n));
 if (args[0]=="sign") {
     var random = new SecureRandom();
     var root = new Ed25519PrivateKeyParameters(random);
@@ -33,6 +36,7 @@ if (args[0]=="sign") {
         new[]{new AuthorizedKey("test-dev","development",Pem(key),from,to)},Array.Empty<string>()), root);
     WriteSigned("update.json",new UpdateManifest(1,"msl","dev",version,build,from,to,
         "test-dev","windows","x64",name,new FileInfo(path).Length,V.ComputeSha256Hex(path)),key);
+    WriteSigned("identity.json",new {source,request,manifest=digest("update.json"),files=digest(name+".files.tsv")},key);
     return;
 }
 var trust=Read("test-trust.json");
@@ -51,6 +55,12 @@ void Reject(string label, Action test) {
 var m=Check(build-1);
 if(m.BuildNumber!=build || m.Version!=version || m.FileName!=name) throw new Exception("Binding mismatch");
 Console.WriteLine($"PASS dev {version} build={build} sha256={m.Sha256} bytes={m.FileSize}");
+var delegated=V.VerifyTrustMetadata(trust,ts,pin,1,now).AuthorizedKeys.Single(k=>k.KeyId==m.KeyId);
+var identity=Read("identity.json");
+if(!V.VerifyRawBytes(identity,Read("identity.json.sig"),V.ParsePublicKeyPem(delegated.PublicKeyPem)) ||
+   !identity.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(new {source,request,manifest=digest("update.json"),files=digest(name+".files.tsv")},json)))
+   throw new Exception("Source or manifest mismatch");
+Console.WriteLine("PASS signed source and payload index "+source);
 if(args[0]=="verify") {
     foreach(var channel in new[]{"stable","beta"}) {
         Reject(channel+" production root",()=>Check(0,channel,true));
