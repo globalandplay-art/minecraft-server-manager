@@ -25,6 +25,11 @@ foreach($n in 'trust.json','trust.json.sig'){if((Get-FileHash "$base/verify/payl
 (Get-FileHash "$setup.files.tsv").Hash
 (Get-FileHash "$base/verify/Transaction.exe").Hash
 Copy-Item trust-out/trust.json* $dest
+$env:GITHUB_SHA | Set-Content "$dest/source.txt"
+(Get-Item $setup).Length
+node -e "const fs=require('fs'),c=require('crypto'),k=fs.readFileSync('windows-ui/Msl.Updater.Security/UpdateSecurityModels.cs','utf8').match(/-----BEGIN PUBLIC KEY-----[^-]+-----END PUBLIC KEY-----/)[0].replace(/\n +/g,'\n');if(!c.verify(null,fs.readFileSync('trust-out/trust.json'),k,fs.readFileSync('trust-out/trust.json.sig')))process.exit(1)"
+if ($LASTEXITCODE) {throw 'Ed25519 verification failed'}
+"PASS pinned root Ed25519"
 & "$PSScriptRoot\Test-Transaction.ps1" "$base\verify"
 $desk = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'MSL.lnk'
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'MSL\MSL.lnk'
