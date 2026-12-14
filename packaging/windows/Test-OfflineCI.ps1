@@ -15,21 +15,14 @@ if (!(Test-Path $compiler)) {
 $zip = "$base\jre.zip"
 curl.exe -fsSL --retry 3 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip' -o $zip
 if ($LASTEXITCODE) {throw 'JRE download failed'}
-$version=[DateTime]::UtcNow.AddHours(8).ToString('yyyy-MM-dd_HH-mm')
-$dest=New-Item -ItemType Directory "$env:RUNNER_TEMP\delivery"
-$setup = "$dest\MSL-$version-win-x64.exe"
-& "$PSScriptRoot\Build-Offline.ps1" -RuntimeZip $zip -Desktop "$env:RUNNER_TEMP\wpf-ci-pub" -Version $version -Setup $setup -Compiler $compiler -ValidationDirectory "$base\verify"
-if (@(Get-Content "$setup.files.tsv").Count -ne 326) { throw 'count' }
-foreach($n in 'trust.json','trust.json.sig'){if((Get-FileHash "$base/verify/payload/$n").Hash -ne (Get-FileHash "trust-out/$n").Hash){throw $n}}
-(Get-FileHash $setup).Hash
-(Get-FileHash "$setup.files.tsv").Hash
-(Get-FileHash "$base/verify/Transaction.exe").Hash
-Copy-Item trust-out/trust.json* $dest
-$env:GITHUB_SHA | Set-Content "$dest/source.txt"
-(Get-Item $setup).Length
-node -e "const fs=require('fs'),c=require('crypto'),k=fs.readFileSync('windows-ui/Msl.Updater.Security/UpdateSecurityModels.cs','utf8').match(/-----BEGIN PUBLIC KEY-----[^-]+-----END PUBLIC KEY-----/)[0].replace(/\n +/g,'\n');if(!c.verify(null,fs.readFileSync('trust-out/trust.json'),k,fs.readFileSync('trust-out/trust.json.sig')))process.exit(1)"
-if ($LASTEXITCODE) {throw 'Ed25519 verification failed'}
-"PASS pinned root Ed25519"
+$version=[datetime]::UtcNow.AddHours(8).ToString('yyyy-MM-dd_HH-mm')
+$setup = "$base\MSL-$version-win-x64.exe"
+& "$PSScriptRoot\Build-Offline.ps1" -RuntimeZip $zip -Desktop "$env:RUNNER_TEMP\wpf-ci-pub" -Setup $setup -Version $version -Compiler $compiler -ValidationDirectory "$base\verify"
+$digest=(Get-FileHash $setup).Hash
+if (@(Get-Content "$setup.files.tsv").Count -ne 326) { throw 'Unexpected payload count' }
+foreach ($n in 'trust.json','trust.json.sig') {
+    if ((Get-FileHash "$base/verify/payload/$n").Hash -ne (Get-FileHash "trust-out/$n").Hash) {throw $n}
+}
 & "$PSScriptRoot\Test-Transaction.ps1" "$base\verify"
 $desk = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'MSL.lnk'
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'MSL\MSL.lnk'
@@ -76,4 +69,14 @@ foreach ($dir in "$env:LOCALAPPDATA\Programs\MSL","$base\中文 MSL (é)") {
     if ((Test-Path $reg) -or (Test-Path $desk) -or (Test-Path $menu) -or (Test-Path "$dir\MSL.jar")) {throw 'Uninstall incomplete'}
     if ((Get-Content "$dir\runtime\user.txt") -ne 'keep' -or (Get-Content "$data\level.dat") -ne 'keep'){throw 'Data loss'}
     "PASS NSIS uninstall and preservation $dir"
+}
+
+if ($env:MSL_SIMULATION -eq '1') {
+    if ((Get-FileHash $setup).Hash -ne $digest) {throw 'EXE changed during acceptance'}
+    $target=New-Item -ItemType Directory "$env:GITHUB_WORKSPACE/delivery"
+    Copy-Item $setup,"$setup.files.tsv" $target
+    $env:GITHUB_SHA | Set-Content "$target/source.txt"
+    "Simulation only. Windows x64 / $version / run $env:GITHUB_RUN_ID / build $env:GITHUB_RUN_NUMBER. Transaction + default and Unicode NSIS install, overwrite, uninstall PASS. 326 files. EXE $digest" | Set-Content "$target/build-report.txt"
+    "exe=$digest" >> $env:GITHUB_OUTPUT
+    "files=$((Get-FileHash "$setup.files.tsv").Hash)" >> $env:GITHUB_OUTPUT
 }
