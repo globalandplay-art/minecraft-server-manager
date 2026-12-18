@@ -86,6 +86,7 @@ jobs:
             fi
             PUBLISH_MODE="${INPUT_PUBLISH_MODE:-draft}"
           fi
+          export RELEASE_TAG
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "publish_mode=$PUBLISH_MODE" >> "$GITHUB_OUTPUT"
