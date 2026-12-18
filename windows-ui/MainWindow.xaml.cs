@@ -67,6 +67,7 @@ public partial class MainWindow : Window
 
     private ModalDialogSession? _exitModalSession;
     private bool _shutdownInProgress;
+    private readonly UpdateService _updateService;
 
     private readonly Dictionary<string, RadioButton> _workspaceNavs = new();
     private readonly Dictionary<string, RadioButton> _wizardNavs = new();
@@ -112,6 +113,25 @@ public partial class MainWindow : Window
             NavInstances.IsChecked = true;
         });
 
+        _updateService = new UpdateService();
+        _updateService.Configure(_settings.AutoCheckUpdates, _settings.AutoDownloadUpdates, _settings.UpdateChannel, _settings.LastUpdateCheckUtc);
+        _updateService.StateChanged += snap =>
+        {
+            if (!string.IsNullOrWhiteSpace(snap.LastCheckUtc) && snap.LastCheckUtc != _settings.LastUpdateCheckUtc)
+            {
+                _settings.LastUpdateCheckUtc = snap.LastCheckUtc;
+                try { _settings.Save(_rpc.DataDirectory); } catch { }
+            }
+        };
+        _updateService.UpdateDiscovered += snap =>
+        {
+            Dispatcher.BeginInvoke(() => NotifyStatus($"发现新版本 MSL {snap.AvailableVersion}（Build #{snap.AvailableBuildNumber}），可在「设置 → 软件更新」查看详情。", false));
+        };
+        _updateService.UpdateReadyToInstall += snap =>
+        {
+            Dispatcher.BeginInvoke(() => NotifyStatus($"新版本 MSL {snap.AvailableVersion} 已下载并完成安全验证，请前往「设置 → 软件更新」确认安装。", false));
+        };
+
         _settingsPage = new SettingsPage(
             _rpc,
             _settings,
@@ -125,7 +145,18 @@ public partial class MainWindow : Window
             },
             notify: NotifyStatus,
             onSafeExit: RequestSafeExit,
-            onRequestChangeDataDir: PromptChangeDataDir
+            onRequestChangeDataDir: PromptChangeDataDir,
+            updateService: _updateService,
+            onUpdatePrefsChanged: (autoCheck, autoDownload, channel) =>
+            {
+                _settings.AutoCheckUpdates = autoCheck;
+                _settings.AutoDownloadUpdates = autoDownload;
+                _settings.UpdateChannel = channel;
+                _settings.Save(_rpc.DataDirectory);
+                _updateService.Configure(autoCheck, autoDownload, channel, _settings.LastUpdateCheckUtc);
+                NotifyStatus($"已保存更新设置（通道：{channel}）", false);
+            },
+            onInstallUpdate: RequestInstallUpdate
         );
 
         _workspacePage = new WorkspacePage(
@@ -147,7 +178,12 @@ public partial class MainWindow : Window
 
         BuildSecondaryNavItems();
         _workspacePage.OpenWhite += () => _workspaceNavs["players"].IsChecked = true;
-        if (enableTray) SetupTray();
+        if (enableTray)
+        {
+            SetupTray();
+            _updateService.StartBackgroundSchedule();
+        }
+        Closed += (_, _) => _updateService.Dispose();
 
         WindowBorder.SizeChanged += (_, _) => UpdateWindowCornerClip();
         StateChanged += (_, _) =>
@@ -263,6 +299,7 @@ public partial class MainWindow : Window
         {
             ("personalization", "外观设置"),
             ("runtime", "运行环境"),
+            ("updates", "软件更新"),
             ("about", "安全退出")
         };
         foreach (var (key, label) in stItems)
@@ -271,7 +308,13 @@ public partial class MainWindow : Window
             {
                 Content = label,
                 GroupName = "SettingsSideNav",
-                ToolTip = key switch { "personalization" => "更改明暗模式和主题颜色。", "runtime" => "管理 Java 运行时和服务器数据存储位置。", _ => "保存服务器数据，安全停止所有服务器并退出 MSL。" },
+                ToolTip = key switch
+                {
+                    "personalization" => "更改明暗模式和主题颜色。",
+                    "runtime" => "管理 Java 运行时和服务器数据存储位置。",
+                    "updates" => "检查新版本、管理后台下载并安全安装更新。",
+                    _ => "保存服务器数据，安全停止所有服务器并退出 MSL。"
+                },
                 Style = (Style)FindResource("SideNavItemStyle")
             };
             rb.Checked += (_, _) =>
@@ -1311,6 +1354,62 @@ public partial class MainWindow : Window
             {
                 _exitModalSession = null;
                 NotifyStatus("已取消立即切换，下次启动时将使用新数据目录", false);
+            });
+    }
+
+    public void RequestInstallUpdate()
+    {
+        if (_exitModalSession is { IsClosed: false } || _shutdownInProgress) return;
+        var snap = _updateService.GetSnapshot();
+        if (snap.Status != UpdateStatus.ReadyToInstall)
+        {
+            NotifyStatus("更新包尚未完成下载或验证。", true);
+            return;
+        }
+
+        int runningCount = _latestInstances.Count(i => i.IsActive);
+        string title = runningCount > 0 ? "暂时无法安装更新" : $"安装 MSL {snap.AvailableVersion}？";
+        string body = runningCount > 0
+            ? $"当前仍有 {runningCount} 个 Minecraft 服务器正在运行。确认后将先保存世界并安全停服，然后启动独立更新器完成事务式升级（用户数据与存档不会受影响）。"
+            : $"新版本 MSL {snap.AvailableVersion}（Build #{snap.AvailableBuildNumber}）已通过 Ed25519 数字签名与 SHA-256 校验。确认后将安全退出 MSL 并启动独立更新器完成升级（失败时自动回滚旧版本）。";
+        string confirmLabel = runningCount > 0 ? "安全停服并更新" : "立即更新";
+
+        _exitModalSession = OverlayHelper.ShowAsyncModal(
+            OverlayHost,
+            title,
+            body,
+            "稍后更新",
+            confirmLabel,
+            isDanger: false,
+            onConfirmAsync: async session =>
+            {
+                if (_shutdownInProgress) return;
+                _shutdownInProgress = true;
+                _updateService.SetWaitingForServerStop(true);
+                session.SetBusy(true, runningCount > 0 ? "正在安全保存并停止 Minecraft 服务器…" : "正在准备退出并启动独立更新器…");
+                try
+                {
+                    await CallShutdownWithProgressAsync(session, detail => $"仍在安全停服：{detail}");
+                    session.SetBusy(true, "正在启动独立更新器 MSL.Updater.exe…");
+                    _updateService.LaunchIndependentUpdater(Environment.ProcessId);
+                    _allowClose = true;
+                    session.Close(restoreFocus: false);
+                    _exitModalSession = null;
+                    CleanupTray();
+                    Close();
+                }
+                catch (Exception ex)
+                {
+                    _shutdownInProgress = false;
+                    _updateService.SetWaitingForServerStop(false);
+                    session.ShowError($"无法开始更新：{ex.Message}", "重试");
+                    NotifyStatus("更新启动失败：" + ex.Message, true);
+                }
+            },
+            onCancel: () =>
+            {
+                _exitModalSession = null;
+                _updateService.SetWaitingForServerStop(false);
             });
     }
 

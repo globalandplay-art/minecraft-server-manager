@@ -19,6 +19,59 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
 
         var args = e.Args;
+        if (args is ["--self-check"])
+        {
+            try
+            {
+                _ = Msl.Updater.Security.UpdateSignatureVerifier.ParsePublicKeyPem(Msl.Updater.Security.MslPinnedKeys.RootPublicKeyPem);
+                Shutdown(0);
+            }
+            catch
+            {
+                Shutdown(1);
+            }
+            return;
+        }
+        TryRecoverInterruptedUpdateOnStartup();
+        if (args is ["--installer-probe"])
+        {
+            // Never use the configured data directory or an existing user's daemon.
+            var probe = Path.Combine(Path.GetTempPath(), "MSL-probe-" + Guid.NewGuid().ToString("N"));
+            var client = new LocalRpcClient(probe, Path.Combine(AppContext.BaseDirectory, "MSL.jar"),
+                Path.Combine(AppContext.BaseDirectory, "runtime", "bin", "java.exe")) { TrackProbe = true };
+            int status = 1;
+            try
+            {
+                ThemeManager.Apply(Resources, new UiSettings().ThemeMode, new UiSettings().AccentScheme);
+                // Avoid normal page initialization starting background polling during shutdown.
+                if (Task.Run(() => client.CallAsync(new[] { "list" }, 20000)).GetAwaiter().GetResult() is System.Text.Json.Nodes.JsonArray { Count: 0 })
+                    status = 0;
+            }
+            catch { status = 1; }
+            finally
+            {
+                try
+                {
+                    Task.Run(() => client.CallAsync(new[] { "shutdown" }, 10000)).GetAwaiter().GetResult();
+                    if (client.ProbeProcess is not { } daemon || !daemon.WaitForExit(15000) || daemon.ExitCode != 0)
+                        status = 1;
+                    else
+                    {
+                        try {
+                        // Only remove the empty probe directories and known scratch files.
+                        foreach (var file in new[] { "daemon.lock", "daemon.log" })
+                            File.Delete(Path.Combine(probe, file));
+                        foreach (var sub in new[] { "cache", "instances", "runtimes" })
+                            if (Directory.Exists(Path.Combine(probe, sub))) Directory.Delete(Path.Combine(probe, sub));
+                        Directory.Delete(probe); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    }
+                }
+                catch { status = 1; }
+            }
+            client.ProbeAlias?.Dispose();
+            Shutdown(status);
+            return;
+        }
         string dataDir = UiSettings.ResolveDefaultDataDirectory();
         string? jarPath = null;
         string? javaPath = null;
@@ -133,6 +186,49 @@ public partial class App : System.Windows.Application
                 await Task.Delay(200, ct).ConfigureAwait(false);
             }
         }
+    }
+
+    private static void TryRecoverInterruptedUpdateOnStartup()
+    {
+        try
+        {
+            string? overridePath = Environment.GetEnvironmentVariable("MSL_ACTIVE_UPDATE_JOURNAL");
+            string journalPath = !string.IsNullOrWhiteSpace(overridePath)
+                ? Path.GetFullPath(overridePath)
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MSL", "updates", "active-transaction.json");
+            if (!File.Exists(journalPath)) return;
+
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(journalPath));
+            if (!doc.RootElement.TryGetProperty("Phase", out var phaseEl)) return;
+            string phaseStr = phaseEl.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? phaseEl.GetInt32().ToString()
+                : (phaseEl.GetString() ?? "");
+            // Terminal phases: Commit (5), Restored (8), Prepare (0)
+            if (phaseStr is "Commit" or "Restored" or "Prepare" or "5" or "8" or "0") return;
+
+            string updaterExe = Path.Combine(AppContext.BaseDirectory, "MSL.Updater.exe");
+            if (!File.Exists(updaterExe)) return;
+
+            string tempRunnerDir = Path.Combine(Path.GetTempPath(), "msl-recover-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(tempRunnerDir);
+            string staged = Path.Combine(tempRunnerDir, "MSL.Updater.exe");
+            File.Copy(updaterExe, staged, overwrite: true);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = staged,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = tempRunnerDir
+            };
+            psi.ArgumentList.Add("recover");
+            psi.ArgumentList.Add("--journal");
+            psi.ArgumentList.Add(journalPath);
+            psi.ArgumentList.Add("--no-relaunch");
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit(15000);
+        }
+        catch { }
     }
 
     protected override void OnExit(ExitEventArgs e)

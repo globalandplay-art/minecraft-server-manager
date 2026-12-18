@@ -4,8 +4,29 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Tag, for example v0.1.0-dev'
+        description: 'Version tag (leave empty for Beijing time yyyy-MM-dd_HH-mm, or e.g. v0.2.0)'
+        required: false
+        type: string
+      channel:
+        description: 'Release channel'
         required: true
+        default: 'stable'
+        type: choice
+        options:
+          - stable
+          - beta
+          - dev
+      publish_mode:
+        description: 'Create draft release for confirmation (recommended) or publish directly'
+        required: true
+        default: 'draft'
+        type: choice
+        options:
+          - draft
+          - publish
+      build_number:
+        description: 'Optional monotonic buildNumber override (must be >= github.run_number)'
+        required: false
         type: string
   push:
     tags:
@@ -34,11 +55,16 @@ jobs:
       public_key: ${{ steps.prepare.outputs.public_key }}
       channel: ${{ steps.prepare.outputs.channel }}
       archive_hash: ${{ steps.prepare.outputs.archive_hash }}
-      release_tag: ${{ env.RELEASE_TAG }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      build_number: ${{ steps.prepare.outputs.build_number }}
+      publish_mode: ${{ steps.meta.outputs.publish_mode }}
       source_sha: ${{ steps.meta.outputs.source_sha }}
       signing_status: ${{ env.SIGNING_STATUS }}
     env:
-      RELEASE_TAG: ${{ inputs.version || github.ref_name }}
+      INPUT_VERSION: ${{ inputs.version }}
+      INPUT_CHANNEL: ${{ inputs.channel }}
+      INPUT_PUBLISH_MODE: ${{ inputs.publish_mode }}
+      INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -49,6 +75,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            RELEASE_TAG="$GITHUB_REF_NAME"
+            PUBLISH_MODE="publish"
+          else
+            if [[ -n "${INPUT_VERSION:-}" ]]; then
+              RELEASE_TAG="$INPUT_VERSION"
+            else
+              RELEASE_TAG=$(TZ="Asia/Shanghai" date +"%Y-%m-%d_%H-%M")
+            fi
+            PUBLISH_MODE="${INPUT_PUBLISH_MODE:-draft}"
+          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "publish_mode=$PUBLISH_MODE" >> "$GITHUB_OUTPUT"
           [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?|[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}(-[0-9]{2})?)$ ]]
           [[ ${#RELEASE_TAG} -le 64 && "$RELEASE_TAG" != *..* && "$RELEASE_TAG" != *. ]]
           if [[ "$RELEASE_TAG" != v* ]]; then
@@ -111,7 +151,7 @@ jobs:
             core/build/test-results/test/
             app/build/test-results/test/
 
-      - name: Publish Windows x64 WPF desktop app
+      - name: Publish Windows x64 WPF desktop app and standalone updater
         shell: bash
         run: |
           set -euo pipefail
@@ -120,8 +160,13 @@ jobs:
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
             -p:DebugType=None -p:DebugSymbols=false \
             -o "$RUNNER_TEMP/msl-desktop"
-          if [[ ! -f "$RUNNER_TEMP/msl-desktop/MSL.Desktop.exe" ]]; then
-            echo "Missing published Windows desktop executable: $RUNNER_TEMP/msl-desktop/MSL.Desktop.exe" >&2
+          dotnet publish windows-ui/Msl.Updater/Msl.Updater.csproj \
+            -c Release -r win-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:DebugType=None -p:DebugSymbols=false \
+            -o "$RUNNER_TEMP/msl-desktop"
+          if [[ ! -f "$RUNNER_TEMP/msl-desktop/MSL.Desktop.exe" || ! -f "$RUNNER_TEMP/msl-desktop/MSL.Updater.exe" ]]; then
+            echo "Missing published Windows desktop or updater executable in $RUNNER_TEMP/msl-desktop" >&2
             exit 1
           fi
 
@@ -153,16 +198,26 @@ jobs:
 
       - id: prepare
         env:
-          BUILD_NUMBER: ${{ github.run_number }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          zip_file="release-assets/MSL-Windows-x64.zip"
-          zip_size=$(stat -c%s "$zip_file")
-          zip_sha=$(sha256sum "$zip_file" | awk '{print $1}')
+          if [[ -n "${INPUT_BUILD_NUMBER:-}" ]]; then
+            [[ "$INPUT_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]
+            if (( INPUT_BUILD_NUMBER < RUN_NUMBER )); then
+              echo "build_number ($INPUT_BUILD_NUMBER) must be >= github.run_number ($RUN_NUMBER)" >&2
+              exit 1
+            fi
+            BUILD_NUMBER="$INPUT_BUILD_NUMBER"
+          else
+            BUILD_NUMBER="$RUN_NUMBER"
+          fi
+          exe_file="release-assets/MSL-Windows-x64-Setup.exe"
+          exe_size=$(stat -c%s "$exe_file")
+          exe_sha=$(sha256sum "$exe_file" | awk '{print $1}')
           pub_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           exp_at=$(date -u -d "+90 days" +"%Y-%m-%dT%H:%M:%SZ")
-          channel="stable"
-          if [[ "$RELEASE_TAG" == *-* && ! "$RELEASE_TAG" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}(-[0-9]{2})?$ ]]; then channel="beta"; fi
+          channel="${INPUT_CHANNEL:-stable}"
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$RELEASE_TAG" == v*-* ]]; then channel="beta"; fi
           cat > release-assets/update.json <<EOF
           {
             "schemaVersion": 1,
@@ -175,17 +230,18 @@ jobs:
             "keyId": "${KEY_ID}",
             "platform": "windows",
             "arch": "x64",
-            "fileName": "MSL-Windows-x64.zip",
-            "fileSize": ${zip_size},
-            "sha256": "${zip_sha}"
+            "fileName": "MSL-Windows-x64-Setup.exe",
+            "fileSize": ${exe_size},
+            "sha256": "${exe_sha}"
           }
           EOF
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           echo "archive_hash=$(cd release-assets && sha256sum * | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "payload=$(base64 -w0 release-assets/update.json)" >> "$GITHUB_OUTPUT"
           openssl pkey -pubin -in authorized.pem -outform DER -out expected.der
           echo "public_key=$(base64 -w0 expected.der)" >> "$GITHUB_OUTPUT"
-          echo "Review $GITHUB_SHA $RELEASE_TAG ZIP SHA256 $zip_sha" >> "$GITHUB_STEP_SUMMARY"
+          echo "Review $GITHUB_SHA $RELEASE_TAG buildNumber=$BUILD_NUMBER channel=$channel EXE SHA256 $exe_sha" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -223,7 +279,7 @@ jobs:
           python3 - <<'PY'
           import json
           doc = json.load(open("message"))
-          if doc["product"] != "msl" or doc["keyId"] != "production-v1" or doc["fileName"] != "MSL-Windows-x64.zip" or doc["channel"] not in ("stable", "beta"):
+          if doc["product"] != "msl" or doc["keyId"] != "production-v1" or doc["fileName"] not in ("MSL-Windows-x64-Setup.exe", "MSL-Windows-x64.zip") or doc["channel"] not in ("stable", "beta", "dev"):
               raise SystemExit("Unexpected signing target")
           PY
       - name: Decrypt, compare authorized SPKI and sign only the validated bytes
@@ -379,6 +435,9 @@ jobs:
       contents: write
     env:
       RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+      BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
+      CHANNEL: ${{ needs.build.outputs.channel }}
+      PUBLISH_MODE: ${{ needs.build.outputs.publish_mode }}
       SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
       SIGNING_STATUS: ${{ needs.build.outputs.signing_status }}
     steps:
@@ -397,37 +456,72 @@ jobs:
           [[ "$(sha256sum * | sha256sum | cut -d' ' -f1)" == "$DIGEST" ]]
           sha256sum -c SHA256SUMS.txt
 
-      - name: Publish GitHub Release
+      - name: Create or resume GitHub Release (draft-first, idempotent recovery)
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           options=()
-          if [[ "$RELEASE_TAG" == v*-* ]]; then options+=(--prerelease); fi
+          if [[ "$CHANNEL" != "stable" || "$RELEASE_TAG" == v*-* ]]; then options+=(--prerelease); fi
+          if [[ "$PUBLISH_MODE" == "draft" ]]; then options+=(--draft); fi
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then options+=(--verify-tag); fi
           cat > "$RUNNER_TEMP/msl-notes.md" <<NOTES
-          MSL universal Java 21 JAR and Windows x64 installer. The installer includes Temurin Java 21 and the self-contained .NET 8 WPF desktop app.
-          Download and extract the ZIP, then run the installer.
-          Authenticode status: ${SIGNING_STATUS}. Windows SmartScreen warnings are expected until a trusted Authenticode certificate (e.g., SignPath Foundation) is configured.
-          Update metadata is signed with Ed25519 (update.json + 64-byte update.json.sig). See SHA256SUMS.txt for published file checksums.
-          NOTES
-          gh release create "$RELEASE_TAG" release-assets/MSL.jar release-assets/MSL-Windows-x64.zip \
-            release-assets/MSL-Windows-x64-Setup.exe release-assets/SHA256SUMS.txt \
-            release-assets/update.json release-assets/update.json.sig \
-            release-assets/trust.json release-assets/trust.json.sig \
-            --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "MSL $RELEASE_TAG" \
-            --notes-file "$RUNNER_TEMP/msl-notes.md" "${options[@]}"
+          ## MSL ${RELEASE_TAG} (Build #${BUILD_NUMBER}, ${CHANNEL})
 
-      - name: Verify public downloads
+          - **Windows x64 单文件离线安装包**：\`MSL-Windows-x64-Setup.exe\`（已内嵌 Temurin Java 21 与自包含 .NET 8 WPF 桌面端，无需手动安装运行环境）。
+          - **通用 JAR**：\`MSL.jar\`。
+          - **Ed25519 数字签名**：更新清单 \`update.json\` 与 64 字节签名 \`update.json.sig\` 已由离线根密钥授权的正式发布密钥签名，完整性摘要见 \`SHA256SUMS.txt\`。
+          - **Authenticode 状态**：${SIGNING_STATUS}。
+          - **源码提交**：\`${SOURCE_SHA}\`。
+          NOTES
+
+          assets=(
+            release-assets/MSL.jar
+            release-assets/MSL-Windows-x64.zip
+            release-assets/MSL-Windows-x64-Setup.exe
+            release-assets/SHA256SUMS.txt
+            release-assets/update.json
+            release-assets/update.json.sig
+            release-assets/trust.json
+            release-assets/trust.json.sig
+          )
+
+          if existing=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,url 2>/dev/null); then
+            is_draft=$(printf '%s' "$existing" | jq -r '.isDraft')
+            if [[ "$is_draft" != "true" ]]; then
+              echo "Refusing to overwrite already-published release: $RELEASE_TAG" >&2
+              exit 1
+            fi
+            echo "Resuming existing draft release $RELEASE_TAG..."
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            edit_opts=(--title "MSL $RELEASE_TAG" --notes-file "$RUNNER_TEMP/msl-notes.md")
+            if [[ "$PUBLISH_MODE" == "publish" ]]; then edit_opts+=(--draft=false); fi
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${edit_opts[@]}"
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
+              --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "MSL $RELEASE_TAG" \
+              --notes-file "$RUNNER_TEMP/msl-notes.md" "${options[@]}"
+          fi
+
+      - name: Verify uploaded release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           dest=$(mktemp -d)
-          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
-          for asset in MSL.jar MSL-Windows-x64.zip MSL-Windows-x64-Setup.exe SHA256SUMS.txt update.json update.json.sig trust.json trust.json.sig; do
-            curl --fail --silent --show-error --location --retry 3 "$base/$asset" -o "$dest/$asset"
-          done
-          cmp release-assets/SHA256SUMS.txt "$dest/SHA256SUMS.txt"
-          (cd "$dest" && sha256sum -c SHA256SUMS.txt)
-          printf '%s\n' "$base" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$PUBLISH_MODE" == "draft" ]]; then
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$dest"
+            cmp release-assets/SHA256SUMS.txt "$dest/SHA256SUMS.txt"
+            (cd "$dest" && sha256sum -c SHA256SUMS.txt)
+            printf 'Draft release `%s` (build #%s) verified. Review and publish it in GitHub Releases.\n' "$RELEASE_TAG" "$BUILD_NUMBER" >> "$GITHUB_STEP_SUMMARY"
+          else
+            base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+            for asset in MSL.jar MSL-Windows-x64.zip MSL-Windows-x64-Setup.exe SHA256SUMS.txt update.json update.json.sig trust.json trust.json.sig; do
+              curl --fail --silent --show-error --location --retry 3 "$base/$asset" -o "$dest/$asset"
+            done
+            cmp release-assets/SHA256SUMS.txt "$dest/SHA256SUMS.txt"
+            (cd "$dest" && sha256sum -c SHA256SUMS.txt)
+            printf 'Published release verified: %s\n' "$base" >> "$GITHUB_STEP_SUMMARY"
+          fi

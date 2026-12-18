@@ -139,7 +139,11 @@ public static class UpdateSignatureVerifier
             currentBuildNumber, artifactPath, nowUtc, authenticodeVerifier);
     }
 
-    public static UpdateManifest VerifyManifestWithTrust(
+    /// <summary>
+    /// Verifies trust chain, Ed25519 signature over raw manifest bytes, fields, channel, platform/arch,
+    /// anti-downgrade buildNumber, and expiry BEFORE downloading the artifact.
+    /// </summary>
+    public static UpdateManifest VerifyManifestMetadataOnly(
         TrustMetadata trust,
         byte[] manifestRawBytes,
         byte[] manifestSigBytes,
@@ -148,9 +152,7 @@ public static class UpdateSignatureVerifier
         string expectedPlatform,
         string expectedArch,
         long currentBuildNumber,
-        string artifactPath,
-        DateTimeOffset nowUtc,
-        IAuthenticodeVerifier? authenticodeVerifier = null)
+        DateTimeOffset nowUtc)
     {
         if (manifestRawBytes == null || manifestRawBytes.Length == 0 || manifestRawBytes.Length > MaxMetadataBytes)
             throw new SecurityException("Update manifest size out of bounds");
@@ -206,6 +208,33 @@ public static class UpdateSignatureVerifier
         var expAt = DateTimeOffset.Parse(manifest.ExpiresAt);
         if (expAt <= pubAt || nowUtc > expAt)
             throw new SecurityException("Update manifest expired");
+
+        return manifest;
+    }
+
+    public static UpdateManifest VerifyManifestWithTrust(
+        TrustMetadata trust,
+        byte[] manifestRawBytes,
+        byte[] manifestSigBytes,
+        UpdateEnvironment expectedEnvironment,
+        string expectedChannel,
+        string expectedPlatform,
+        string expectedArch,
+        long currentBuildNumber,
+        string artifactPath,
+        DateTimeOffset nowUtc,
+        IAuthenticodeVerifier? authenticodeVerifier = null)
+    {
+        var manifest = VerifyManifestMetadataOnly(
+            trust,
+            manifestRawBytes,
+            manifestSigBytes,
+            expectedEnvironment,
+            expectedChannel,
+            expectedPlatform,
+            expectedArch,
+            currentBuildNumber,
+            nowUtc);
 
         if (string.IsNullOrWhiteSpace(artifactPath) || !File.Exists(artifactPath))
             throw new FileNotFoundException("Artifact file missing", artifactPath);

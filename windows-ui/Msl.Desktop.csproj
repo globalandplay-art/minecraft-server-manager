@@ -11,7 +11,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\msl-launcher.ico</ApplicationIcon>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <DefaultItemExcludes>$(DefaultItemExcludes);Msl.Updater.Security\**;Msl.Updater.Security.Tests\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Msl.Updater\**;Msl.Updater.Tests\**;Msl.Updater.Security\**;Msl.Updater.Security.Tests\**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="Msl.Updater.Security\Msl.Updater.Security.csproj" />

@@ -161,6 +161,10 @@ public sealed class UiSettings
 {
     public ThemeModePreference ThemeMode { get; set; } = ThemeModePreference.System;
     public AccentSchemeId AccentScheme { get; set; } = AccentSchemeId.TotoroBlue;
+    public bool AutoCheckUpdates { get; set; } = true;
+    public bool AutoDownloadUpdates { get; set; } = true;
+    public string UpdateChannel { get; set; } = "stable";
+    public string LastUpdateCheckUtc { get; set; } = "";
 
     public static string ConfigPointerPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MSL", "data-dir.txt");

@@ -19,9 +19,13 @@ public partial class SettingsPage : UserControl
     private readonly Action<string, bool> _notify;
     private readonly Action _onSafeExit;
     private readonly Action<string> _onRequestChangeDataDir;
+    private readonly UpdateService? _updateService;
+    private readonly Action<bool, bool, string>? _onUpdatePrefsChanged;
+    private readonly Action? _onInstallUpdate;
 
     private ThemeModePreference _mode;
     private AccentSchemeId _scheme;
+    private string _updateChannel = "stable";
     private bool _initializing = true;
     private string _activeSection = "personalization";
     private string _requestedSection = "personalization";
@@ -35,7 +39,10 @@ public partial class SettingsPage : UserControl
         Action<ThemeModePreference, AccentSchemeId> onAppearanceChanged,
         Action<string, bool> notify,
         Action onSafeExit,
-        Action<string> onRequestChangeDataDir)
+        Action<string> onRequestChangeDataDir,
+        UpdateService? updateService = null,
+        Action<bool, bool, string>? onUpdatePrefsChanged = null,
+        Action? onInstallUpdate = null)
     {
         InitializeComponent();
         _rpc = rpc;
@@ -43,9 +50,13 @@ public partial class SettingsPage : UserControl
         _notify = notify;
         _onSafeExit = onSafeExit;
         _onRequestChangeDataDir = onRequestChangeDataDir;
+        _updateService = updateService;
+        _onUpdatePrefsChanged = onUpdatePrefsChanged;
+        _onInstallUpdate = onInstallUpdate;
 
         _mode = initial.ThemeMode;
         _scheme = initial.AccentScheme;
+        _updateChannel = string.IsNullOrWhiteSpace(initial.UpdateChannel) ? "stable" : initial.UpdateChannel;
         DataDirBox.Text = _rpc.DataDirectory;
 
         switch (_mode)
@@ -53,6 +64,17 @@ public partial class SettingsPage : UserControl
             case ThemeModePreference.Light: ModeLight.IsChecked = true; break;
             case ThemeModePreference.Dark: ModeDark.IsChecked = true; break;
             default: ModeSystem.IsChecked = true; break;
+        }
+
+        AutoCheckBox.IsChecked = initial.AutoCheckUpdates;
+        AutoDownloadBox.IsChecked = initial.AutoDownloadUpdates;
+        if (_updateChannel.Equals("beta", StringComparison.OrdinalIgnoreCase)) ChannelBeta.IsChecked = true;
+        else ChannelStable.IsChecked = true;
+
+        if (_updateService != null)
+        {
+            _updateService.StateChanged += OnUpdateStateChanged;
+            ApplyUpdateSnapshot(_updateService.GetSnapshot());
         }
 
         BuildPaletteCards();
@@ -74,6 +96,10 @@ public partial class SettingsPage : UserControl
         {
             foreach (var child in RuntimePanel.Children.OfType<FrameworkElement>()) list.Add(child);
         }
+        else if (UpdatesPanel.Visibility == Visibility.Visible)
+        {
+            foreach (var child in UpdatesPanel.Children.OfType<FrameworkElement>()) list.Add(child);
+        }
         else if (AboutPanel.Visibility == Visibility.Visible)
         {
             list.Add(AboutPanel);
@@ -91,11 +117,13 @@ public partial class SettingsPage : UserControl
             _activeSection = targetKey;
             PersonalizationPanel.Visibility = targetKey == "personalization" ? Visibility.Visible : Visibility.Collapsed;
             RuntimePanel.Visibility = targetKey == "runtime" ? Visibility.Visible : Visibility.Collapsed;
+            UpdatesPanel.Visibility = targetKey == "updates" ? Visibility.Visible : Visibility.Collapsed;
             AboutPanel.Visibility = targetKey == "about" ? Visibility.Visible : Visibility.Collapsed;
 
             SectionHeading.Text = targetKey switch
             {
                 "runtime" => "运行环境",
+                "updates" => "软件更新",
                 "about" => "安全退出",
                 _ => "外观设置"
             };
@@ -300,4 +328,91 @@ public partial class SettingsPage : UserControl
     }
 
     private void SafeExit_Click(object sender, RoutedEventArgs e) => _onSafeExit();
+
+    private void OnUpdateStateChanged(UpdateSnapshot snap)
+    {
+        Dispatcher.BeginInvoke(() => ApplyUpdateSnapshot(snap));
+    }
+
+    private void ApplyUpdateSnapshot(UpdateSnapshot snap)
+    {
+        UpdateCurrentText.Text = $"当前版本：{snap.CurrentVersion}（Build #{snap.CurrentBuildNumber} · 通道 {snap.Channel}）";
+        string sizeLabel = snap.TotalBytes > 0 ? $" · 安装包 {snap.TotalBytes / (1024.0 * 1024.0):F2} MiB" : "";
+        string statusLine = snap.Status switch
+        {
+            UpdateStatus.Checking => "正在检查 GitHub Releases 更新…",
+            UpdateStatus.UpToDate => "当前已是最新版本。",
+            UpdateStatus.UpdateAvailable => $"发现新版本：{snap.AvailableVersion}（Build #{snap.AvailableBuildNumber}{sizeLabel}）",
+            UpdateStatus.Downloading => $"正在后台下载 {snap.AvailableVersion}…",
+            UpdateStatus.Paused => $"已暂停下载 {snap.AvailableVersion}",
+            UpdateStatus.Verifying => "正在验证 Ed25519 数字签名与 SHA-256 摘要…",
+            UpdateStatus.ReadyToInstall => $"新版本 {snap.AvailableVersion} 已准备就绪并通过安全验证（Build #{snap.AvailableBuildNumber}{sizeLabel}）。",
+            UpdateStatus.WaitingForServerStop => "正在等待 Minecraft 服务器安全停止…",
+            UpdateStatus.Installing => "正在启动独立更新器…",
+            UpdateStatus.Failed => $"更新失败：{snap.ErrorMessage ?? snap.StatusMessage}",
+            _ => snap.StatusMessage ?? "就绪"
+        };
+        UpdateStatusText.Text = statusLine;
+
+        if (!string.IsNullOrWhiteSpace(snap.LastCheckUtc) && DateTimeOffset.TryParse(snap.LastCheckUtc, out var dt))
+            UpdateLastCheckText.Text = $"上次检查：{dt.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+        else
+            UpdateLastCheckText.Text = "上次检查：尚未检查";
+
+        CheckUpdateBtn.IsEnabled = snap.Status is not (UpdateStatus.Checking or UpdateStatus.Downloading or UpdateStatus.Verifying or UpdateStatus.Installing);
+
+        bool showProgress = snap.Status is UpdateStatus.Downloading or UpdateStatus.Paused or UpdateStatus.Verifying;
+        UpdateProgressBox.Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
+        if (showProgress)
+        {
+            UpdateProgressBar.Value = snap.ProgressPercent;
+            double mbDone = snap.BytesReceived / (1024.0 * 1024.0);
+            double mbTotal = snap.TotalBytes / (1024.0 * 1024.0);
+            double speedMb = snap.BytesPerSecond / (1024.0 * 1024.0);
+            string etaText = snap.EstimatedRemaining is { TotalSeconds: > 0 } eta
+                ? $" · 预计剩余 {Math.Ceiling(eta.TotalSeconds):0} 秒"
+                : "";
+            UpdateProgressDetail.Text = $"{mbDone:F2} / {mbTotal:F2} MiB（{snap.ProgressPercent:F1}%） · {speedMb:F2} MiB/s{etaText}";
+        }
+
+        DownloadUpdateBtn.Visibility = snap.Status is UpdateStatus.UpdateAvailable or UpdateStatus.Paused
+            ? Visibility.Visible : Visibility.Collapsed;
+        DownloadUpdateBtn.Content = snap.Status == UpdateStatus.Paused ? "继续下载" : "下载更新";
+        PauseUpdateBtn.Visibility = snap.Status == UpdateStatus.Downloading ? Visibility.Visible : Visibility.Collapsed;
+        CancelUpdateBtn.Visibility = snap.Status is UpdateStatus.Downloading or UpdateStatus.Paused ? Visibility.Visible : Visibility.Collapsed;
+        InstallUpdateBtn.Visibility = snap.Status == UpdateStatus.ReadyToInstall ? Visibility.Visible : Visibility.Collapsed;
+
+        bool hasNotes = !string.IsNullOrWhiteSpace(snap.ReleaseNotes);
+        ReleaseNotesCard.Visibility = hasNotes ? Visibility.Visible : Visibility.Collapsed;
+        if (hasNotes) ReleaseNotesText.Text = snap.ReleaseNotes;
+    }
+
+    private void CheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updateService == null) return;
+        _ = _updateService.CheckForUpdatesAsync(manual: true);
+    }
+
+    private void DownloadOrResume_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updateService == null) return;
+        _ = _updateService.StartOrResumeDownloadAsync();
+    }
+
+    private void PauseDownload_Click(object sender, RoutedEventArgs e) => _updateService?.PauseDownload();
+    private void CancelDownload_Click(object sender, RoutedEventArgs e) => _updateService?.CancelDownload();
+    private void InstallUpdate_Click(object sender, RoutedEventArgs e) => _onInstallUpdate?.Invoke();
+
+    private void UpdatePref_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _onUpdatePrefsChanged?.Invoke(AutoCheckBox.IsChecked == true, AutoDownloadBox.IsChecked == true, _updateChannel);
+    }
+
+    private void UpdateChannel_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _updateChannel = ChannelBeta.IsChecked == true ? "beta" : "stable";
+        _onUpdatePrefsChanged?.Invoke(AutoCheckBox.IsChecked == true, AutoDownloadBox.IsChecked == true, _updateChannel);
+    }
 }

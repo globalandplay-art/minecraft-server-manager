@@ -78,7 +78,63 @@
                     </Border>
                 </StackPanel>
 
-                <!-- 3. About & Safe Exit -->
+                <!-- 3. Software Updates -->
+                <StackPanel x:Name="UpdatesPanel" Visibility="Collapsed">
+                    <Border Style="{StaticResource MslCard}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="版本与状态" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                <Button x:Name="CheckUpdateBtn" Content="检查更新" Style="{StaticResource PrimaryButton}"
+                                        HorizontalAlignment="Right" Click="CheckUpdate_Click"/>
+                            </Grid>
+                            <TextBlock x:Name="UpdateCurrentText" Text="当前版本：读取中…" FontSize="13" Margin="0,0,0,4"/>
+                            <TextBlock x:Name="UpdateStatusText" Text="状态：空闲" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                            <TextBlock x:Name="UpdateLastCheckText" Text="上次检查：尚未检查" Style="{StaticResource MutedText}" Margin="0,0,0,10"/>
+
+                            <StackPanel x:Name="UpdateProgressBox" Visibility="Collapsed" Margin="0,0,0,10">
+                                <ProgressBar x:Name="UpdateProgressBar" Minimum="0" Maximum="100" Value="0" Height="8" Margin="0,0,0,6"/>
+                                <TextBlock x:Name="UpdateProgressDetail" Text="" Style="{StaticResource MutedText}"/>
+                            </StackPanel>
+
+                            <WrapPanel Margin="0,2,0,0">
+                                <Button x:Name="DownloadUpdateBtn" Content="下载更新" Style="{StaticResource PrimaryButton}"
+                                        Visibility="Collapsed" Margin="0,0,8,6" Click="DownloadOrResume_Click"/>
+                                <Button x:Name="PauseUpdateBtn" Content="暂停下载"
+                                        Visibility="Collapsed" Margin="0,0,8,6" Click="PauseDownload_Click"/>
+                                <Button x:Name="CancelUpdateBtn" Content="取消下载" Style="{StaticResource GhostButton}"
+                                        Visibility="Collapsed" Margin="0,0,8,6" Click="CancelDownload_Click"/>
+                                <Button x:Name="InstallUpdateBtn" Content="立即安装更新" Style="{StaticResource PrimaryButton}"
+                                        Visibility="Collapsed" Margin="0,0,8,6" Click="InstallUpdate_Click"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border x:Name="ReleaseNotesCard" Style="{StaticResource MslCard}" Visibility="Collapsed" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="更新日志" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
+                            <TextBlock x:Name="ReleaseNotesText" Text="" FontSize="13" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource MslCard}">
+                        <StackPanel>
+                            <TextBlock Text="更新策略" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+                            <CheckBox x:Name="AutoCheckBox" Content="启动时与后台定期（每 60 分钟）自动检查更新"
+                                      Margin="0,0,0,8" Checked="UpdatePref_Changed" Unchecked="UpdatePref_Changed"/>
+                            <CheckBox x:Name="AutoDownloadBox" Content="发现新版本后自动在后台下载并校验（安装前仍需确认）"
+                                      Margin="0,0,0,12" Checked="UpdatePref_Changed" Unchecked="UpdatePref_Changed"/>
+                            <TextBlock Text="更新通道" Style="{StaticResource MutedText}" Margin="0,0,0,6"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="ChannelStable" Content="Stable 正式版" GroupName="UpdateChannelGroup"
+                                             Style="{StaticResource FieldChoice}" Width="140" Margin="0,0,8,0" Checked="UpdateChannel_Checked"/>
+                                <RadioButton x:Name="ChannelBeta" Content="Beta 测试版" GroupName="UpdateChannelGroup"
+                                             Style="{StaticResource FieldChoice}" Width="130" Margin="0,0,8,0" Checked="UpdateChannel_Checked"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- 4. About & Safe Exit -->
                 <Border x:Name="AboutPanel" Style="{StaticResource MslCard}" Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock Text="安全退出" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
