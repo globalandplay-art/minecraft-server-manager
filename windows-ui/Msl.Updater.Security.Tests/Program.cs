@@ -73,7 +73,7 @@ if (args.Length >= 5 && args[0] == "--verify-bundle")
     var trust = UpdateSignatureVerifier.VerifyTrustMetadata(trustRaw, trustSig, rootPub, minTrust, DateTimeOffset.UtcNow);
     var doc = JsonDocument.Parse(manRaw);
     string fileName = doc.RootElement.GetProperty("fileName").GetString()!;
-    if (fileName != "MSL-Windows-x64.zip") throw new SecurityException("Unexpected package name");
+    if (fileName is not ("MSL-Windows-x64-Setup.exe" or "MSL-Windows-x64.zip")) throw new SecurityException($"Unexpected package name: {fileName}");
     string artifactPath = Path.Combine(bundleDir, fileName);
 
     var verified = UpdateSignatureVerifier.VerifyManifestWithTrust(
