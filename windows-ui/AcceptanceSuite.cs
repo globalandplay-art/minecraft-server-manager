@@ -919,7 +919,7 @@ public static class AcceptanceSuite
                 var allInstModules = leftNavPanel.Children.OfType<FrameworkElement>().ToList();
                 var visibleRows = UiMotion.CollectVisibleRows(allInstModules, leftNavScroller);
                 bool offscreenCulled = allInstModules.Count == 15 && visibleRows.Count < allInstModules.Count && visibleRows.Count >= 2;
-                bool instancesSidebar460 = leftSidebar.Visibility == Visibility.Visible && Math.Abs(leftSidebar.ActualWidth - 460) < 2.0;
+                bool instancesSidebar460 = leftSidebar.Visibility == Visibility.Visible && Math.Abs(leftSidebar.ActualWidth - 320) < 2.0;
 
                 // Scenario B: Settings -> Personalization module order + switch to Runtime + settle check
                 w.RunSelfTestStep("settings");
@@ -934,8 +934,8 @@ public static class AcceptanceSuite
                     Math.Abs(m.Opacity - 1.0) < 0.01 &&
                     (m.RenderTransform is not TranslateTransform tt || Math.Abs(tt.Y) < 0.01));
 
-                // Sidebar stays 168 when switching Settings -> Wizard, expands to 460 when returning to Instances
-                bool sidebarOpenAt188 = leftSidebar.Visibility == Visibility.Visible && Math.Abs(leftSidebar.ActualWidth - 168) < 2.0;
+                // Sidebar is 144 on Settings, 168 on Wizard, expands to 320 when returning to Instances
+                bool sidebarOpenAt188 = leftSidebar.Visibility == Visibility.Visible && Math.Abs(leftSidebar.ActualWidth - 144) < 2.0;
                 w.RunSelfTestStep("wizard");
                 await Task.Delay(550);
                 await FlushUiAsync();
@@ -1015,7 +1015,7 @@ public static class AcceptanceSuite
 
                 var contentHost = FindByName<Grid>(w, "ContentHost")!;
                 bool lastTargetWins = contentHost.Children.Count == 1 && ReferenceEquals(contentHost.Children[0], w.InstancesPageView);
-                bool sidebarUnifiedWithInstances = leftSidebar.Visibility == Visibility.Visible && Math.Abs(leftSidebar.ActualWidth - 460) < 2.0 && leftNavPanel.Children.Count == 15;
+                bool sidebarUnifiedWithInstances = leftSidebar.Visibility == Visibility.Visible && Math.Abs(leftSidebar.ActualWidth - 320) < 2.0 && leftNavPanel.Children.Count == 15;
                 bool workspaceRestoredHitTest = w.WorkspacePageView.IsHitTestVisible;
 
                 await w.CloseCleanlyForTestAsync(mock);
@@ -1145,7 +1145,7 @@ public static class AcceptanceSuite
                     string taskRestoreDiag = $"open={w.IsTaskFeedOpen},child={chChild?.GetType().Name},sbW={leftSidebar.ActualWidth:F1},sbVis={leftSidebar.Visibility}";
                     bool taskOverlayRestoredSettings = !w.IsTaskFeedOpen
                         && ReferenceEquals(chChild, w.SettingsPageView)
-                        && Math.Abs(leftSidebar.ActualWidth - 168) < 2.0;
+                        && Math.Abs(leftSidebar.ActualWidth - 144) < 2.0;
 
                     // 9e. Incremental instance state update during entrance preserves Border instance in LeftNavPanel
                     w.RunSelfTestStep("instances");
@@ -1163,7 +1163,7 @@ public static class AcceptanceSuite
                     bool rowPreservedInPlace = firstRowObj != null
                         && leftNavPanel.Children.Count == 2
                         && ReferenceEquals(firstRowObj, leftNavPanel.Children[0])
-                        && CollectAllText(firstRowObj).Contains("运行中");
+                        && CollectAllText(firstRowObj).Contains("停止");
 
                     await w.CloseCleanlyForTestAsync(mock);
                     Assert(heldHiddenBeforeReset && restoredAfterSwap && midShrinkWizardOk && settingsClickBackOk && wizardClickBackOk && expanderNoScaleTransform && expanderExpandedAutoHeight && expanderCollapsedHidden && taskOverlayNoScale && taskOverlayRestoredSettings && rowPreservedInPlace,

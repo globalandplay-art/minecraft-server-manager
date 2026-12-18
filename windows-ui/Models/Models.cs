@@ -153,7 +153,8 @@ public enum AccentSchemeId
     SkyBlue = 0,
     Emerald = 1,
     TwilightPurple = 2,
-    AmberOrange = 3
+    AmberOrange = 3,
+    CinnabarRed = 4
 }
 
 

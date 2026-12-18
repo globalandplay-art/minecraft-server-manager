@@ -78,58 +78,91 @@
                     </Border>
                 </StackPanel>
 
-                <!-- 3. Software Updates -->
+                <!-- 3. Software Updates (Section 18 compact v1.4 layout) -->
                 <StackPanel x:Name="UpdatesPanel" Visibility="Collapsed">
-                    <Border Style="{StaticResource MslCard}" Margin="0,0,0,12">
+                    <Border Style="{StaticResource MslCard}" Margin="0,0,0,12" Padding="14">
                         <StackPanel>
                             <Grid Margin="0,0,0,8">
-                                <TextBlock Text="版本与状态" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
-                                <Button x:Name="CheckUpdateBtn" Content="检查更新" Style="{StaticResource PrimaryButton}"
-                                        HorizontalAlignment="Right" Click="CheckUpdate_Click"/>
+                                <TextBlock Text="版本信息" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                <TextBlock Text="Windows x64" Style="{StaticResource MutedText}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
-                            <TextBlock x:Name="UpdateCurrentText" Text="当前版本：读取中…" FontSize="13" Margin="0,0,0,4"/>
-                            <TextBlock x:Name="UpdateStatusText" Text="状态：空闲" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,4"/>
-                            <TextBlock x:Name="UpdateLastCheckText" Text="上次检查：尚未检查" Style="{StaticResource MutedText}" Margin="0,0,0,10"/>
+                            <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="96"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="当前版本" Style="{StaticResource MutedText}" FontSize="13"/>
+                                <TextBlock x:Name="UpdateCurrentText" Grid.Column="1" Text="读取中…" FontSize="13"/>
+                            </Grid>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="96"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="上次检查" Style="{StaticResource MutedText}" FontSize="13"/>
+                                <TextBlock x:Name="UpdateLastCheckText" Grid.Column="1" Text="尚未检查" Style="{StaticResource MutedText}" FontSize="13"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource MslCard}" Margin="0,0,0,12" Padding="14">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,10">
+                                <TextBlock Text="软件更新" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                <Button x:Name="CheckUpdateBtn" Content="检查更新" Style="{StaticResource PrimaryButton}"
+                                        Height="28" MinWidth="76" HorizontalAlignment="Right" Click="CheckUpdate_Click"/>
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <Ellipse x:Name="UpdateStateDot" Width="8" Height="8" StrokeThickness="0"
+                                         Fill="{DynamicResource Msl.StatusStoppedDot}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="UpdateStatusText" Text="就绪" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            </StackPanel>
 
                             <StackPanel x:Name="UpdateProgressBox" Visibility="Collapsed" Margin="0,0,0,10">
-                                <ProgressBar x:Name="UpdateProgressBar" Minimum="0" Maximum="100" Value="0" Height="8" Margin="0,0,0,6"/>
+                                <ProgressBar x:Name="UpdateProgressBar" Minimum="0" Maximum="100" Value="0" Height="6" Margin="0,0,0,6"/>
                                 <TextBlock x:Name="UpdateProgressDetail" Text="" Style="{StaticResource MutedText}"/>
                             </StackPanel>
 
                             <WrapPanel Margin="0,2,0,0">
                                 <Button x:Name="DownloadUpdateBtn" Content="下载更新" Style="{StaticResource PrimaryButton}"
-                                        Visibility="Collapsed" Margin="0,0,8,6" Click="DownloadOrResume_Click"/>
+                                        Height="28" Visibility="Collapsed" Margin="0,0,8,6" Click="DownloadOrResume_Click"/>
                                 <Button x:Name="PauseUpdateBtn" Content="暂停下载"
-                                        Visibility="Collapsed" Margin="0,0,8,6" Click="PauseDownload_Click"/>
+                                        Height="28" Visibility="Collapsed" Margin="0,0,8,6" Click="PauseDownload_Click"/>
                                 <Button x:Name="CancelUpdateBtn" Content="取消下载" Style="{StaticResource GhostButton}"
-                                        Visibility="Collapsed" Margin="0,0,8,6" Click="CancelDownload_Click"/>
+                                        Height="28" Visibility="Collapsed" Margin="0,0,8,6" Click="CancelDownload_Click"/>
                                 <Button x:Name="InstallUpdateBtn" Content="立即安装更新" Style="{StaticResource PrimaryButton}"
-                                        Visibility="Collapsed" Margin="0,0,8,6" Click="InstallUpdate_Click"/>
+                                        Height="28" Visibility="Collapsed" Margin="0,0,8,6" Click="InstallUpdate_Click"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>
 
-                    <Border x:Name="ReleaseNotesCard" Style="{StaticResource MslCard}" Visibility="Collapsed" Margin="0,0,0,12">
+                    <Border x:Name="ReleaseNotesCard" Style="{StaticResource MslCard}" Visibility="Collapsed" Margin="0,0,0,12" Padding="14">
                         <StackPanel>
                             <TextBlock Text="更新日志" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
                             <TextBlock x:Name="ReleaseNotesText" Text="" FontSize="13" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Border>
 
-                    <Border Style="{StaticResource MslCard}">
+                    <Border Style="{StaticResource MslCard}" Padding="14">
                         <StackPanel>
-                            <TextBlock Text="更新策略" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+                            <TextBlock Text="更新设置" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
                             <CheckBox x:Name="AutoCheckBox" Content="启动时与后台定期（每 60 分钟）自动检查更新"
                                       Margin="0,0,0,8" Checked="UpdatePref_Changed" Unchecked="UpdatePref_Changed"/>
                             <CheckBox x:Name="AutoDownloadBox" Content="发现新版本后自动在后台下载并校验（安装前仍需确认）"
                                       Margin="0,0,0,12" Checked="UpdatePref_Changed" Unchecked="UpdatePref_Changed"/>
-                            <TextBlock Text="更新通道" Style="{StaticResource MutedText}" Margin="0,0,0,6"/>
-                            <StackPanel Orientation="Horizontal">
-                                <RadioButton x:Name="ChannelStable" Content="Stable 正式版" GroupName="UpdateChannelGroup"
-                                             Style="{StaticResource FieldChoice}" Width="140" Margin="0,0,8,0" Checked="UpdateChannel_Checked"/>
-                                <RadioButton x:Name="ChannelBeta" Content="Beta 测试版" GroupName="UpdateChannelGroup"
-                                             Style="{StaticResource FieldChoice}" Width="130" Margin="0,0,8,0" Checked="UpdateChannel_Checked"/>
-                            </StackPanel>
+                            <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="96"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="更新渠道" Style="{StaticResource MutedText}" FontSize="13" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                    <RadioButton x:Name="ChannelStable" Content="正式版" GroupName="UpdateChannelGroup"
+                                                 Style="{StaticResource FieldChoice}" Width="108" Margin="0,0,8,0" Checked="UpdateChannel_Checked"/>
+                                    <RadioButton x:Name="ChannelBeta" Content="预览版" GroupName="UpdateChannelGroup"
+                                                 Style="{StaticResource FieldChoice}" Width="108" Margin="0,0,8,0" Checked="UpdateChannel_Checked"/>
+                                </StackPanel>
+                            </Grid>
                         </StackPanel>
                     </Border>
                 </StackPanel>

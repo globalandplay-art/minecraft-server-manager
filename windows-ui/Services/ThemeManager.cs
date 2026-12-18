@@ -79,6 +79,20 @@ public static class ThemeManager
             SurfaceBg: Hex("#FCFAFE")
         ),
         new(
+            AccentSchemeId.CinnabarRed,
+            "朱砂红",
+            "红石朱砂红 · 沉稳鲜明",
+            Ink: Hex("#443233"),
+            Action: Hex("#A9131F"),
+            Brand: Hex("#E24947"),
+            Bright: Hex("#ED756E"),
+            Outline: Hex("#F69B94"),
+            SelectedBg: Hex("#FFDFDC"),
+            HoverBg: Hex("#FFF2F0"),
+            CanvasBg: Hex("#FAF4F4"),
+            SurfaceBg: Hex("#FEFCFC")
+        ),
+        new(
             AccentSchemeId.AmberOrange,
             "琥珀橙",
             "熔炉暖琥珀 · 醒目温暖",
@@ -145,6 +159,7 @@ public static class ThemeManager
                 AccentSchemeId.SkyBlue => p.Brand,               // #1370F3 (white contrast 4.53:1)
                 AccentSchemeId.Emerald => Hex("#198245"),        // white contrast 4.88:1
                 AccentSchemeId.TwilightPurple => Hex("#7B46D9"), // white contrast 5.65:1
+                AccentSchemeId.CinnabarRed => Hex("#C9222B"),    // white contrast 5.51:1
                 AccentSchemeId.AmberOrange => Hex("#A35A0A"),    // darkened warm amber endpoint, white 5.38:1
                 _ => p.Brand
             };
@@ -283,6 +298,10 @@ public static class ThemeManager
         SetBrush(resources, "Msl.PrimaryBtnPressedBg", primaryBtnPressed);
         SetBrush(resources, "Msl.PrimaryBtnFg", primaryBtnFg);
         SetBrush(resources, "Msl.PrimaryBtnBorder", primaryBtnBorder);
+        // Independent semantic solid status dot brushes (Section 5.3: never shift with accent hue)
+        SetBrush(resources, "Msl.StatusRunningDot", dark ? Hex("#79C99C") : Hex("#067647"));
+        SetBrush(resources, "Msl.StatusBusyDot", dark ? Hex("#F5BA77") : Hex("#B54708"));
+        SetBrush(resources, "Msl.StatusStoppedDot", dark ? Hex("#87909C") : Hex("#78828A"));
         SetBrush(resources, "Msl.PrimaryBtnHoverBorder", primaryBtnHoverBorder);
         SetBrush(resources, "Msl.DisabledBg", disabledBg);
         SetBrush(resources, "Msl.DisabledFg", disabledFg);

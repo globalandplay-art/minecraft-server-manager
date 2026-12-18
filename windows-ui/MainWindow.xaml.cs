@@ -465,7 +465,7 @@ public partial class MainWindow : Window
     private void ShowInstancesView()
     {
         if (_activePrimary == "instances" && ContentHost.Children.Count > 0) return;
-        TransitionPrimary("instances", 460, BuildInstanceSidebarItems, () => { }, () => _instancesPage.RestoreScrollAndFocus());
+        TransitionPrimary("instances", 320, BuildInstanceSidebarItems, () => { }, () => _instancesPage.RestoreScrollAndFocus());
     }
 
     private void ShowWizardView()
@@ -483,7 +483,7 @@ public partial class MainWindow : Window
     private void ShowSettingsView()
     {
         if (_activePrimary == "settings" && ContentHost.Children.Count > 0) return;
-        TransitionPrimary("settings", 168, () => _settingsNavs.Values, () =>
+        TransitionPrimary("settings", 144, () => _settingsNavs.Values, () =>
         {
             _suppressSideNavSwitch = true;
             if (_settingsNavs.TryGetValue(_activeSettingsTab, out var rb)) rb.IsChecked = true;
@@ -560,11 +560,11 @@ public partial class MainWindow : Window
     {
         if (_latestInstances.Count == 0)
         {
-            SetLeftNav(true, BuildInstanceSidebarItems(), 460, playEnter: false);
+            SetLeftNav(true, BuildInstanceSidebarItems(), 320, playEnter: false);
             return;
         }
 
-        LeftSidebarInner.Width = Math.Max(120, 460 - 18);
+        LeftSidebarInner.Width = Math.Max(120, 320 - 18);
         var byId = new Dictionary<string, UIElement>();
         var stale = new List<UIElement>();
         foreach (UIElement child in LeftNavPanel.Children)
@@ -1153,7 +1153,7 @@ public partial class MainWindow : Window
         ContentHost.IsHitTestVisible = true;
         TopNavPanel.IsHitTestVisible = true;
 
-        double targetSidebarWidth = _activePrimary == "instances" ? 460 : 168;
+        double targetSidebarWidth = _activePrimary == "instances" ? 320 : _activePrimary == "settings" ? 144 : 168;
         _sidebarWidth = targetSidebarWidth;
 
         _sidebarExitTransition?.Cancel();

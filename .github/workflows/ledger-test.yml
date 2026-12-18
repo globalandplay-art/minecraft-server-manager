@@ -1,0 +1,32 @@
+name: Test signed version ledger
+on:
+  push:
+    branches: ['ci/ledger-003a-*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: node scripts/DistSimulation/test-ledger.mjs
+      - run: node scripts/Ledger/test.mjs
+      - run: node scripts/Ledger/verify.mjs
+      - name: Inspect protections without changing settings
+        shell: pwsh
+        run: |
+          $repo = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
+          foreach ($branch in 'msl-upload','ledger-test/dist004003a-20261215','ledger-test/backup-20261215') {
+            $name = [uri]::EscapeDataString($branch)
+            $info = Invoke-RestMethod "$repo/branches/$name"
+            Write-Host "PROTECTION $branch protected=$($info.protected)"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: simulated-ledger-checkpoint
+          path: verified-checkpoint.json
+          if-no-files-found: error
+          retention-days: 14

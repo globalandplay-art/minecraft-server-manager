@@ -1,21 +1,47 @@
-<UserControl x:Class="Msl.Desktop.Pages.PlayersView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
- <DockPanel>
-  <Border DockPanel.Dock="Top" Style="{StaticResource MslCard}" Margin="0,0,0,10" Padding="12">
-   <StackPanel>
-    <WrapPanel x:Name="Tabs">
-     <RadioButton GroupName="Roster" Style="{StaticResource SubTabItemStyle}" Content="在线玩家" Tag="online" IsChecked="True"/>
-     <RadioButton GroupName="Roster" Style="{StaticResource SubTabItemStyle}" Content="白名单" Tag="white"/>
-     <RadioButton GroupName="Roster" Style="{StaticResource SubTabItemStyle}" Content="管理员" Tag="ops"/>
-     <RadioButton GroupName="Roster" Style="{StaticResource SubTabItemStyle}" Content="封禁名单" Tag="ban"/>
-    </WrapPanel>
-    <DockPanel Margin="0,10,0,0">
-     <Button DockPanel.Dock="Right" Content="刷新" Click="Refresh_Click"/>
-     <Button x:Name="Add" ToolTip="停服时无法可靠核验新增玩家身份，请启动服务器后添加" ToolTipService.ShowOnDisabled="True" DockPanel.Dock="Right" Margin="8,0" Click="Add_Click"/>
-     <TextBox x:Name="PlayerBox" ToolTip="搜索玩家，或输入完整游戏名" AutomationProperties.Name="搜索或输入玩家名称"/>
+<UserControl x:Class="Msl.Desktop.Pages.PlayersView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <DockPanel>
+        <!-- Unified List-Management Toolbar (SPEC-016 / Section 16) -->
+        <Border DockPanel.Dock="Top" Style="{StaticResource MslCard}" Margin="0,0,0,12" Padding="14,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <Button x:Name="Add" Grid.Column="0" Content="添加玩家" Style="{StaticResource PrimaryButton}"
+                        Height="28" MinWidth="76" Margin="0,0,8,0"
+                        ToolTip="输入玩家名称后可加入白名单、设为管理员或封禁（停服时无法核验未知玩家）"
+                        ToolTipService.ShowOnDisabled="True" Click="Add_Click"/>
+
+                <TextBox x:Name="PlayerBox" Grid.Column="1" Height="28" Margin="0,0,8,0"
+                         ToolTip="搜索玩家名称或 UUID，或输入完整玩家名后点击添加"
+                         AutomationProperties.Name="搜索玩家名称或 UUID"/>
+
+                <ComboBox x:Name="FilterBox" Grid.Column="2" Height="28" Width="146"
+                          SelectionChanged="FilterBox_Changed"
+                          AutomationProperties.Name="玩家分类筛选">
+                    <ComboBoxItem Tag="all" Content="全部玩家" IsSelected="True"/>
+                    <ComboBoxItem Tag="online" Content="在线玩家"/>
+                    <ComboBoxItem Tag="offline" Content="离线玩家"/>
+                    <ComboBoxItem Tag="white" Content="白名单"/>
+                    <ComboBoxItem Tag="ops" Content="管理员"/>
+                    <ComboBoxItem Tag="ban" Content="封禁名单"/>
+                </ComboBox>
+            </Grid>
+        </Border>
+
+        <!-- Unified Single Player List Card -->
+        <Border Style="{StaticResource MslCard}" Padding="14,12">
+            <DockPanel>
+                <TextBlock x:Name="Hint" DockPanel.Dock="Top" Margin="0,0,0,10" TextWrapping="Wrap"
+                           Style="{StaticResource MutedText}" FontSize="13"/>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="Rows"/>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
     </DockPanel>
-    <TextBlock x:Name="Hint" Margin="0,6,0,0" TextWrapping="Wrap" Style="{StaticResource MutedText}"/>
-   </StackPanel>
-  </Border>
-  <Border Style="{StaticResource MslCard}" Padding="8"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="Rows"/></ScrollViewer></Border>
- </DockPanel>
 </UserControl>

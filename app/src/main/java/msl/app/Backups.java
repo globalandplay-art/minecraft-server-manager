@@ -149,21 +149,17 @@ final class Backups {
     private static ArchiveSlot pinSlot(Path target) {
         return ARCHIVE_SLOTS.compute(target, (k, existing) -> {
             ArchiveSlot s = existing != null ? existing : new ArchiveSlot();
-            synchronized (s) {
-                s.pins++;
-            }
+            // Pins are map-owned. Waiting for the slot here blocks colliding keys.
+            s.pins++;
             return s;
         });
     }
 
     private static void unpinSlot(Path target, ArchiveSlot slot) {
         ARCHIVE_SLOTS.computeIfPresent(target, (k, s) -> {
-            synchronized (s) {
-                if (s == slot) {
-                    s.pins = Math.max(0, s.pins - 1);
-                }
-                return (s.pins == 0 && s.activeRestores == 0 && !s.deletePending) ? null : s;
-            }
+            if (s != slot || s.pins <= 0) throw new IllegalStateException("Archive pin mismatch");
+            // All mutations finish before their respective per-key unpins.
+            return (--s.pins == 0 && s.activeRestores == 0 && !s.deletePending) ? null : s;
         });
     }
 

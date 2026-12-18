@@ -138,6 +138,9 @@ public partial class WorkspacePage : UserControl
 
         CoreIconHost.Content = null;
         CoreBadgeHost.Content = null;
+        WorkspaceStatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Msl.StatusStoppedDot");
+        StateBadgeHost.Visibility = Visibility.Visible;
+        BoundIdHint.Visibility = Visibility.Visible;
         StateBadgeHost.Content = StatusBadgeHelper.CreateBadge("实例不存在", "\uE7BA", "Msl.WarningBg", "Msl.WarningFg");
         BoundIdHint.Text = _allInstances.Count == 0 ? "当前没有可用实例" : "当前实例已不存在，请重新选择";
 
@@ -198,6 +201,10 @@ public partial class WorkspacePage : UserControl
 
         CoreIconHost.Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, 28);
         var st = StatusBadgeHelper.DescribeState(item.State);
+        WorkspaceStatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, InstancesPage.ResolveStatusDotKey(item.State));
+        WorkspaceIdentityHost.ToolTip = $"{item.Name} · {item.ProviderLabel} {item.Version} · {st.Text} · Java {item.JavaMajor} · {item.MemoryMiB} MiB · 地址 {item.DisplayAddress}";
+        StateBadgeHost.Visibility = Visibility.Collapsed;
+        BoundIdHint.Visibility = Visibility.Collapsed;
         StateBadgeHost.Content = StatusBadgeHelper.CreateBadge(st.Text, st.Glyph, st.BgKey, st.FgKey);
         BoundIdHint.Text = item.DisplayAddress;
 

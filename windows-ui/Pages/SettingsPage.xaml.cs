@@ -336,7 +336,14 @@ public partial class SettingsPage : UserControl
 
     private void ApplyUpdateSnapshot(UpdateSnapshot snap)
     {
-        UpdateCurrentText.Text = $"当前版本：{snap.CurrentVersion}（Build #{snap.CurrentBuildNumber} · 通道 {snap.Channel}）";
+        UpdateCurrentText.Text = $"{snap.CurrentVersion}（Build #{snap.CurrentBuildNumber} · {snap.Channel}）";
+        string dotKey = snap.Status switch
+        {
+            UpdateStatus.UpToDate or UpdateStatus.ReadyToInstall => "Msl.StatusRunningDot",
+            UpdateStatus.Checking or UpdateStatus.UpdateAvailable or UpdateStatus.Downloading or UpdateStatus.Verifying or UpdateStatus.WaitingForServerStop or UpdateStatus.Installing => "Msl.StatusBusyDot",
+            _ => "Msl.StatusStoppedDot"
+        };
+        UpdateStateDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotKey);
         string sizeLabel = snap.TotalBytes > 0 ? $" · 安装包 {snap.TotalBytes / (1024.0 * 1024.0):F2} MiB" : "";
         string statusLine = snap.Status switch
         {

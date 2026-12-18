@@ -195,14 +195,27 @@ public partial class InstancesPage : UserControl
         public InstanceItem Item = null!;
         public ContentControl IconHost = null!;
         public string IconSignature = "";
-        public Grid TopLine = null!;
+        public System.Windows.Shapes.Ellipse StatusDot = null!;
         public TextBlock NameBlock = null!;
-        public Border StateBadge = null!;
-        public Border CoreBadge = null!;
-        public Border? EulaBadge;
         public TextBlock MetaBlock = null!;
         public StackPanel ActionPanel = null!;
         public string ActionKind = "";
+        public Button OpenBtn = null!;
+    }
+
+    public static string ResolveStatusDotKey(string? state) => state switch
+    {
+        "RUNNING" => "Msl.StatusRunningDot",
+        "STARTING" or "STOPPING" or "RESTARTING" => "Msl.StatusBusyDot",
+        _ => "Msl.StatusStoppedDot"
+    };
+
+    private static string BuildInstanceTooltip(InstanceItem item)
+    {
+        var st = StatusBadgeHelper.DescribeState(item.State);
+        string playersPart = string.IsNullOrWhiteSpace(item.PlayersText) ? "" : $" · 在线 {item.PlayersText}";
+        string eulaPart = item.EulaAccepted ? "" : " · 待接受 EULA";
+        return $"{item.Name} · {item.ProviderLabel} {item.Version} · {st.Text}{eulaPart} · Java {item.JavaMajor} · {item.MemoryMiB} MiB · 地址 {item.DisplayAddress}{playersPart}";
     }
 
     public string? GetRowInstanceId(UIElement el) => (el as FrameworkElement)?.Tag is InstanceRowHandle h ? h.Item.Id : null;
@@ -212,56 +225,20 @@ public partial class InstancesPage : UserControl
         if (el is not Border row || row.Tag is not InstanceRowHandle h || h.Item.Id != item.Id) return false;
         h.Item = item;
         h.NameBlock.Text = item.Name;
-        h.NameBlock.ToolTip = item.Name;
+        h.MetaBlock.Text = $"{item.ProviderLabel} {item.Version}";
+        h.StatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, ResolveStatusDotKey(item.State));
+        string tip = BuildInstanceTooltip(item);
+        h.OpenBtn.ToolTip = tip;
 
         string nextIconSig = $"{item.Provider}|{item.Version}";
         if (h.IconSignature != nextIconSig)
         {
             h.IconSignature = nextIconSig;
-            h.IconHost.Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, (double)FindResource("ListDetailedIcon"));
+            h.IconHost.Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, 36);
         }
 
         bool isSelected = _lastFocusedInstanceId == item.Id;
         SurfaceMotion.Card(row, isSelected);
-
-        var st = StatusBadgeHelper.DescribeState(item.State);
-        var newStateBadge = RowBadge(st.Text, st.Glyph, st.BgKey, st.FgKey, 1);
-        int stateIdx = h.TopLine.Children.IndexOf(h.StateBadge);
-        if (stateIdx >= 0)
-        {
-            h.TopLine.Children.RemoveAt(stateIdx);
-            h.TopLine.Children.Insert(stateIdx, newStateBadge);
-        }
-        h.StateBadge = newStateBadge;
-
-        var newCoreBadge = RowBadge(
-            $"{item.ProviderLabel} {item.Version}", null, "Msl.ClearSurface", "Msl.ListSecondary", 2);
-        newCoreBadge.Margin = new Thickness(6, 0, 0, 0);
-        int coreIdx = h.TopLine.Children.IndexOf(h.CoreBadge);
-        if (coreIdx >= 0)
-        {
-            h.TopLine.Children.RemoveAt(coreIdx);
-            h.TopLine.Children.Insert(coreIdx, newCoreBadge);
-        }
-        h.CoreBadge = newCoreBadge;
-
-        if (!item.EulaAccepted)
-        {
-            if (h.EulaBadge == null)
-            {
-                h.EulaBadge = RowBadge("待接受 EULA", "\uE7BA", "Msl.WarningBg", "Msl.WarningFg", 3);
-                h.EulaBadge.Margin = new Thickness(6, 0, 0, 0);
-                h.TopLine.Children.Add(h.EulaBadge);
-            }
-        }
-        else if (h.EulaBadge != null)
-        {
-            h.TopLine.Children.Remove(h.EulaBadge);
-            h.EulaBadge = null;
-        }
-
-        string playersPart = string.IsNullOrWhiteSpace(item.PlayersText) ? "" : $" · 在线 {item.PlayersText}";
-        h.MetaBlock.Text = $"Java {item.JavaMajor} · {item.MemoryMiB} MiB · 地址 {item.DisplayAddress}{playersPart}";
 
         string nextKind = ResolveActionKind(item);
         if (h.ActionKind != nextKind)
@@ -275,6 +252,8 @@ public partial class InstancesPage : UserControl
     private static string ResolveActionKind(InstanceItem item)
     {
         if (!item.EulaAccepted) return "eula";
+        if (item.State == "STARTING") return "starting";
+        if (item.State == "STOPPING") return "stopping";
         if (item.IsActive) return "stop";
         if (item.State == "DEGRADED") return "recover";
         return "start";
@@ -305,9 +284,17 @@ public partial class InstancesPage : UserControl
         actionPanel.Children.Clear();
         if (!item.EulaAccepted)
         {
-            var eulaBtn = new Button { Content = "确认 EULA" };
+            var eulaBtn = new Button { Content = "EULA" };
             eulaBtn.Click += (_, e) => { e.Handled = true; _acceptEula(item); };
             actionPanel.Children.Add(eulaBtn);
+        }
+        else if (item.State == "STARTING")
+        {
+            actionPanel.Children.Add(new Button { Content = "启动中", IsEnabled = false });
+        }
+        else if (item.State == "STOPPING")
+        {
+            actionPanel.Children.Add(new Button { Content = "停止中", IsEnabled = false });
         }
         else if (item.IsActive)
         {
@@ -317,7 +304,7 @@ public partial class InstancesPage : UserControl
         }
         else if (item.State == "DEGRADED")
         {
-            var recBtn = new Button { Content = "恢复中断" };
+            var recBtn = new Button { Content = "恢复" };
             recBtn.Click += (_, e) => { e.Handled = true; _runInstanceAction(item.Id, "recover"); };
             actionPanel.Children.Add(recBtn);
         }
@@ -330,7 +317,10 @@ public partial class InstancesPage : UserControl
         foreach (Button action in actionPanel.Children)
         {
             action.Style = (Style)FindResource("ListAction");
-            action.Resources["Msl.ControlCornerRadius"] = new CornerRadius(5);
+            action.MinWidth = 56;
+            action.Height = 28;
+            action.Padding = new Thickness(8, 0, 8, 0);
+            action.Resources["Msl.ControlCornerRadius"] = new CornerRadius(3);
         }
     }
 
@@ -340,6 +330,11 @@ public partial class InstancesPage : UserControl
         var row = new Border
         {
             Style = (Style)FindResource("ListDetailed"),
+            Height = 52,
+            MinHeight = 52,
+            Margin = new Thickness(0, 0, 0, 3),
+            Padding = new Thickness(8, 0, 8, 0),
+            BorderThickness = new Thickness(1),
             Cursor = Cursors.Hand
         };
         void OpenRow()
@@ -384,55 +379,50 @@ public partial class InstancesPage : UserControl
 
         var iconHost = new ContentControl
         {
-            Width = (double)FindResource("ListDetailedIcon"),
-            Height = (double)FindResource("ListDetailedIcon"),
+            Width = 36,
+            Height = 36,
             Margin = new Thickness(0, 0, 10, 0),
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
-            Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, (double)FindResource("ListDetailedIcon"))
+            Content = StatusBadgeHelper.CreateVersionBlockIconForInstance(item.Version, item.Provider, 36)
         };
         Grid.SetColumn(iconHost, 0);
 
         var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var topLine = new Grid();
-        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int i = 0; i < 3; i++) topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var topLine = new DockPanel { LastChildFill = true };
+        var statusDot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 8,
+            Height = 8,
+            StrokeThickness = 0,
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
+        };
+        statusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, ResolveStatusDotKey(item.State));
+        DockPanel.SetDock(statusDot, Dock.Left);
+        topLine.Children.Add(statusDot);
+
         var nameBlock = new TextBlock
         {
             Text = item.Name,
             Style = (Style)FindResource("ListTitle"),
+            FontSize = 14,
             FontWeight = FontWeights.Medium,
-            ToolTip = item.Name,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0)
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
         };
         topLine.Children.Add(nameBlock);
 
-        var st = StatusBadgeHelper.DescribeState(item.State);
-        var stateBadge = RowBadge(st.Text, st.Glyph, st.BgKey, st.FgKey, 1);
-        topLine.Children.Add(stateBadge);
-
-        var coreBadge = RowBadge(
-            $"{item.ProviderLabel} {item.Version}", null, "Msl.ClearSurface", "Msl.ListSecondary", 2);
-        coreBadge.Margin = new Thickness(6, 0, 0, 0);
-        topLine.Children.Add(coreBadge);
-
-        Border? eulaBadge = null;
-        if (!item.EulaAccepted)
-        {
-            eulaBadge = RowBadge("待接受 EULA", "\uE7BA", "Msl.WarningBg", "Msl.WarningFg", 3);
-            eulaBadge.Margin = new Thickness(6, 0, 0, 0);
-            topLine.Children.Add(eulaBadge);
-        }
-
-        string playersPart = string.IsNullOrWhiteSpace(item.PlayersText) ? "" : $" · 在线 {item.PlayersText}";
         var meta = new TextBlock
         {
-            Text = $"Java {item.JavaMajor} · {item.MemoryMiB} MiB · 地址 {item.DisplayAddress}{playersPart}",
-            Style = (Style)FindResource("ListSubtitle")
+            Text = $"{item.ProviderLabel} {item.Version}",
+            Style = (Style)FindResource("ListSubtitle"),
+            FontSize = 12,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(14, 1, 0, 0)
         };
-        meta.SetBinding(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding("Text") { Source = meta });
         textStack.Children.Add(topLine);
         textStack.Children.Add(meta);
         Grid.SetColumn(textStack, 1);
@@ -440,13 +430,13 @@ public partial class InstancesPage : UserControl
         infoGrid.Children.Add(iconHost);
         infoGrid.Children.Add(textStack);
         openBtn.Content = infoGrid;
+        openBtn.ToolTip = BuildInstanceTooltip(item);
         Grid.SetColumn(openBtn, 0);
 
         var actionPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         actionPanel.MouseLeftButtonUp += (_, e) => e.Handled = true;
         actionPanel.PreviewMouseLeftButtonUp += (_, e) =>
         {
-            // Prevent bubbling to card row click while still allowing the inner button Click event
             if (e.OriginalSource == actionPanel) e.Handled = true;
         };
         SurfaceMotion.Card(row, isSelected, actions: actionPanel);
@@ -461,14 +451,12 @@ public partial class InstancesPage : UserControl
             Item = item,
             IconHost = iconHost,
             IconSignature = $"{item.Provider}|{item.Version}",
-            TopLine = topLine,
+            StatusDot = statusDot,
             NameBlock = nameBlock,
-            StateBadge = stateBadge,
-            CoreBadge = coreBadge,
-            EulaBadge = eulaBadge,
             MetaBlock = meta,
             ActionPanel = actionPanel,
-            ActionKind = ResolveActionKind(item)
+            ActionKind = ResolveActionKind(item),
+            OpenBtn = openBtn
         };
         return row;
     }

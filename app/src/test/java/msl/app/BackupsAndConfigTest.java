@@ -619,42 +619,71 @@ class BackupsAndConfigTest {
         var target2 = Backups.create(data, id, "target2", null);
 
         // Interleaving B: Restore registers protection first (pauses after register) -> Delete must reject with 使用中
+        Path archives = dir.resolve("backups");
+        // Equal hashes even with Windows case folding.
+        Path firstZip = Files.copy(archives.resolve(target2.file()), archives.resolve("C0.zip"));
+        Path otherZip = Files.copy(archives.resolve(backupOther.file()), archives.resolve("BO.zip"));
+        assertEquals(firstZip.hashCode(), otherZip.hashCode());
+        var events = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        var worker = new java.util.concurrent.atomic.AtomicReference<Thread>();
         var rRegistered = new CountDownLatch(1);
         var allowAcquireFinish = new CountDownLatch(1);
         Backups.onAcquireAfterRegisterHook = () -> {
+            worker.set(Thread.currentThread());
+            events.add("restore locked and registered");
             rRegistered.countDown();
-            try { assertTrue(allowAcquireFinish.await(5, TimeUnit.SECONDS)); }
+            try { assertTrue(allowAcquireFinish.await(5, TimeUnit.SECONDS)); events.add("restore leaving monitor"); }
             catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
         };
         try {
             var pool = Executors.newFixedThreadPool(2);
             try {
-                Future<AutoCloseable> guardFuture = pool.submit(() -> Backups.acquireRestoreProtection(data, id, target2.file()));
-                assertTrue(rRegistered.await(5, TimeUnit.SECONDS));
+                Future<AutoCloseable> guardFuture = pool.submit(() -> Backups.acquireRestoreProtection(data, id, "C0.zip"));
+
 
                 var delErr = new java.util.concurrent.atomic.AtomicReference<Throwable>();
                 Thread dThread = new Thread(() -> {
+                    events.add("delete waiting");
                     try {
-                        Backups.delete(data, id, target2.file());
+                        Backups.delete(data, id, "C0.zip");
                     } catch (Throwable t) {
                         delErr.set(t);
+                        events.add("delete rejected");
                     }
                 }, "delete-contender");
-                dThread.start();
-                long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(300);
-                while (dThread.isAlive() && dThread.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-                    Thread.onSpinWait();
-                }
-                // Parallel unrelated delete must still succeed immediately while target2 is protected!
-                Backups.delete(data, id, backupOther.file());
+                try {
+                    assertTrue(rRegistered.await(5, TimeUnit.SECONDS));
+                    dThread.start();
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                    while (dThread.isAlive() && dThread.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+                        Thread.sleep(1);
+                    }
+                    // Parallel unrelated delete must still succeed immediately while target2 is protected!
+                    assertEquals(Thread.State.BLOCKED, dThread.getState());
+                    events.add("collision delete started");
+                    pool.submit(() -> { Backups.delete(data, id, "BO.zip"); return null; }).get(2, TimeUnit.SECONDS);
+                    events.add("collision delete finished");
+                    assertFalse(Files.exists(otherZip));
 
-                allowAcquireFinish.countDown();
-                dThread.join(5000);
-                try (var guard = guardFuture.get(5, TimeUnit.SECONDS)) {
-                    assertNotNull(delErr.get());
-                    assertTrue(delErr.get().getMessage().contains("使用中"));
-                    assertTrue(Files.exists(dir.resolve("backups").resolve(target2.file())));
-                }
+                    allowAcquireFinish.countDown();
+                    dThread.join(5000);
+                    try (var guard = guardFuture.get(5, TimeUnit.SECONDS)) {
+                        assertNotNull(delErr.get());
+                        assertTrue(delErr.get().getMessage().contains("使用中"));
+                        assertTrue(Files.exists(dir.resolve("backups").resolve("C0.zip")));
+                    }
+                } catch (Throwable failure) {
+                    System.err.printf("events=%s registered=%d release=%d future=%s first=%s other=%s%n",
+                        events, rRegistered.getCount(), allowAcquireFinish.getCount(), guardFuture.state(),
+                        Files.exists(firstZip), Files.exists(otherZip));
+                    for (Thread thread : new Thread[]{worker.get(), dThread}) if (thread != null)
+                        System.err.println(thread + " " + thread.getState() + java.util.Arrays.toString(thread.getStackTrace()));
+                    if (delErr.get() != null) delErr.get().printStackTrace();
+                    allowAcquireFinish.countDown();
+                    try (var guard = guardFuture.get(5, TimeUnit.SECONDS)) { }
+                    catch (Exception e) { e.printStackTrace(); failure.addSuppressed(e); }
+                    throw failure;
+                } finally { allowAcquireFinish.countDown(); }
             } finally {
                 pool.shutdownNow();
             }

@@ -27,7 +27,11 @@
                           StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                 </Button>
 
-                <ContentControl x:Name="CoreIconHost" Grid.Column="1" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                <StackPanel x:Name="WorkspaceIdentityHost" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                    <ContentControl x:Name="CoreIconHost" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                    <Ellipse x:Name="WorkspaceStatusDot" Width="8" Height="8" StrokeThickness="0"
+                             Fill="{DynamicResource Msl.StatusStoppedDot}" VerticalAlignment="Center"/>
+                </StackPanel>
 
                 <ComboBox x:Name="InstanceSwitcher" Grid.Column="2" MinWidth="160" Margin="0,0,10,0"
                           ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}" SelectionChanged="InstanceSwitcher_Changed">
@@ -36,8 +40,8 @@
 
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                     <ContentControl x:Name="CoreBadgeHost" Visibility="Collapsed"/>
-                    <ContentControl x:Name="StateBadgeHost" Margin="0,0,8,0"/>
-                    <TextBlock x:Name="BoundIdHint" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Text="" Style="{StaticResource MutedText}"
+                    <ContentControl x:Name="StateBadgeHost" Visibility="Collapsed" Margin="0,0,8,0"/>
+                    <TextBlock x:Name="BoundIdHint" Visibility="Collapsed" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Text="" Style="{StaticResource MutedText}"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="160"/>
                 </StackPanel>
 

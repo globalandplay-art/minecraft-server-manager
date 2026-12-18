@@ -683,7 +683,7 @@
         </Setter>
     </Style>
 
-    <!-- TextBox & PasswordBox (V2.0: FontSize 13, MinHeight 32) -->
+    <!-- TextBox & PasswordBox (FORM-001-R4: 28 DIP height, 13 DIP font, r=3, 7 DIP horizontal inset) -->
     <Style TargetType="TextBox">
         <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
         <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
@@ -695,8 +695,8 @@
         <Setter Property="CaretBrush" Value="{DynamicResource Msl.TextPrimary}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource Msl.InputBorder}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="8,3"/>
-        <Setter Property="ToolTipService.InitialShowDelay" Value="450"/>
+        <Setter Property="Padding" Value="7,0"/>
+        <Setter Property="ToolTipService.InitialShowDelay" Value="100"/>
         <Setter Property="ToolTipService.BetweenShowDelay" Value="150"/>
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
         <Setter Property="Template">
@@ -790,23 +790,75 @@
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
                     <StackPanel Background="Transparent" MinHeight="22" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border x:Name="Box" Width="16" Height="16" CornerRadius="3"
+                        <Border x:Name="Box" Width="18" Height="18" CornerRadius="3" RenderTransformOrigin="0.5,0.5"
                                 controls:SurfaceMotion.Fill="{DynamicResource Msl.InputBg}"
-                                controls:SurfaceMotion.Stroke="{DynamicResource Msl.InputBorder}" BorderThickness="1">
-                            <Path x:Name="Check" Data="M2,7 L5.5,10.5 L12,3.5" Stroke="{DynamicResource Msl.SelectedFg}"
-                                  StrokeThickness="1.8" StrokeLineJoin="Round" StrokeDashArray="8.5 10" StrokeDashOffset="10" controls:FieldMotion.Marked="{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                controls:SurfaceMotion.Stroke="{DynamicResource Msl.InputBorder}" BorderThickness="1.4">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="BoxScale" ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
+                            <Path x:Name="Check" Width="12" Height="12" Stretch="Uniform" Data="M2,7 L5.5,10.5 L12,3.5"
+                                  Stroke="{DynamicResource Msl.SelectedFg}"
+                                  StrokeThickness="2.1" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                  RenderTransformOrigin="0.5,0.5" Opacity="0">
+                                <Path.RenderTransform>
+                                    <ScaleTransform x:Name="CheckScale" ScaleX="1" ScaleY="1"/>
+                                </Path.RenderTransform>
+                            </Path>
                         </Border>
-                        <ContentPresenter Margin="6,0,0,0" VerticalAlignment="Center"/>
+                        <ContentPresenter Margin="7,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Box" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.InputHoverBg}"/>
                             <Setter TargetName="Box" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.FocusBorder}"/>
                         </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BoxScale" Storyboard.TargetProperty="ScaleX" To="0.65" Duration="0:0:0.11"/>
+                                        <DoubleAnimation Storyboard.TargetName="BoxScale" Storyboard.TargetProperty="ScaleY" To="0.65" Duration="0:0:0.11"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimationUsingKeyFrames Storyboard.TargetName="BoxScale" Storyboard.TargetProperty="ScaleX">
+                                            <EasingDoubleKeyFrame KeyTime="0:0:0.13" Value="1.07"/>
+                                            <EasingDoubleKeyFrame KeyTime="0:0:0.24" Value="1.0"/>
+                                        </DoubleAnimationUsingKeyFrames>
+                                        <DoubleAnimationUsingKeyFrames Storyboard.TargetName="BoxScale" Storyboard.TargetProperty="ScaleY">
+                                            <EasingDoubleKeyFrame KeyTime="0:0:0.13" Value="1.07"/>
+                                            <EasingDoubleKeyFrame KeyTime="0:0:0.24" Value="1.0"/>
+                                        </DoubleAnimationUsingKeyFrames>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
+                        </Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Box" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
                             <Setter TargetName="Box" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.BrandMain}"/>
+                            <Setter TargetName="Check" Property="Opacity" Value="1"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="Check" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.18"/>
+                                        <DoubleAnimation Storyboard.TargetName="CheckScale" Storyboard.TargetProperty="ScaleX" From="0.22" To="1" Duration="0:0:0.18"/>
+                                        <DoubleAnimation Storyboard.TargetName="CheckScale" Storyboard.TargetProperty="ScaleY" From="0.22" To="1" Duration="0:0:0.18"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="Check" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.14"/>
+                                        <DoubleAnimation Storyboard.TargetName="CheckScale" Storyboard.TargetProperty="ScaleX" To="0.22" Duration="0:0:0.14"/>
+                                        <DoubleAnimation Storyboard.TargetName="CheckScale" Storyboard.TargetProperty="ScaleY" To="0.22" Duration="0:0:0.14"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Box" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.DisabledBg}"/>
@@ -856,20 +908,25 @@
                         <Border x:Name="FieldTint" IsHitTestVisible="False" Opacity="0"
                                 Background="{DynamicResource Msl.InputSelectedBg}" BorderBrush="{DynamicResource Msl.FocusBorder}"
                                 BorderThickness="1" CornerRadius="{DynamicResource Msl.ControlCornerRadius}"/>
-                        <Path IsHitTestVisible="False" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0"
+                        <Path x:Name="DropArrow" IsHitTestVisible="False" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0"
                               Width="11" Height="7" Data="M1,1 L5.5,5.5 L10,1" Stroke="{DynamicResource Msl.TextSecondary}"
-                              StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                              StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              RenderTransformOrigin="0.5,0.5">
+                            <Path.RenderTransform>
+                                <RotateTransform x:Name="DropArrowRotate" Angle="0"/>
+                            </Path.RenderTransform>
+                        </Path>
                         <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False"
                                           Content="{TemplateBinding SelectionBoxItem}"
                                           ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                                          Margin="8,2,26,2" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                                          Margin="7,0,26,0" VerticalAlignment="Center" HorizontalAlignment="Left"/>
                         <Popup x:Name="Popup" Placement="Bottom" controls:FieldMotion.Expanded="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}}"
                                AllowsTransparency="True" Focusable="False" PopupAnimation="None">
                             <Border x:Name="DropDownBorder"
                                     MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
-                                    Margin="0,3,0,0" CornerRadius="4"
+                                    Margin="0,-1,0,0" CornerRadius="0,0,3,3"
                                     Background="{DynamicResource Msl.CardBg}"
-                                    BorderBrush="{DynamicResource Msl.TintBorder}" BorderThickness="1"
+                                    BorderBrush="{DynamicResource Msl.FocusBorder}" BorderThickness="1"
                                     RenderTransformOrigin="0.5,0">
                                 
                                 <ScrollViewer VerticalScrollBarVisibility="Auto" SnapsToDevicePixels="True">
@@ -889,9 +946,23 @@
                             <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="0"/>
                         </Trigger>
 
-                        <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="1"/>
+                        <Trigger Property="IsDropDownOpen" Value="True">
+                            <Setter TargetName="FieldTint" Property="controls:FieldMotion.Intensity" Value="1"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
-                            
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="DropArrowRotate" Storyboard.TargetProperty="Angle" To="180" Duration="0:0:0.15"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="DropArrowRotate" Storyboard.TargetProperty="Angle" To="0" Duration="0:0:0.15"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{DynamicResource Msl.DisabledFg}"/>
@@ -904,13 +975,15 @@
             <Setter.Value>
                 <Style TargetType="ComboBoxItem">
                     <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
-                    <Setter Property="Padding" Value="10,7"/>
+                    <Setter Property="FontSize" Value="13"/>
+                    <Setter Property="MinHeight" Value="23"/>
+                    <Setter Property="Padding" Value="7,2"/>
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="ComboBoxItem">
-                                <Border x:Name="Bd" controls:SurfaceMotion.Fill="Transparent" controls:SurfaceMotion.Stroke="Transparent" BorderThickness="1"
-                                        Padding="{TemplateBinding Padding}" CornerRadius="5" Margin="3,1">
-                                    <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}"/>
+                                <Border x:Name="Bd" controls:SurfaceMotion.Fill="Transparent" controls:SurfaceMotion.Stroke="Transparent" BorderThickness="0"
+                                        Padding="{TemplateBinding Padding}" CornerRadius="0" Margin="0">
+                                    <ContentPresenter VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
                                 </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsHighlighted" Value="True">

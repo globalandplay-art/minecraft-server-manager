@@ -1,4 +1,8 @@
-# 验收记录 · 2026-12-09 UTC
+# 验收记录
+
+2026-12-13 23:00（北京时间） · [MSL-DIST-002](MSL-DIST-002.md) 及 R1、R2、R3 均已完成。运行 49114734034 Attempt 2 的 build、sign、verify 全部成功，九阶段通过，Stable 与 Beta 均拒绝测试挑战。历史待审批记录已由本次结果更新。[MSL-DIST-003](MSL-DIST-003.md) 进入设计阶段，未发布。
+
+## 2026-12-09 UTC
 
 目标机为 Debian 13 x64，Temurin JDK 21。测试使用独立临时目录，目录名含中文及空格。真实游戏端口仅绑定 127.0.0.1。
 
@@ -207,3 +211,30 @@ Linux `clean build` 通过，16 项 JUnit 测试通过。新增测试以隔离�
 windows-ui/MainWindow.xaml 和 windows-ui/Themes/SharedStyles.xaml 新增三个共用前景色的导航矢量图标，按钮 100×27 DIP，图标框 16×16 DIP，间距 6 DIP。保留导航与动画逻辑。
 
 WPF Release win-x64 发布成功，沿用 13-19 后端。自测 14/14。验收 30/31（Real-03 焦点）、30/31（Mock-08 disExit）、31/31。未修改测试或动画，前两次失败原因未确认。四主题深浅组合快速切换通过，实机多 DPI 未验。补丁正反检查及归档哈希通过。
+
+## 2026-12-13_20-29 · MSL-DIST-002-R2
+
+- 提交 3a1aeff619e891f2ea67eac6b5949b52adf796c8。补丁正反检查、actionlint 1.7.9、Java 21 clean build（84 个测试用例）、原生 OpenSSL 3.5.6 与 .NET 8 安全测试 11/11、正式根信任验证、WPF win-x64 发布、自测 14/14、验收 31/31 通过。首次本机 MSYS OpenSSL 启动失败，改用原生版后全套通过。
+- trust.json SHA256 CE03DC5695F3C9151766C8DC35EBA5980D2B7E218A52B71F2EA459446FABFF34，原始字节未变。增量补丁 SHA256 27C3F93D767F723F756D670ACD8DB1F3175FCE0EBA45DE8CC3DB3E744C3F50AA。
+- GitHub CI 49109708122 Windows / Linux 成功。Dry Run 49109986281 已触发，审批及正式密钥挑战尚未验收。未执行发布。
+
+## MSL-DIST-002-R3 · 2026-12-13_21-15
+提交 3dda04e144c265993d9daa46b728131ab4903a90。补丁 SHA256 86669368BBA70CE742D04F91D4BDF5BDFD1EA2ED6FD812BC32EBB81B53943162。actionlint、补丁正反检查通过。trust.json 哈希未变。
+隔离分支 49114225453 双平台通过。写回前 Ubuntu 临时密钥 12 场景通过。正式分支 49114270998 Windows 通过，Linux 首次 TunnelProcessTest.java:35 失败，原提交原测试重跑成功，签名场景 12/12。未修改业务代码。
+Dry Run 49114734034 build 成功，sign 待审批，verify 未执行。旧运行 49109986281 只有退出码，根因尚未确定。未访问本机正式私钥，未正式发布。
+
+## Windows 分发归档 · 2026-12-14_23-25
+
+MSL-DIST-003、R1、R2 的 Windows x64 自动化及人工验收全部完成。版本 2026-12-14_23-25，源码 ade62fbb1572f83297abca90251aaea3a2b2ba71。Linux 暂缓，隧道进程偶发失败与 CI 稳定性待处理，保留原测试和失败记录。 详见 [验收记录](MSL-DIST-003.md)。
+
+
+## 分发进度 · 2026-12-15
+
+MSL-DIST-004-001 已完成（2026-12-15）。Windows Dev 五阶段模拟分发通过，Actions 49330759265，源码 d9897605027e3b4d777ba7c78068d57e12970f5b。制品与报告归档在 dist/simulations/2026-12-15_00-11-dev-6，ZIP 和 9 项摘要、测试根及更新签名复核通过。仅用于测试，未正式发布。004-002 隔离开发中，Linux 暂缓。
+
+MSL-DIST-004-002 已完成 Dev 版本台账和六阶段模拟验收，Actions 49334605538，构建 101，源码 6472f57e52c9e6e43e3ed28f65714e8be4aaaca1。制品、台账与报告见 dist/simulations/2026-12-15_00-25-dev-101。004-003-A 进入隔离验证，生产发布未启用，Linux 暂缓。
+
+
+### 2026-12-15_01-17 · MSL-DIST-004-003-A 台账原型完成
+
+Actions 49341848744（d8efa9519b20476b0d44dd43fb0c3a8c8cc0078c）模拟核验通过。已授权写回，补丁正反向检查通过。归档 dist/simulations/2026-12-15_01-17-MSL-DIST-004-003-A。生产台账未完成，003-B 权限隔离和独立灾备待验。Linux 暂缓。
