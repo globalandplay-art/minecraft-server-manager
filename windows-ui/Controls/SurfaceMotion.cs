@@ -69,8 +69,8 @@ public static class SurfaceMotion
     {
         private readonly Border _row;
         private readonly bool _plain;
-        private readonly Border? _layer;
-        private readonly ScaleTransform _scale = new(.94, 1);
+        private readonly Border? _layer, _outline;
+        private readonly ScaleTransform _scale = new(.8, .8);
         private bool _selected, _pressed;
         private State? _state;
         public int Duration { get; private set; }
@@ -83,13 +83,22 @@ public static class SurfaceMotion
                 var pad = row.Padding;
                 _layer = new Border
                 {
-                    CornerRadius = row.CornerRadius, IsHitTestVisible = false, Opacity = 0,
+                    CornerRadius = new CornerRadius(0), IsHitTestVisible = false, Opacity = 0,
                     Margin = new Thickness(-pad.Left,-pad.Top,-pad.Right,-pad.Bottom),
                     RenderTransformOrigin = new Point(.5,.5), RenderTransform = _scale
                 };
                 _layer.SetResourceReference(Border.BackgroundProperty, "Msl.BrandMain");
                 Grid.SetColumnSpan(_layer, Math.Max(1, grid.ColumnDefinitions.Count));
                 grid.Children.Insert(0, _layer);
+                _outline = new Border
+                {
+                    Margin = _layer.Margin, IsHitTestVisible = false, Opacity = 0,
+                    CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1)
+                };
+                _outline.SetResourceReference(Border.BorderBrushProperty, "Msl.FocusBorder");
+                Grid.SetColumnSpan(_outline, Grid.GetColumnSpan(_layer));
+                Panel.SetZIndex(_outline, 1);
+                grid.Children.Add(_outline);
             }
             row.MouseEnter += (_,_) => Update(Enter);
             row.MouseLeave += (_,_) => { _pressed = false; Update(Leave); };
@@ -130,9 +139,25 @@ public static class SurfaceMotion
                     State.SelectedPressed => .23, State.SelectedHovered => .18, State.Selected => .14,
                     State.Pressed => .15, State.Hovered => .085, _ => 0
                 };
-                int ms = _row.IsLoaded && UiMotion.AnimationsEnabled ? duration : 0;
-                UiMotion.Tween(_layer, UIElement.OpacityProperty, opacity, ms);
-                UiMotion.Tween(_scale, ScaleTransform.ScaleXProperty, _pressed ? .98 : opacity > 0 ? 1 : .94, ms);
+                bool animate = duration != 0 && _row.IsLoaded && UiMotion.AnimationsEnabled;
+                if (!_row.IsLoaded && duration != 0 && opacity == 0 && _layer.Opacity == 0) return;
+                int fade = !animate ? 0 : hover ? 120 : 180;
+                UiMotion.Tween(_outline!, UIElement.OpacityProperty, hover ? 1 : 0, !animate ? 0 : hover ? 80 : 45);
+                UiMotion.Tween(_layer, UIElement.OpacityProperty, opacity, fade);
+                // Keep the outline at full size. Reset the background only once it is invisible.
+                int zoom = !animate ? 0 : _pressed ? 108 : duration == Release ? 144 : hover ? 192 : 180;
+                double target = _pressed ? .98 : 1;
+                foreach (var axis in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
+                {
+                    double from = (double)_scale.GetValue(axis);
+                    _scale.SetValue(axis, opacity == 0 ? .75 : target);
+                    _scale.BeginAnimation(axis, zoom == 0 ? null :
+                        new DoubleAnimation(from, target, TimeSpan.FromMilliseconds(zoom))
+                        {
+                            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                            FillBehavior = FillBehavior.Stop
+                        });
+                }
                 return;
             }
             var (fill,stroke) = state switch

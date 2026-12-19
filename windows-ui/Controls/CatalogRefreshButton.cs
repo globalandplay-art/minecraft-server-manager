@@ -60,7 +60,7 @@ internal sealed class CatalogRefreshButton : Button
             double from = (double)_scale.GetValue(dp), to = IsPressed ? .9 : 1;
             _scale.SetValue(dp,to);
             _scale.BeginAnimation(dp,UiMotion.AnimationsEnabled
-                ? new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(IsPressed ? 80 : 120))
+                ? new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(IsPressed ? 90 : 144))
                   { FillBehavior = FillBehavior.Stop, EasingFunction = new CubicEase() } : null);
         }
     }
@@ -70,7 +70,7 @@ internal sealed class CatalogRefreshButton : Button
         if (!UiMotion.AnimationsEnabled) return;
         double start = _spin.Angle % 360;
         _spin.BeginAnimation(RotateTransform.AngleProperty,
-            new DoubleAnimation(start,start+360,TimeSpan.FromMilliseconds(700)) { RepeatBehavior = RepeatBehavior.Forever });
+            new DoubleAnimation(start,start+360,TimeSpan.FromMilliseconds(800)) { RepeatBehavior = RepeatBehavior.Forever });
     }
 
     public void ShowState(WizardPage.RefreshState state)
@@ -83,7 +83,7 @@ internal sealed class CatalogRefreshButton : Button
         if (busy) { Spin(); return; }
         double angle = _spin.Angle % 360;
         _spin.BeginAnimation(RotateTransform.AngleProperty, UiMotion.AnimationsEnabled && angle > 0
-            ? new DoubleAnimation(angle,360,TimeSpan.FromMilliseconds(Math.Min(200,(360-angle)*700/360)))
+            ? new DoubleAnimation(angle,360,TimeSpan.FromMilliseconds(Math.Min(180,(360-angle)*800/360)))
               { FillBehavior = FillBehavior.Stop, EasingFunction = new QuadraticEase() } : null);
     }
 }

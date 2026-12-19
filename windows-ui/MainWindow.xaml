@@ -134,6 +134,10 @@
                             </StackPanel>
 
                             <!-- Secondary Nav Cards / Instance Cards (scrolls vertically with pre-reserved subtle gutter) -->
+                            <Grid x:Name="InstanceHeader" DockPanel.Dock="Top" Height="36" Visibility="Collapsed" Background="Transparent">
+                                <TextBlock Text="服务器实例" Margin="12,0,40,0" VerticalAlignment="Center"
+                                           Style="{StaticResource MutedText}" FontSize="13"/>
+                            </Grid>
                             <ScrollViewer x:Name="LeftNavScroller" VerticalScrollBarVisibility="Visible">
                                 <StackPanel x:Name="LeftNavPanel" Margin="0,0,2,0"/>
                             </ScrollViewer>

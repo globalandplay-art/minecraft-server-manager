@@ -31,7 +31,7 @@ public static class FieldMotion
         if (SystemParameters.HighContrast) to = 0;
         tint.Opacity = to;
         tint.BeginAnimation(UIElement.OpacityProperty, Enabled && tint.IsLoaded
-            ? Tween(from, to, to > from ? SurfaceMotion.Enter : SurfaceMotion.Leave) : null, HandoffBehavior.SnapshotAndReplace);
+            ? Tween(from, to, to > from ? 100 : 180) : null, HandoffBehavior.SnapshotAndReplace);
     }
 
     static DoubleAnimation Tween(double from, double to, int ms) =>
@@ -39,13 +39,63 @@ public static class FieldMotion
             FillBehavior = FillBehavior.Stop, EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
         };
 
+    // Scale only the indicator. The hit target and label stay fixed.
+    public static readonly DependencyProperty PressedProperty = DependencyProperty.RegisterAttached(
+        "Pressed", typeof(bool), typeof(FieldMotion), new PropertyMetadata(false, OnPressed));
+    public static void SetPressed(DependencyObject d, bool value) => d.SetValue(PressedProperty, value);
+    public static bool GetPressed(DependencyObject d) => (bool)d.GetValue(PressedProperty);
+
+    private static ScaleTransform Scale(FrameworkElement element)
+    {
+        if (element.RenderTransform is ScaleTransform { IsFrozen: false } scale) return scale;
+        var result = new ScaleTransform();
+        element.RenderTransform = result;
+        return result;
+    }
+
+    private static void OnPressed(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        var indicator = (FrameworkElement)d;
+        bool radio = indicator.TemplatedParent is System.Windows.Controls.RadioButton;
+        bool down = (bool)e.NewValue;
+        var scale = Scale(indicator);
+        double target = down ? (radio ? .68 : .65) : 1;
+        foreach (var axis in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
+        {
+            double from = (double)scale.GetValue(axis);
+            scale.SetValue(axis, target);
+            if (!Enabled || !indicator.IsLoaded || !indicator.IsEnabled)
+                scale.BeginAnimation(axis, null);
+            else if (down)
+                scale.BeginAnimation(axis, Tween(from, target, radio ? 100 : 110));
+            else
+            {
+                var release = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+                release.KeyFrames.Add(new LinearDoubleKeyFrame(from, TimeSpan.Zero));
+                release.KeyFrames.Add(new EasingDoubleKeyFrame(radio ? 1.06 : 1.07,
+                    TimeSpan.FromMilliseconds(radio ? 120 : 130), new CubicEase { EasingMode = EasingMode.EaseOut }));
+                release.KeyFrames.Add(new EasingDoubleKeyFrame(1, TimeSpan.FromMilliseconds(radio ? 220 : 240),
+                    new QuadraticEase { EasingMode = EasingMode.EaseOut }));
+                scale.BeginAnimation(axis, release);
+            }
+        }
+    }
+
     static void ChangeMark(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        var tick = (System.Windows.Shapes.Path)d;
-        double to = e.NewValue is true ? 0 : 10;
-        double from = tick.StrokeDashOffset;
-        tick.StrokeDashOffset = to;
-        tick.BeginAnimation(Shape.StrokeDashOffsetProperty, Enabled && tick.IsLoaded ? Tween(from,to,to == 0 ? 170 : 110) : null);
+        var mark = (FrameworkElement)d;
+        bool show = e.NewValue is true;
+        int ms = show ? 180 : mark is Ellipse ? 120 : 140;
+        bool animate = Enabled && mark.IsLoaded && mark.IsEnabled;
+        double from = mark.Opacity;
+        mark.Opacity = show ? 1 : 0;
+        mark.BeginAnimation(UIElement.OpacityProperty, animate ? Tween(from, show ? 1 : 0, ms) : null);
+        var scale = Scale(mark);
+        double start = from == 0 ? .22 : scale.ScaleX;
+        double target = show ? 1 : .22;
+        scale.ScaleX = scale.ScaleY = target;
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, animate ? Tween(start, target, ms) : null);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, animate ? Tween(start, target, ms) : null);
     }
 
     static void ChangePopup(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -68,7 +118,7 @@ public static class FieldMotion
             popup.IsOpen = open;
             return;
         }
-        int duration = open ? 155 : 110;
+        int duration = open ? 140 : 130;
         var fade = Tween(opacity, open ? 1 : 0, duration);
         if (!open) fade.Completed += (_,_) => { if (!GetExpanded(popup)) popup.IsOpen = false; };
         shift.BeginAnimation(TranslateTransform.YProperty,Tween(y,open ? 0 : -8,duration));

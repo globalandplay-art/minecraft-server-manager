@@ -346,7 +346,7 @@ public static class ThemeManager
         SetBrush(resources, "Msl.ModalBackdrop", modalBackdrop);
         SetBrush(resources, "Msl.ToastBg", toastBg);
 
-        resources["Msl.CardCornerRadius"] = new CornerRadius(5);
+        resources["Msl.CardCornerRadius"] = new CornerRadius(6);
         resources["Msl.ControlCornerRadius"] = new CornerRadius(3);
         resources["Msl.NavItemCornerRadius"] = new CornerRadius(3);
         resources["Msl.TopNavCornerRadius"] = new CornerRadius(13.5);

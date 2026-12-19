@@ -78,6 +78,19 @@ public partial class MainWindow : Window
     public MainWindow(IRpcClient rpc, UiSettings settings, bool enableTray = true)
     {
         InitializeComponent();
+        var refreshInstancesButton = new CatalogRefreshButton
+        {
+            Name = "RefreshInstancesButton", ToolTip = "刷新服务器列表"
+        };
+        System.Windows.Automation.AutomationProperties.SetName(refreshInstancesButton, "刷新服务器列表");
+        InstanceHeader.Children.Add(refreshInstancesButton);
+        refreshInstancesButton.Click += async (_, _) =>
+        {
+            if (_pollingInstances || _isPrimaryExiting || _activePrimary != "instances" || _taskFeedOpen) return;
+            refreshInstancesButton.ShowState(WizardPage.RefreshState.Refreshing);
+            try { await RefreshAllAsync(); }
+            finally { refreshInstancesButton.ShowState(WizardPage.RefreshState.Idle); }
+        };
         _rpc = rpc;
         _settings = settings;
         try
@@ -564,6 +577,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        InstanceHeader.Visibility = Visibility.Visible;
         LeftSidebarInner.Width = Math.Max(120, 320 - 18);
         var byId = new Dictionary<string, UIElement>();
         var stale = new List<UIElement>();
@@ -620,6 +634,8 @@ public partial class MainWindow : Window
         }
 
         LeftSidebar.Visibility = Visibility.Visible;
+        InstanceHeader.Visibility = _displayedPrimary == "instances" && _latestInstances.Count > 0
+            ? Visibility.Visible : Visibility.Collapsed;
         LeftSidebarInner.Width = Math.Max(120, targetWidth - 18);
         ContentHost.Margin = new Thickness(targetWidth, 0, 0, 0);
         LeftNavPanel.Children.Clear();

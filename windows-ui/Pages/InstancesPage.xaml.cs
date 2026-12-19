@@ -229,6 +229,7 @@ public partial class InstancesPage : UserControl
         h.StatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, ResolveStatusDotKey(item.State));
         string tip = BuildInstanceTooltip(item);
         h.OpenBtn.ToolTip = tip;
+        System.Windows.Automation.AutomationProperties.SetName(h.OpenBtn, tip);
 
         string nextIconSig = $"{item.Provider}|{item.Version}";
         if (h.IconSignature != nextIconSig)
@@ -319,7 +320,8 @@ public partial class InstancesPage : UserControl
             action.Style = (Style)FindResource("ListAction");
             action.MinWidth = 56;
             action.Height = 28;
-            action.Padding = new Thickness(8, 0, 8, 0);
+            action.FontSize = 13;
+            action.Padding = new Thickness(9, 0, 9, 0);
             action.Resources["Msl.ControlCornerRadius"] = new CornerRadius(3);
         }
     }
@@ -333,8 +335,9 @@ public partial class InstancesPage : UserControl
             Height = 52,
             MinHeight = 52,
             Margin = new Thickness(0, 0, 0, 3),
-            Padding = new Thickness(8, 0, 8, 0),
-            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 0, 12, 0),
+            CornerRadius = new CornerRadius(3),
+            BorderThickness = new Thickness(0),
             Cursor = Cursors.Hand
         };
         void OpenRow()
@@ -431,6 +434,7 @@ public partial class InstancesPage : UserControl
         infoGrid.Children.Add(textStack);
         openBtn.Content = infoGrid;
         openBtn.ToolTip = BuildInstanceTooltip(item);
+        System.Windows.Automation.AutomationProperties.SetName(openBtn, (string)openBtn.ToolTip);
         Grid.SetColumn(openBtn, 0);
 
         var actionPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -439,13 +443,13 @@ public partial class InstancesPage : UserControl
         {
             if (e.OriginalSource == actionPanel) e.Handled = true;
         };
-        SurfaceMotion.Card(row, isSelected, actions: actionPanel);
         PopulateRowActions(actionPanel, item);
 
         Grid.SetColumn(actionPanel, 1);
         grid.Children.Add(openBtn);
         grid.Children.Add(actionPanel);
         row.Child = grid;
+        SurfaceMotion.Card(row, isSelected, plain: true, actions: actionPanel);
         row.Tag = new InstanceRowHandle
         {
             Item = item,

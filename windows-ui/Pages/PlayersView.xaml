@@ -12,7 +12,7 @@
                 </Grid.ColumnDefinitions>
 
                 <Button x:Name="Add" Grid.Column="0" Content="添加玩家" Style="{StaticResource PrimaryButton}"
-                        Height="28" MinWidth="76" Margin="0,0,8,0"
+                        Height="28" MinHeight="28" Padding="10,0" MinWidth="76" Margin="0,0,8,0"
                         ToolTip="输入玩家名称后可加入白名单、设为管理员或封禁（停服时无法核验未知玩家）"
                         ToolTipService.ShowOnDisabled="True" Click="Add_Click"/>
 
@@ -20,7 +20,25 @@
                          ToolTip="搜索玩家名称或 UUID，或输入完整玩家名后点击添加"
                          AutomationProperties.Name="搜索玩家名称或 UUID"/>
 
-                <ComboBox x:Name="FilterBox" Grid.Column="2" Height="28" Width="146"
+                <TextBlock Grid.Column="1" Text="搜索玩家名称或 UUID" Margin="8,0,16,0"
+                           FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource Msl.TextMuted}" IsHitTestVisible="False">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding Text, ElementName=PlayerBox}" Value=""/>
+                                        <Condition Binding="{Binding IsKeyboardFocusWithin, ElementName=PlayerBox}" Value="False"/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </MultiDataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <ComboBox x:Name="FilterBox" Grid.Column="2" Height="28" Width="138"
                           SelectionChanged="FilterBox_Changed"
                           AutomationProperties.Name="玩家分类筛选">
                     <ComboBoxItem Tag="all" Content="全部玩家" IsSelected="True"/>
@@ -38,6 +56,8 @@
             <DockPanel>
                 <TextBlock x:Name="Hint" DockPanel.Dock="Top" Margin="0,0,0,10" TextWrapping="Wrap"
                            Style="{StaticResource MutedText}" FontSize="13"/>
+                <TextBlock x:Name="EmptyPlayers" DockPanel.Dock="Top" Style="{StaticResource MutedText}"
+                           Text="未找到符合条件的玩家。" Visibility="Collapsed" FontSize="13"/>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel x:Name="Rows"/>
                 </ScrollViewer>

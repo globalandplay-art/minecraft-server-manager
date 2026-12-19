@@ -8,7 +8,7 @@
         </Grid.RowDefinitions>
 
         <!-- Stable Top Instance Bar (V2.0 Section 10.3: no duplicate core/version badge, responsive across 960x640+) -->
-        <Border x:Name="TopInstanceBar" Grid.Row="0" Style="{StaticResource MslCard}" Padding="14,10" Margin="0,0,0,12">
+        <Border x:Name="TopInstanceBar" Grid.Row="0" Style="{StaticResource MslCard}" Padding="12,10" Margin="0,0,0,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -29,11 +29,11 @@
 
                 <StackPanel x:Name="WorkspaceIdentityHost" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
                     <ContentControl x:Name="CoreIconHost" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                    <Ellipse x:Name="WorkspaceStatusDot" Width="8" Height="8" StrokeThickness="0"
+                    <Ellipse x:Name="WorkspaceStatusDot" Width="8" Height="8" StrokeThickness="0" IsHitTestVisible="False"
                              Fill="{DynamicResource Msl.StatusStoppedDot}" VerticalAlignment="Center"/>
                 </StackPanel>
 
-                <ComboBox x:Name="InstanceSwitcher" Grid.Column="2" MinWidth="160" Margin="0,0,10,0"
+                <ComboBox x:Name="InstanceSwitcher" Grid.Column="2" MinWidth="110" Margin="0,0,10,0"
                           ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}" SelectionChanged="InstanceSwitcher_Changed">
                     <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis"/></DataTemplate></ComboBox.ItemTemplate>
                 </ComboBox>

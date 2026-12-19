@@ -204,13 +204,16 @@ public partial class PlayersView : UserControl
                 info.Children.Add(new TextBlock { Style = (Style)FindResource("ListSubtitle"), FontSize = 12 });
                 dock.Children.Add(info);
 
-                row = new Border { Child = dock, Style = (Style)FindResource("ListStandard"), MinHeight = 42, Margin = new Thickness(0) };
-                SurfaceMotion.Card(row, false, actions: more);
+                var host = new Grid();
+                host.Children.Add(dock);
+                row = new Border { Child = host, Style = (Style)FindResource("ListStandard"),
+                    Height = 42, Padding = new Thickness(12, 0, 12, 0), Margin = new Thickness(0) };
+                SurfaceMotion.Card(row, false, plain: true, actions: more);
                 _rows[n] = row;
                 Rows.Children.Insert(index, row);
             }
 
-            var infoStack = (StackPanel)((DockPanel)row.Child).Children[2];
+            var infoStack = (StackPanel)((Grid)row.Child).Children.OfType<DockPanel>().Single().Children[2];
             var titleBlock = (TextBlock)infoStack.Children[0];
             var subBlock = (TextBlock)infoStack.Children[1];
 
@@ -226,11 +229,14 @@ public partial class PlayersView : UserControl
             index++;
         }
 
+        EmptyPlayers.Visibility = visible.Count == 0 && _connected && !_stale && _lists != null
+            ? Visibility.Visible : Visibility.Collapsed;
         string statusSuffix = !_connected ? " · 连接中断，在线状态未知"
             : _stale ? " · 同步失败，保留上次可信数据"
             : _busy ? " · 正在提交…"
             : Running ? "" : " · 服务器已停止";
-        Hint.Text = $"共 {allKnown.Count} 名已知玩家 · {online.Count} 人在线"
+        Hint.Text = $"共 {allKnown.Count} 名已知玩家"
+            + (_connected && !_stale ? $" · {online.Count} 人在线" : "")
             + (visible.Count != allKnown.Count ? $" · 当前显示 {visible.Count} 名" : "")
             + statusSuffix;
     }

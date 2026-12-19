@@ -110,7 +110,7 @@
                             <Grid Margin="0,0,0,10">
                                 <TextBlock Text="软件更新" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
                                 <Button x:Name="CheckUpdateBtn" Content="检查更新" Style="{StaticResource PrimaryButton}"
-                                        Height="28" MinWidth="76" HorizontalAlignment="Right" Click="CheckUpdate_Click"/>
+                                        Height="28" MinHeight="28" Padding="10,0" MinWidth="76" HorizontalAlignment="Right" Click="CheckUpdate_Click"/>
                             </Grid>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                                 <Ellipse x:Name="UpdateStateDot" Width="8" Height="8" StrokeThickness="0"
@@ -125,13 +125,13 @@
 
                             <WrapPanel Margin="0,2,0,0">
                                 <Button x:Name="DownloadUpdateBtn" Content="下载更新" Style="{StaticResource PrimaryButton}"
-                                        Height="28" Visibility="Collapsed" Margin="0,0,8,6" Click="DownloadOrResume_Click"/>
+                                        Height="28" MinHeight="28" Padding="10,0" Visibility="Collapsed" Margin="0,0,8,6" Click="DownloadOrResume_Click"/>
                                 <Button x:Name="PauseUpdateBtn" Content="暂停下载"
-                                        Height="28" Visibility="Collapsed" Margin="0,0,8,6" Click="PauseDownload_Click"/>
+                                        Height="28" MinHeight="28" Padding="10,0" Visibility="Collapsed" Margin="0,0,8,6" Click="PauseDownload_Click"/>
                                 <Button x:Name="CancelUpdateBtn" Content="取消下载" Style="{StaticResource GhostButton}"
-                                        Height="28" Visibility="Collapsed" Margin="0,0,8,6" Click="CancelDownload_Click"/>
+                                        Height="28" MinHeight="28" Padding="10,0" Visibility="Collapsed" Margin="0,0,8,6" Click="CancelDownload_Click"/>
                                 <Button x:Name="InstallUpdateBtn" Content="立即安装更新" Style="{StaticResource PrimaryButton}"
-                                        Height="28" Visibility="Collapsed" Margin="0,0,8,6" Click="InstallUpdate_Click"/>
+                                        Height="28" MinHeight="28" Padding="10,0" Visibility="Collapsed" Margin="0,0,8,6" Click="InstallUpdate_Click"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>
