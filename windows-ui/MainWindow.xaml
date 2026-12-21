@@ -95,15 +95,18 @@
 
                 <!-- Body: Left Secondary Nav + Right Content Host + Full-Screen Task/Message View -->
                 <Grid x:Name="BodyGrid" Grid.Row="1" ClipToBounds="True">
+                    <Border x:Name="SidebarSurface" HorizontalAlignment="Left" Width="0"
+                            Visibility="{Binding Visibility, ElementName=LeftSidebar}" IsHitTestVisible="False"
+                            CornerRadius="{Binding CornerRadius, ElementName=LeftSidebar}"
+                            Background="{DynamicResource Msl.SidebarBg}" BorderThickness="0,0,1,0"
+                            BorderBrush="{DynamicResource Msl.BorderSubtle}"/>
                     <!-- Main Content Host -->
                     <Grid x:Name="ContentHost" Background="Transparent" ClipToBounds="True"/>
 
                     <!-- Left Secondary Menu (Req #6: top header removed; Req #7: bottom-left task/message icon separated by subtle divider) -->
                     <Border x:Name="LeftSidebar" HorizontalAlignment="Left" Width="0" Visibility="Collapsed"
                             Panel.ZIndex="10" ClipToBounds="True" CornerRadius="0,0,0,8"
-                            Background="{DynamicResource Msl.SidebarBg}"
-                            BorderBrush="{DynamicResource Msl.BorderSubtle}"
-                            BorderThickness="0,0,1,0" Padding="10,12,8,10">
+                            Background="Transparent" Padding="10,12,8,10">
                         <DockPanel x:Name="LeftSidebarInner" Width="150" HorizontalAlignment="Left">
                             <!-- Bottom-left unified Task & Message icon trigger -->
                             <StackPanel DockPanel.Dock="Bottom" Margin="0,4,2,0">

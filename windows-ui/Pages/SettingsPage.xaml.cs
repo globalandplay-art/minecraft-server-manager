@@ -289,7 +289,12 @@ public partial class SettingsPage : UserControl
 
     private void RefreshRuntimes_Click(object sender, RoutedEventArgs e) => RefreshRuntimesAsync();
 
-    public async void RefreshRuntimesAsync()
+    internal Task CheckFromMenuAsync() => CheckUpdateBtn.IsEnabled && _updateService != null
+        ? _updateService.CheckForUpdatesAsync(manual: true) : Task.CompletedTask;
+
+    public async void RefreshRuntimesAsync() => await ScanRuntimesAsync();
+
+    internal async Task ScanRuntimesAsync()
     {
         RuntimesListPanel.Children.Clear();
         RuntimesListPanel.Children.Add(new TextBlock { Text = "正在扫描本地运行时缓存…", Style = (Style)FindResource("MutedText") });

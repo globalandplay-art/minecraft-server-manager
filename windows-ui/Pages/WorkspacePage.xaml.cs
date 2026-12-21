@@ -75,6 +75,19 @@ public partial class WorkspacePage : UserControl
 
     public void SetConnected(bool value) { _configView.SetConnected(value); _players.SetConnected(value); }
     public void DisableCommandSending() => _consoleView.DisableSending();
+    internal async Task RefreshSectionAsync(string key)
+    {
+        if (_current == null || IsInstanceTransitioning) return;
+        switch (key)
+        {
+            case "players": await _players.RefreshFromSidebarAsync(); break;
+            case "resources" when ResourcesView.SupportsDownloads(_current): await _resourcesView.RefreshInstalledAsync(); break;
+            case "backups": await _backupsView.RefreshAsync(); break;
+            case "network": await Task.WhenAll(_networkView.RefreshAddressesAsync(), _networkView.RefreshSakuraStatusAsync()); break;
+            case "config": await _configView.ReloadFromMenuAsync(); break;
+        }
+    }
+
     public void RefreshBackupHistory() => _backupsView.RefreshHistoryAfterTask();
 
     public void UpdateInstanceList(IReadOnlyList<InstanceItem> items)

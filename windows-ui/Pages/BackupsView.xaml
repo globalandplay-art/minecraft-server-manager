@@ -22,7 +22,7 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="RefreshBackupBtn" Content="刷新" Style="{StaticResource GhostButton}"
+                        <Button x:Name="RefreshBackupBtn" Visibility="Collapsed" Content="刷新" Style="{StaticResource GhostButton}"
                                 Margin="0,0,8,0" Click="Refresh_Click" ToolTip="刷新当前实例的备份列表"/>
                         <Button x:Name="CreateBackupBtn" Content="立即备份" Style="{StaticResource PrimaryButton}"
                                 Click="Create_Click" ToolTip="创建世界快照，运行中也可以备份"/>

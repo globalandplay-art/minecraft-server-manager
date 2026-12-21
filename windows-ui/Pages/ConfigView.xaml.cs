@@ -171,8 +171,11 @@ public partial class ConfigView : UserControl
         _suppressDirty = false;
     }
 
-    private void Reload_Click(object sender, RoutedEventArgs e)
+    private void Reload_Click(object sender, RoutedEventArgs e) => _ = ReloadFromMenuAsync();
+
+    internal async Task ReloadFromMenuAsync()
     {
+        if (!ReloadConfigBtn.IsEnabled) return;
         if (_current == null || _saving) return;
         var id = _current.Id;
         if (HasUnsavedChanges)
@@ -187,7 +190,7 @@ public partial class ConfigView : UserControl
             return;
         }
         _savedDrafts.Remove(id);
-        _ = LoadAsync();
+        await LoadAsync();
     }
 
     public async Task LoadAsync()

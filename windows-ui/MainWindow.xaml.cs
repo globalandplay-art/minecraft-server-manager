@@ -189,6 +189,7 @@ public partial class MainWindow : Window
             onCurrentInstanceChanged: SyncWorkspaceResourcesAvailability
         );
 
+        _wizardPage.InitializeMarket(() => { FlashTaskTrigger(markUnread: true); _ = PollTasksAsync(); });
         BuildSecondaryNavItems();
         _workspacePage.OpenWhite += () => _workspaceNavs["players"].IsChecked = true;
         if (enableTray)
@@ -246,6 +247,91 @@ public partial class MainWindow : Window
 
     private readonly List<UIElement> _wizardRows = new();
 
+    private void DecorateMenu(RadioButton item, string key, Func<Task>? action)
+    {
+        item.Resources["MenuIcon"] = Geometry.Parse(key switch
+        {
+            "console" => "M2,3 H22 V21 H2 Z M6,8 L10,12 6,16 M13,16 H18",
+            "network" => "M9,2 H15 V8 H9 Z M12,8 V12 M5,16 V12 H19 V16 M2,16 H8 V22 H2 Z M16,16 H22 V22 H16 Z",
+            "resources" => "M2,4 H9 C6,-2 18,-2 15,4 H21 V11 C15,8 15,20 21,17 V22 H2 Z",
+            "backups" => "M12,2 A10,10 0 1 0 12.01,2 Z M2,12 H22 M12,2 Q3,12 12,22 Q21,12 12,2",
+            "config" => "M2,5 H7 M11,5 H22 M7,3 H11 V7 H7 Z M2,12 H14 M18,12 H22 M14,10 H18 V14 H14 Z M2,19 H7 M11,19 H22 M7,17 H11 V21 H7 Z",
+            "players" => "M9,2 A4,4 0 1 0 9.01,2 Z M2,21 V19 C2,11 16,11 16,19 V21 M16,3 Q23,7 16,11 M18,14 Q23,15 22,21",
+            "official" => "M12,2 L22,7 12,12 2,7 Z M2,7 V17 L12,22 22,17 V7 M12,12 V22",
+            "mrpack" => "M4,2 H16 L21,7 V22 H4 Z M11,2 V5 H13 V8 H11 V11 H13 V14 H11 V18 H14 V14",
+            "copy" => "M2,20 V4 H10 L13,7 H22 V20 Z M7,14 H17 M14,11 L17,14 14,17",
+            "downloads" => "M12,2 V16 M6,10 L12,16 18,10 M2,16 V21 H22 V16",
+            "personalization" => "M2,3 H20 V10 H2 Z M20,6 H23 V13 H12 V22 H9 V13 H12",
+            "runtime" => "M3,10 H18 V16 Q18,21 13,21 H8 Q3,21 3,16 Z M18,11 Q26,14 18,17 M8,7 Q5,5 9,2 M13,7 Q10,5 14,2",
+            "updates" => "M3,12 A9,9 0 1 0 12,3 H8 M11,0 L8,3 11,6 M12,17 V8 M8,12 L12,8 16,12",
+            _ => "M12,2 V12 M6,5 A10,10 0 1 0 18,5"
+        });
+        void Fade(string name, bool visible, int enter, int leave)
+        {
+            if (!item.IsLoaded || item.Template.FindName(name, item) is not UIElement layer) return;
+            UiMotion.Tween(layer, OpacityProperty, visible ? 1 : 0,
+                UiMotion.AnimationsEnabled ? (visible ? enter : leave) : 0);
+        }
+        item.MouseEnter += (_, _) => Fade("Hover", item.IsEnabled, 160, 240);
+        item.MouseLeave += (_, _) => Fade("Hover", false, 160, 240);
+        item.IsEnabledChanged += (_, _) => Fade("Hover", item.IsEnabled && item.IsMouseOver, 160, 240);
+        void SelectIndicator(bool selected)
+        {
+            Fade("Bar", selected, 40, 120);
+            if (!item.IsLoaded || item.Template.FindName("Bar", item) is not Border bar) return;
+            var scale = bar.RenderTransform as ScaleTransform ?? new ScaleTransform(1, selected ? 0 : 1);
+            bar.RenderTransform = scale;
+            double start = scale.ScaleY;
+            scale.ScaleY = selected ? 1 : 0;
+            if (!UiMotion.AnimationsEnabled) { scale.BeginAnimation(ScaleTransform.ScaleYProperty, null); return; }
+            var frames = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+            for (int k = 0; k <= 30; k++)
+            {
+                double t = k / 30d;
+                double progress = .4 * (1 - Math.Pow(Math.Max(0, 1 - t * 1.5), 2))
+                    + .6 * (1 - Math.Pow(1 - t, 2) * Math.Cos(1.5 * Math.PI * t));
+                frames.KeyFrames.Add(new LinearDoubleKeyFrame(selected ? start + (1 - start) * progress : start * (1 - t*t),
+                    TimeSpan.FromMilliseconds(t * (selected ? 400 : 160))));
+            }
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, frames);
+        }
+        item.Checked += (_, _) => SelectIndicator(true);
+        item.Unchecked += (_, _) => SelectIndicator(false);
+        item.Loaded += (_, _) =>
+        {
+            if (item.Template.FindName("Bar", item) is Border bar)
+                bar.RenderTransform = new ScaleTransform(1, item.IsChecked == true ? 1 : 0);
+            Fade("Bar", item.IsChecked == true, 0, 0);
+            Fade("Hover", item.IsEnabled && item.IsMouseOver, 0, 0);
+        };
+        if (action == null) return;
+        var button = new CatalogRefreshButton { Name = "Refresh_" + key, ToolTip = "刷新" + item.Content };
+        System.Windows.Automation.AutomationProperties.SetName(button, (string)button.ToolTip);
+        item.Tag = button;
+        button.Opacity = 0;
+        void UpdateRefresh()
+        {
+            bool show = item.IsEnabled && (item.IsMouseOver || item.IsKeyboardFocusWithin || !button.IsEnabled);
+            button.IsHitTestVisible = show;
+            UiMotion.Tween(button, OpacityProperty, show ? 1 : 0,
+                UiMotion.AnimationsEnabled ? (show ? 120 : 90) : 0);
+        }
+        item.MouseEnter += (_, _) => UpdateRefresh();
+        item.MouseLeave += (_, _) => UpdateRefresh();
+        item.IsKeyboardFocusWithinChanged += (_, _) => UpdateRefresh();
+        button.IsEnabledChanged += (_, _) => UpdateRefresh();
+        item.Loaded += (_, _) => UpdateRefresh();
+        button.Click += async (_, e) =>
+        {
+            e.Handled = true;
+            if (!item.IsEnabled || !button.IsEnabled || _isPrimaryExiting || _taskFeedOpen) return;
+            button.ShowState(WizardPage.RefreshState.Refreshing);
+            try { await action(); }
+            catch (Exception ex) { NotifyStatus("刷新失败：" + ex.Message, true); }
+            finally { button.ShowState(WizardPage.RefreshState.Idle); }
+        };
+    }
+
     private void BuildSecondaryNavItems()
     {
         // Req #3: Removed "更换版本" from workspace secondary menu
@@ -272,6 +358,7 @@ public partial class MainWindow : Window
                 _activeWorkspaceTab = key;
                 _workspacePage.SwitchTab(key);
             };
+            DecorateMenu(rb, key, key == "console" ? null : () => _workspacePage.RefreshSectionAsync(key));
             _workspaceNavs[key] = rb;
         }
 
@@ -279,7 +366,7 @@ public partial class MainWindow : Window
         {
             ("official", "新建服务器"),
             ("mrpack", "导入整合包"),
-            ("copy", "导入已有服务器")
+            ("copy", "导入已有服务器"), ("downloads", "下载资源")
         };
         foreach (var (key, label) in wzItems)
         {
@@ -287,7 +374,7 @@ public partial class MainWindow : Window
             {
                 Content = label,
                 GroupName = "WizardSideNav",
-                ToolTip = key switch { "official" => "选择 Minecraft 版本和服务端核心，创建新的服务器。", "mrpack" => "通过 .mrpack 整合包创建服务器。", _ => "从本地导入已有服务器目录，保留原有世界和配置。" },
+                ToolTip = key switch { "official" => "选择 Minecraft 版本和服务端核心，创建新的服务器。", "mrpack" => "通过 .mrpack 整合包创建服务器。", "downloads" => "按服务器版本搜索并安装兼容资源。", _ => "从本地导入已有服务器目录，保留原有世界和配置。" },
                 Style = (Style)FindResource("SideNavItemStyle")
             };
             rb.Checked += (_, _) =>
@@ -297,15 +384,18 @@ public partial class MainWindow : Window
                 _wizardPage.SwitchSection(key);
             };
             _wizardNavs[key] = rb;
-            if (key != "official") { _wizardRows.Add(rb); continue; }
-            var row = new Grid();
-            var refresh = new CatalogRefreshButton();
-            refresh.Click += async (_, _) => await _wizardPage.RefreshCatalogAsync();
-            _wizardPage.CatalogStateChanged += refresh.ShowState;
-            refresh.ShowState(_wizardPage.CatalogState);
-            row.Children.Add(rb);
-            row.Children.Add(refresh);
-            _wizardRows.Add(row);
+            DecorateMenu(rb, key, key switch
+            {
+                "official" => () => _wizardPage.RefreshCatalogAsync(),
+                "downloads" => _wizardPage.RefreshMarketAsync,
+                _ => null
+            });
+            if (key == "official" && rb.Tag is CatalogRefreshButton refresh)
+            {
+                _wizardPage.CatalogStateChanged += refresh.ShowState;
+                refresh.ShowState(_wizardPage.CatalogState);
+            }
+            _wizardRows.Add(rb);
         }
 
         var stItems = new (string Key, string Label)[]
@@ -336,6 +426,12 @@ public partial class MainWindow : Window
                 _activeSettingsTab = key;
                 _settingsPage.SwitchSection(key);
             };
+            DecorateMenu(rb, key, key switch
+            {
+                "runtime" => _settingsPage.ScanRuntimesAsync,
+                "updates" => _settingsPage.CheckFromMenuAsync,
+                _ => null
+            });
             _settingsNavs[key] = rb;
         }
     }
@@ -578,7 +674,7 @@ public partial class MainWindow : Window
         }
 
         InstanceHeader.Visibility = Visibility.Visible;
-        LeftSidebarInner.Width = Math.Max(120, 320 - 18);
+        LeftSidebarInner.Width = Math.Max(120, 320 - 19);
         var byId = new Dictionary<string, UIElement>();
         var stale = new List<UIElement>();
         foreach (UIElement child in LeftNavPanel.Children)
@@ -636,7 +732,10 @@ public partial class MainWindow : Window
         LeftSidebar.Visibility = Visibility.Visible;
         InstanceHeader.Visibility = _displayedPrimary == "instances" && _latestInstances.Count > 0
             ? Visibility.Visible : Visibility.Collapsed;
-        LeftSidebarInner.Width = Math.Max(120, targetWidth - 18);
+        bool instances = _displayedPrimary == "instances";
+        LeftSidebar.Padding = instances ? new Thickness(10,12,8,10) : new Thickness(0,12,0,10);
+        LeftNavScroller.VerticalScrollBarVisibility = instances ? ScrollBarVisibility.Visible : ScrollBarVisibility.Auto;
+        LeftSidebarInner.Width = targetWidth - (instances ? 19 : 1);
         ContentHost.Margin = new Thickness(targetWidth, 0, 0, 0);
         LeftNavPanel.Children.Clear();
         foreach (var item in items) LeftNavPanel.Children.Add(item);
@@ -645,6 +744,12 @@ public partial class MainWindow : Window
         {
             _sidebarWidth = targetWidth;
             LeftSidebar.Width = targetWidth;
+            double from = SidebarSurface.Width;
+            SidebarSurface.Width = targetWidth;
+            SidebarSurface.BeginAnimation(WidthProperty, playEnter && UiMotion.AnimationsEnabled && from > 0
+                ? new DoubleAnimation(from, targetWidth, TimeSpan.FromMilliseconds(240))
+                  { EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop }
+                : null);
         }
 
         if (playEnter)
@@ -684,6 +789,7 @@ public partial class MainWindow : Window
             }
             bool changed = !list.SequenceEqual(_latestInstances);
             _latestInstances = list;
+            _wizardPage.UpdateTargets(list);
             _instancesPage.UpdateInstances(list);
             _workspacePage.SetConnected(true);
             _workspacePage.UpdateInstanceList(list);

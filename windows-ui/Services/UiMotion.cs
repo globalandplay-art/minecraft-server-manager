@@ -576,20 +576,27 @@ public static class UiMotion
             return handle;
         }
 
-        double Read(string key, double fallback) =>
-            panel.TryFindResource("Motion.Sidebar." + key) is double n && double.IsFinite(n) && n >= 0 ? n : fallback;
-        string phase = entering ? "Enter" : "Exit";
-        double stagger = Read("StaggerMs", 25);
-        var duration = new Duration(TimeSpan.FromMilliseconds(Read(phase + "Ms", entering ? 200 : 120)));
-        double offset = -Read(phase + "Distance", entering ? 18 : 12);
-        var ease = panel.TryFindResource("Motion.Sidebar." + phase + "Ease") as CubicEase
-            ?? new CubicEase { EasingMode = entering ? EasingMode.EaseOut : EasingMode.EaseIn };
+        const double speed = .75;
+        double offset = entering ? -25 : -6;
+        double delay = 0;
         var board = new Storyboard();
         void Add(FrameworkElement target, DependencyProperty property, double from, double to, int index)
         {
-            var timeline = new DoubleAnimation(from, to, duration) {
-                BeginTime = TimeSpan.FromMilliseconds(index * stagger), EasingFunction = ease
+            bool move = property == TranslateTransform.XProperty;
+            double duration = entering ? (move ? 300 : 100) : 50;
+            var timeline = new DoubleAnimationUsingKeyFrames
+            {
+                BeginTime = TimeSpan.FromMilliseconds((entering ? delay : 70d * index / rows.Count) / speed)
             };
+            for (int k = 0; k <= 30; k++)
+            {
+                double t = k / 30d;
+                double p = !entering ? t : !move ? 1 - Math.Pow(1 - t, 2) :
+                    .2 * (1 - Math.Pow(Math.Max(0, 1 - 1.5 * t), 3)) +
+                    .8 * (1 - Math.Pow(1 - t, 2) * Math.Cos(1.5 * Math.PI * t));
+                timeline.KeyFrames.Add(new LinearDoubleKeyFrame(from + (to - from) * p,
+                    TimeSpan.FromMilliseconds(duration * t / speed)));
+            }
             Storyboard.SetTarget(timeline, target);
             Storyboard.SetTargetProperty(timeline, property == TranslateTransform.XProperty
                 ? new PropertyPath("(0).(1)", UIElement.RenderTransformProperty, TranslateTransform.XProperty)
@@ -609,6 +616,7 @@ public static class UiMotion
             handle.Animated.Add((row, move));
             Add(row, UIElement.OpacityProperty, opacity, entering ? 1 : 0, i);
             Add(row, TranslateTransform.XProperty, x, entering ? 0 : Math.Min(x, offset), i);
+            delay += 2 * Math.Max(15 - i, 7);
         }
         handle.RemoveStoryboard = () => board.Remove(panel);
         board.Completed += (_, _) =>

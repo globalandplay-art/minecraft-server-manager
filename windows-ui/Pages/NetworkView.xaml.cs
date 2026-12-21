@@ -336,7 +336,7 @@ public partial class NetworkView : UserControl
 
     private async void RefreshAddresses_Click(object sender, RoutedEventArgs e) => await RefreshAddressesAsync();
 
-    private async Task RefreshAddressesAsync()
+    internal async Task RefreshAddressesAsync()
     {
         try
         {

@@ -152,14 +152,14 @@
                         <TextBlock x:Name="MrpackPreviewText" Text="尚未选择整合包文件" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="130"/>
+                                <ColumnDefinition Width="104"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="8"/>
+                                <RowDefinition Height="9"/>
                                 <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="8"/>
+                                <RowDefinition Height="9"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="实例名称" VerticalAlignment="Top" Margin="0,7,0,0"/>
@@ -200,16 +200,16 @@
                         </Grid>
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="130"/>
+                                <ColumnDefinition Width="104"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="8"/>
+                                <RowDefinition Height="9"/>
                                 <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="8"/>
+                                <RowDefinition Height="9"/>
                                 <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="8"/>
+                                <RowDefinition Height="9"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="实例名称" VerticalAlignment="Center"/>
@@ -232,5 +232,15 @@
             </Grid>
         </StackPanel>
     </ScrollViewer>
+    <DockPanel x:Name="Downloads" Margin="20,16" Visibility="Collapsed">
+        <Border DockPanel.Dock="Top" Style="{StaticResource MslCard}" Padding="14,12" Margin="0,0,0,12">
+            <DockPanel>
+                <TextBlock Text="安装目标" Width="104" VerticalAlignment="Center" FontSize="13"/>
+                <ComboBox x:Name="DownloadTarget" Height="28" AutomationProperties.Name="安装目标"
+                          DisplayMemberPath="Label" SelectedValuePath="Id"/>
+            </DockPanel>
+        </Border>
+        <ContentControl x:Name="MarketHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+    </DockPanel>
     </Grid>
 </UserControl>

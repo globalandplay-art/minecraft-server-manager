@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using Msl.Desktop.Controls;
+using Msl.Desktop.Models;
 using Msl.Desktop.Services;
 using WinForms = System.Windows.Forms;
 
@@ -80,12 +81,55 @@ public partial class WizardPage : UserControl
         _ = RefreshCatalogAsync();
     }
 
-    public FrameworkElement AnimationViewport => Scroller;
+    private ResourcesView? _market;
+    private InstanceItem[] _targets = [];
+    private bool _updatingTargets;
+    internal void InitializeMarket(Action submitted)
+    {
+        _market = new ResourcesView(_rpc, _notify, submitted);
+        _market.UseMarketplace();
+        MarketHost.Content = _market;
+        BindTarget();
+        DownloadTarget.SelectionChanged += (_, _) => { if (!_updatingTargets) BindTarget(); };
+    }
+
+    internal void UpdateTargets(IEnumerable<InstanceItem> items)
+    {
+        var next = items.Where(ResourcesView.SupportsDownloads).ToArray();
+        if (next.Select(i => (i.Id,i.Name,i.Provider,i.Version))
+            .SequenceEqual(_targets.Select(i => (i.Id,i.Name,i.Provider,i.Version)))) return;
+        var id = DownloadTarget.SelectedValue as string;
+        bool first = _targets.Length == 0;
+        _targets = next;
+        _updatingTargets = true;
+        try
+        {
+            DownloadTarget.ItemsSource = next.Select(i => new { i.Id, Label = $"{i.Name} · {i.ProviderLabel} {i.Version}" }).ToList();
+            if (first && next.Length == 1) DownloadTarget.SelectedIndex = 0;
+            else DownloadTarget.SelectedValue = id;
+        }
+        finally { _updatingTargets = false; }
+        BindTarget();
+    }
+
+    private void BindTarget()
+    {
+        var item = _targets.FirstOrDefault(i => i.Id == DownloadTarget.SelectedValue as string);
+        _market?.BindInstance(item, true);
+        DownloadTarget.IsEnabled = _targets.Length > 0;
+        MarketHost.IsEnabled = item != null;
+    }
+
+    internal Task RefreshMarketAsync() => _market != null && DownloadTarget.SelectedIndex >= 0
+        ? _market.SearchMarketplaceAsync() : Task.CompletedTask;
+
+    public FrameworkElement AnimationViewport => _activeSection == "downloads" ? Downloads : Scroller;
 
     public IReadOnlyList<FrameworkElement> GetAnimationModules()
     {
         // Relinquish step clocks before the outer navigation takes over the same modules.
         _stepTransition?.ResetAfterSwap();
+        if (_activeSection == "downloads") return [Downloads];
         var list = new List<FrameworkElement> { HeaderGroup };
         if (OfficialPanel.Visibility == Visibility.Visible)
         {
@@ -124,6 +168,8 @@ public partial class WizardPage : UserControl
         void ApplySection(string targetKey)
         {
             _activeSection = targetKey;
+            Scroller.Visibility = targetKey == "downloads" ? Visibility.Collapsed : Visibility.Visible;
+            Downloads.Visibility = targetKey == "downloads" ? Visibility.Visible : Visibility.Collapsed;
             OfficialPanel.Visibility = targetKey == "official" ? Visibility.Visible : Visibility.Collapsed;
             MrpackPanel.Visibility = targetKey == "mrpack" ? Visibility.Visible : Visibility.Collapsed;
             CopyPanel.Visibility = targetKey == "copy" ? Visibility.Visible : Visibility.Collapsed;
@@ -132,6 +178,7 @@ public partial class WizardPage : UserControl
             {
                 "mrpack" => "导入整合包",
                 "copy" => "导入已有服务器",
+                "downloads" => "下载资源",
                 _ => "新建服务器"
             };
         }
@@ -168,14 +215,14 @@ public partial class WizardPage : UserControl
 
         var outgoing = GetAnimationModules();
         UiMotion.TransitionHandle? exitHandle = null;
-        exitHandle = UiMotion.PlayExitModules(PageRoot, outgoing, Scroller, () =>
+        exitHandle = UiMotion.PlayExitModules(PageRoot, outgoing, AnimationViewport, () =>
         {
             _isExitingSection = false;
             ApplySection(_requestedSection);
             exitHandle?.ResetAfterSwap();
             Scroller.ScrollToVerticalOffset(0);
             PageRoot.UpdateLayout();
-            _sectionTransition = UiMotion.PlayEnterModules(GetAnimationModules(), Scroller, rowStaggerMs: 16.0);
+            _sectionTransition = UiMotion.PlayEnterModules(GetAnimationModules(), AnimationViewport, rowStaggerMs: 16.0);
         }, restoreOnComplete: false);
         _sectionTransition = exitHandle;
     }

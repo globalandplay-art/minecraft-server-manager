@@ -7,7 +7,7 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <StackPanel x:Name="ToolbarGroup" Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,12">
+        <StackPanel x:Name="ToolbarGroup" Visibility="Collapsed" Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,12">
             <RadioButton x:Name="TabInstalled" Content="已安装管理" GroupName="ResSub"
                          Style="{StaticResource SubTabItemStyle}" IsChecked="True" Checked="SubTab_Checked"/>
             <RadioButton x:Name="TabMarket" Content="Modrinth 市场" GroupName="ResSub"
@@ -24,7 +24,7 @@
                 </Grid.RowDefinitions>
                 <Border Grid.Row="0" Style="{StaticResource MslCard}" Padding="12,10" Margin="0,0,0,10">
                     <WrapPanel>
-                        <Button x:Name="RefreshInstalledBtn" Content="刷新" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="RefreshInstalled_Click"/>
+                        <Button x:Name="RefreshInstalledBtn" Visibility="Collapsed" Content="刷新" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="RefreshInstalled_Click"/>
                         <Button x:Name="CheckUpdatesBtn" Content="检查更新" Margin="0,0,8,0" Click="CheckUpdates_Click"/>
                         <Button x:Name="ImportJarBtn" Content="导入 JAR" Margin="0,0,16,0" Click="ImportJar_Click"/>
                         <Button x:Name="ToggleResourceBtn" Content="启用 / 禁用" Margin="0,0,8,0" IsEnabled="False" Click="Toggle_Click"/>

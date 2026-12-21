@@ -71,7 +71,7 @@
                         <StackPanel>
                             <Grid Margin="0,0,0,8">
                                 <TextBlock Text="Java 运行时" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
-                                <Button Content="刷新" Style="{StaticResource GhostButton}" HorizontalAlignment="Right" Click="RefreshRuntimes_Click"/>
+                                <Button Content="刷新" Visibility="Collapsed" Style="{StaticResource GhostButton}" HorizontalAlignment="Right" Click="RefreshRuntimes_Click"/>
                             </Grid>
                             <StackPanel x:Name="RuntimesListPanel"/>
                         </StackPanel>

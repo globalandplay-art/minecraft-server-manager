@@ -72,7 +72,7 @@ public partial class PlayersView : UserControl
         if (update) Render();
     }
 
-    public Task RefreshFromSidebarAsync() => Refresh();
+    public Task RefreshFromSidebarAsync() => Refresh(true);
 
     private void FilterBox_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -83,9 +83,9 @@ public partial class PlayersView : UserControl
         }
     }
 
-    private async Task Refresh()
+    private async Task Refresh(bool manual = false)
     {
-        if (!_connected || _reading || _busy || _item == null || !IsLoaded) return;
+        if (!_connected || _reading || _busy || _item == null || (!manual && !IsLoaded)) return;
         var token = _epoch;
         _reading = true;
         try

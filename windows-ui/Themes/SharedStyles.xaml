@@ -617,64 +617,35 @@
     </Style>
 
     <Style x:Key="SideNavItemStyle" TargetType="RadioButton">
-        <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
-        <Setter Property="Foreground" Value="{DynamicResource Msl.TextSecondary}"/>
-        <Setter Property="FontSize" Value="13"/>
-        <Setter Property="FontWeight" Value="Normal"/>
-        <Setter Property="Padding" Value="10,8"/>
-        <Setter Property="Margin" Value="0,2"/>
+        <Setter Property="Height" Value="36"/>
+        <Setter Property="FontSize" Value="14"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="HorizontalContentAlignment" Value="Left"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource MslFocusVisual}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
+        <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd" controls:SurfaceMotion.Fill="Transparent" controls:SurfaceMotion.Stroke="Transparent" BorderThickness="1"
-                            CornerRadius="{DynamicResource Msl.NavItemCornerRadius}" Padding="{TemplateBinding Padding}">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="4"/>
-                                <ColumnDefinition Width="8"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <Border x:Name="Bar" Grid.Column="0" Width="3" Height="16" CornerRadius="1.5"
-                                    Background="{DynamicResource Msl.BrandMain}" Opacity="0"
-                                    VerticalAlignment="Center"/>
-                            <ContentPresenter Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Left"
-                                              TextElement.Foreground="{TemplateBinding Foreground}">
-                                <ContentPresenter.Resources>
-                                    <Style TargetType="TextBlock">
-                                        <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"/>
-                                    </Style>
-                                </ContentPresenter.Resources>
-                            </ContentPresenter>
-                        </Grid>
-                    </Border>
+                    <Grid Background="Transparent">
+                        <Border x:Name="Hover" Background="{DynamicResource Msl.ListHover}" Opacity="0" IsHitTestVisible="False"/>
+                        <Border x:Name="Bar" Width="4" Height="24" HorizontalAlignment="Left" CornerRadius="2"
+                                Background="{DynamicResource Msl.BrandMain}" Opacity="0" RenderTransformOrigin=".5,.5">
+                        </Border>
+                        <DockPanel Margin="14,0,0,0">
+                            <Path Width="20" Height="20" Margin="0,0,10,0" Data="{DynamicResource MenuIcon}"
+                                  Stretch="Uniform" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.8"
+                                  StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            <ContentPresenter DockPanel.Dock="Right" Content="{TemplateBinding Tag}" VerticalAlignment="Center"/>
+                            <TextBlock VerticalAlignment="Center" Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"
+                                       Foreground="{TemplateBinding Foreground}" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                    </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.CardHoverBg}"/>
-                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.TintBorder}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource Msl.TextPrimary}"/>
-                        </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedBg}"/>
-                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.SideNavSelectedBorder}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
-                            <Setter TargetName="Bar" Property="Opacity" Value="1"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Msl.BrandMain}"/>
                         </Trigger>
-                        <MultiTrigger>
-                            <MultiTrigger.Conditions>
-                                <Condition Property="IsChecked" Value="True"/>
-                                <Condition Property="IsMouseOver" Value="True"/>
-                            </MultiTrigger.Conditions>
-                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.SelectedHoverBg}"/>
-                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.FocusBorder}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource Msl.SelectedFg}"/>
-                        </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Fill" Value="{DynamicResource Msl.DisabledBg}"/>
-                            <Setter TargetName="Bd" Property="controls:SurfaceMotion.Stroke" Value="{DynamicResource Msl.DisabledBorder}"/>
                             <Setter Property="Foreground" Value="{DynamicResource Msl.DisabledFg}"/>
-                            <Setter TargetName="Bd" Property="Opacity" Value="0.72"/>
                             <Setter Property="Cursor" Value="Arrow"/>
                         </Trigger>
                     </ControlTemplate.Triggers>

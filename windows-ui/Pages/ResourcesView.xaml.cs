@@ -83,6 +83,15 @@ public partial class ResourcesView : UserControl
 
     public IReadOnlyList<FrameworkElement> GetAnimationModules() => [ToolbarGroup, BodyGroup];
 
+    internal void UseMarketplace()
+    {
+        TabMarket.IsChecked = true;
+        SearchMarketBtn.IsEnabled = false;
+        MarketHintText.Text = "请选择支持模组或插件的服务器。";
+    }
+
+    internal static bool SupportsDownloads(InstanceItem item) => ResourceType(item) != null;
+
     public void BindInstance(InstanceItem? item, bool forceSwitch)
     {
         bool switched = forceSwitch || _current?.Id != item?.Id;
@@ -110,7 +119,8 @@ public partial class ResourcesView : UserControl
         if (item == null)
         {
             UpdatesBanner.Text = "未绑定实例，无法管理模组或插件。";
-            MarketHintText.Text = "未绑定实例。";
+            SearchMarketBtn.IsEnabled = false;
+            MarketHintText.Text = "请选择支持模组或插件的服务器。";
             return;
         }
 
@@ -120,7 +130,7 @@ public partial class ResourcesView : UserControl
         ImportJarBtn.IsEnabled = supported;
         SearchMarketBtn.IsEnabled = supported;
 
-        _ = RefreshInstalledAsync();
+        if (TabMarket.IsChecked != true) _ = RefreshInstalledAsync();
         MarketHintText.Text = !supported
             ? "Vanilla 原版不支持模组/插件。"
             : $"当前实例：{item.ProviderLabel} {item.Version} · 将自动按此版本筛选 Modrinth";
@@ -339,7 +349,9 @@ public partial class ResourcesView : UserControl
         catch (Exception ex) { _notify(ex.Message, true); }
     }
 
-    private async void Search_Click(object sender, RoutedEventArgs e)
+    private async void Search_Click(object sender, RoutedEventArgs e) => await SearchMarketplaceAsync();
+
+    internal async Task SearchMarketplaceAsync()
     {
         if (_current == null || ResourceType(_current) == null)
         {
