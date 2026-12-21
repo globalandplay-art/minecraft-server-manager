@@ -187,7 +187,7 @@ public static class UpdaterEngine
                 }
                 if (proc.ExitCode != 0)
                     throw new InvalidOperationException($"Installer exited with code {proc.ExitCode}");
-                File.WriteAllText(Path.Combine(installDir, "MSL.version"), $"{manifest.Version}|{manifest.BuildNumber}", new UTF8Encoding(false));
+                // Setup owns the installed marker and its MSL.files digest.
                 journal.AppliedFiles.Add("MSL.version");
             }
             else
@@ -241,7 +241,8 @@ public static class UpdaterEngine
             }
 
             string verFile = Path.Combine(installDir, "MSL.version");
-            if (!File.Exists(verFile) || !File.ReadAllText(verFile).Contains(manifest.Version, StringComparison.Ordinal))
+            var expectedMarker = FormattableString.Invariant($"{manifest.Version}|{manifest.BuildNumber}");
+            if (!File.Exists(verFile) || !File.ReadAllBytes(verFile).SequenceEqual(Encoding.UTF8.GetBytes(expectedMarker)))
                 throw new InvalidOperationException("Verification failed: MSL.version mismatch");
 
             // 6. COMMIT: Record monotonic anti-downgrade high-water mark ONLY after verification succeeds

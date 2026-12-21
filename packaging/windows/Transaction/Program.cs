@@ -191,6 +191,21 @@ internal static class Program
 
     static bool Busy(Exception e) => (e.HResult & 65535) is 32 or 33;
 
+    // Only the old updater's exact UTF-8 version|build representation can
+    // replace version+LF. Never use the untrusted suffix as a build floor.
+    static bool LegacyMarker(string path, string expected, string observed)
+    {
+        if (new FileInfo(path).Length > 128) return false;
+        var bytes = File.ReadAllBytes(path);
+        var text = Encoding.UTF8.GetString(bytes);
+        var parts = text.Split('|');
+        if (parts.Length != 2 || !Regex.IsMatch(parts[1], @"\A[1-9][0-9]{0,18}\z") ||
+            !long.TryParse(parts[1], out _) ||
+            !bytes.SequenceEqual(Encoding.UTF8.GetBytes(text))) return false;
+        return Convert.ToHexString(SHA256.HashData(bytes)) == observed &&
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(parts[0] + "\n"))) == expected;
+    }
+
     static void CheckLock(string file)
     {
         phase = $"检查独占访问 {file}";
@@ -272,7 +287,7 @@ internal static class Program
                 reg.SetValue("ManifestHash",receipt);
                 reg.SetValue("UninstallString","\"" + At(root,"Uninstall.exe") + "\"");
                 reg.SetValue("DisplayName","MSL");
-                reg.SetValue("DisplayVersion",File.ReadAllText(At(root,"MSL.version")).Trim());
+                reg.SetValue("DisplayVersion",File.ReadAllText(At(root,"MSL.version")).Trim().Split('|')[0]);
                 reg.Flush();
             }
         }
@@ -392,7 +407,17 @@ internal static class Program
             Require(previous.TryGetValue(name,out var digest));
             phase = "09 文件占用或已修改：" + name;
             CheckLock(dest);
-            if (Hash(dest)!=digest)
+            phase = "09 文件校验失败 " + name;
+            var observed = Hash(dest);
+            if (observed != digest && !uninstall && name == "MSL.version" &&
+                LegacyMarker(dest, digest!, observed))
+            {
+                // Pin the checked bytes for the second check before moving.
+                // The journal retains the actual old marker on rollback.
+                previous[name] = observed;
+                continue;
+            }
+            if (observed != digest)
             {
                 Require(!next.ContainsKey(name));
                 files.Remove(name); // preserve modified files on removal

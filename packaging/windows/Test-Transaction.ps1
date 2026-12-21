@@ -43,6 +43,24 @@ Invoke-TransactionCase fresh install 0
 $hash=(Get-FileHash "$dest/MSL.jar").Hash
 Set-Content "$dest/runtime/user.txt" 'keep'
 Invoke-TransactionCase overwrite install 0
+# Reproduce the original #203 receipt, then the legacy updater rewrite.
+$marker = "$dest/MSL.version"
+$legacy = "2026-12-18_19-02"
+$indexPath = "$dest/MSL.files"
+$indexText = [IO.File]::ReadAllText($indexPath)
+$line = "(?m)^[A-F0-9]{64}\t[0-9]+\tMSL\.version$"
+$oldLine = "F1AB030BAB5937B80F813B7926AE5286DAB3FB42A7FFF5B5DEAF72D88A369CE1" + "`t17`tMSL.version"
+if ($indexText -notmatch $line) { throw 'Missing marker row' }
+[IO.File]::WriteAllText($indexPath,($indexText -replace $line,$oldLine))
+[IO.File]::WriteAllText("$dest/MSL.receipt",(Get-FileHash $indexPath).Hash)
+[IO.File]::WriteAllText($marker,"wrong|203")
+Invoke-TransactionCase wrong_version install 1
+[IO.File]::WriteAllText($marker,"$legacy|203`n")
+Invoke-TransactionCase extra_bytes install 1
+[IO.File]::WriteAllText($marker,"$legacy|203")
+Invoke-TransactionCase legacy_upgrade install 0
+if ((Get-FileHash $marker).Hash -ne (Get-FileHash "$source/MSL.version").Hash) { throw 'Marker mismatch' }
+Invoke-TransactionCase next_upgrade install 0
 $handle=[IO.File]::Open("$dest/MSL.jar",'Open','Read','None')
 try { Invoke-TransactionCase locked install 1 } finally {$handle.Dispose()}
 $jar="$source/MSL.jar"

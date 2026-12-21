@@ -6,7 +6,8 @@ param(
     [string]$Version = (Get-Date -Format 'yyyy-MM-dd_HH-mm'),
     [string]$ValidationDirectory,
     [string]$Compiler = 'makensis',
-    [string]$Dotnet = 'dotnet'
+    [string]$Dotnet = 'dotnet',
+    [string]$BuildNumber = ''
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path "$PSScriptRoot/../..").Path
@@ -35,7 +36,22 @@ try {
     Copy-Item -LiteralPath $exe.FullName, $updaterExe.FullName -Destination $payload
     Copy-Item "$repo/app/build/libs/MSL.jar","$repo/trust-out/trust.json","$repo/trust-out/trust.json.sig","$PSScriptRoot/msl.cmd" -Destination $payload
     Copy-Item "$repo/THIRD-PARTY-NOTICES" -Destination "$payload/licenses"
-    Write-PlainText "$payload/MSL.version" "$Version$([char]10)"
+    # Match release.yml prepare, including its manual override. Older installed
+    # updaters write these exact bytes again after Setup exits successfully.
+    $markerVersion = $Version
+    if (!$BuildNumber -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RELEASE_TAG) {
+        if ($env:RELEASE_TAG -cne $Version -and $env:RELEASE_TAG -cne "v$Version") { throw 'Release version mismatch' }
+        $markerVersion = $env:RELEASE_TAG
+        $BuildNumber = $env:INPUT_BUILD_NUMBER
+        if (!$BuildNumber) { $BuildNumber = $env:GITHUB_RUN_NUMBER }
+        if (!$BuildNumber) { throw 'Missing release build number' }
+    }
+    $marker = "$Version$([char]10)"
+    if ($BuildNumber) {
+        if ($BuildNumber -cnotmatch '\A[1-9][0-9]{0,18}\z' -or [long]$BuildNumber -lt 1) { throw 'Invalid build number' }
+        $marker = "$markerVersion|$BuildNumber"
+    }
+    Write-PlainText "$payload/MSL.version" $marker
     & $Dotnet publish "$PSScriptRoot/Transaction/Transaction.csproj" -c Release -o "$tmp/helper"
     if ($LASTEXITCODE) {throw 'Transaction helper build failed'}
     $assets = Get-Content "$repo/windows-ui/obj/project.assets.json" -Raw | ConvertFrom-Json
