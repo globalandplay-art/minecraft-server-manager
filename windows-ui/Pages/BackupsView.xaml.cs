@@ -86,7 +86,8 @@ public partial class BackupsView : UserControl
             return;
         }
 
-        CurrentWorldNameText.Text = $"{item.Name} · 当前世界";
+        string activeWorld = string.IsNullOrWhiteSpace(item.LevelName) ? "world" : item.LevelName;
+        CurrentWorldNameText.Text = activeWorld;
         InfoGroup.Text = "正在读取备份信息…";
         _ = RefreshAsync();
     }
@@ -177,14 +178,14 @@ public partial class BackupsView : UserControl
             EmptyBackupText.Text = "暂无世界备份";
             BackupCountText.Text = rows.Count > 0 ? $"共 {rows.Count} 份" : "";
             _loadedInstanceId = targetId;
+            string activeWorld = string.IsNullOrWhiteSpace(_current.LevelName) ? "world" : _current.LevelName;
+            CurrentWorldNameText.Text = activeWorld;
             if (rows.Count > 0)
             {
-                CurrentWorldNameText.Text = $"{rows[0].WorldName}";
-                InfoGroup.Text = $"最后备份：{rows[0].FormattedTime}";
+                InfoGroup.Text = $"最后备份：{rows[0].FormattedTime}（{rows[0].WorldName}）";
             }
             else
             {
-                CurrentWorldNameText.Text = $"{targetName} · 当前世界";
                 InfoGroup.Text = "点击「立即备份」保存当前世界";
             }
             UpdateActionButtons();

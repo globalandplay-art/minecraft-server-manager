@@ -14,6 +14,26 @@ import static org.junit.jupiter.api.Assertions.*;
 class InstallationTest {
     @TempDir Path temp;
 
+    @Test
+    void importModernLoaderDirectory() throws IOException {
+        Path forge = temp.resolve("libraries/net/minecraftforge/forge/1.20.1-47.4.23");
+        Files.createDirectories(forge);
+        Files.writeString(forge.resolve("win_args.txt"), "--launchTarget forgeserver");
+        assertEquals(new Installation.ImportedLoader("forge", "1.20.1-47.4.23"),
+                Installation.detectImportedLoader(temp, true));
+        assertThrows(IOException.class, () -> Installation.detectImportedLoader(temp, false));
+        Path neo = temp.resolve("libraries/net/neoforged/neoforge/21.1.100");
+        Files.createDirectories(neo);
+        Files.writeString(neo.resolve("unix_args.txt"), "--launchTarget neoforgeserver");
+        assertEquals(new Installation.ImportedLoader("neoforge", "21.1.100"),
+                Installation.detectImportedLoader(temp, false));
+        Files.writeString(neo.resolve("win_args.txt"), "duplicate");
+        assertThrows(IOException.class, () -> Installation.detectImportedLoader(temp, true));
+        Files.writeString(temp.resolve("server.jar"), "fixture");
+        assertEquals(new Installation.ImportedLoader("custom", "imported"),
+                Installation.detectImportedLoader(temp, true));
+    }
+
     private static String currentJava() {
         return Path.of(System.getProperty("java.home"), "bin",
                 System.getProperty("os.name").toLowerCase(Locale.ROOT).startsWith("windows") ? "java.exe" : "java")

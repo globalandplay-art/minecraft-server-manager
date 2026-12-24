@@ -138,16 +138,47 @@ public final class Installation {
         }
     }
 
+    record ImportedLoader(String provider, String version) {}
+
+    // Inspect only the staged copy. Never execute or parse arbitrary shell commands.
+    static ImportedLoader detectImportedLoader(Path server, boolean windows) throws IOException {
+        if (Files.isRegularFile(server.resolve("server.jar"), LinkOption.NOFOLLOW_LINKS))
+            return new ImportedLoader("custom", "imported");
+        String args = windows ? "win_args.txt" : "unix_args.txt";
+        ImportedLoader found = null;
+        for (boolean neo : new boolean[]{false, true}) {
+            Path base = server.resolve(neo ? "libraries/net/neoforged/neoforge"
+                    : "libraries/net/minecraftforge/forge");
+            if (!Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) continue;
+            try (var entries = Files.newDirectoryStream(base)) {
+                for (Path dir : entries) {
+                    String version = dir.getFileName().toString();
+                    if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)
+                            || !version.matches(neo ? "[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9._-]+)?"
+                                    : "1[.][0-9]+([.][0-9]+)?-[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9._-]+)?")) continue;
+                    Path file = dir.resolve(args);
+                    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) == 0) continue;
+                    if (found != null)
+                        throw new IOException("检测到多个加载器版本，请在独立副本中仅保留所需的启动版本");
+                    found = new ImportedLoader(neo ? "neoforge" : "forge", version);
+                }
+            }
+        }
+        if (found == null)
+            throw new IOException("请选择包含 server.jar 或 Forge / NeoForge libraries 目录及 " + args + " 的服务端根目录");
+        return found;
+    }
+
     public Data.Instance importCopy(Path source, String name, int port, int memoryMiB, int javaMajor)
             throws IOException, InterruptedException {
         source = source.toRealPath();
         if (!Files.isDirectory(source) || data.root.toRealPath().startsWith(source)
                 || source.startsWith(data.root.toRealPath())
-                || !Files.isRegularFile(source.resolve("server.jar"), LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Select an external stopped server directory containing server.jar");
+                || (!Files.isRegularFile(source.resolve("server.jar"), LinkOption.NOFOLLOW_LINKS)
+                    && !Files.isDirectory(source.resolve("libraries"), LinkOption.NOFOLLOW_LINKS))) {
+            throw new IOException("Select an external stopped server directory containing server.jar or Forge / NeoForge libraries");
         }
         UUID id = UUID.randomUUID();
-        var instance = new Data.Instance(id, name, "custom", "imported", javaMajor, "", port, memoryMiB);
         checkPort(port);
         Path stage = Files.createTempDirectory(data.root.resolve("instances"), ".import-");
         var locks = new java.util.ArrayList<java.nio.channels.FileChannel>();
@@ -175,6 +206,7 @@ public final class Installation {
                     }
                 }
             }
+            var loader = detectImportedLoader(server, System.getProperty("os.name").startsWith("Windows"));
             var settings = new java.util.Properties();
             Path properties = server.resolve("server.properties");
             if (Files.exists(properties)) {
@@ -196,7 +228,7 @@ public final class Installation {
             try (var output = Files.newOutputStream(properties)) { settings.store(output, "MSL"); }
             Files.writeString(server.resolve("eula.txt"), "eula=false\n", StandardCharsets.US_ASCII);
             Path java = runtime.resolve(javaMajor, "");
-            instance = new Data.Instance(id, instance.name(), instance.provider(), instance.version(), javaMajor,
+            var instance = new Data.Instance(id, name, loader.provider(), loader.version(), javaMajor,
                     data.root.relativize(java).toString(), port, memoryMiB);
             Data.write(stage.resolve("instance.json"), instance);
             instance = publishStagedInstance(stage, id, port);

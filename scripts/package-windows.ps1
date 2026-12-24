@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$OutputDir = "dist\MSL-Windows-x64",
     [string]$ZipPath = "",
     [string]$VersionTag = "",
@@ -84,12 +84,28 @@ try {
 
     try {
         $csproj = Join-Path $repoRoot "windows-ui\Msl.Desktop.csproj"
+        $updaterCsproj = Join-Path $repoRoot "windows-ui\Msl.Updater\Msl.Updater.csproj"
         if ($SelfContained) {
             & $resolvedDotnet publish $csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $stageFull
+            if ($LASTEXITCODE -ne 0) { throw "dotnet publish desktop failed with exit code $LASTEXITCODE" }
+            if (Test-Path $updaterCsproj) {
+                & $resolvedDotnet publish $updaterCsproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $stageFull
+            }
         } else {
             & $resolvedDotnet publish $csproj -c Release --no-self-contained -o $stageFull
+            if ($LASTEXITCODE -ne 0) { throw "dotnet publish desktop failed with exit code $LASTEXITCODE" }
+            if (Test-Path $updaterCsproj) {
+                & $resolvedDotnet publish $updaterCsproj -c Release --no-self-contained -o $stageFull
+            }
         }
         if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+
+        foreach ($trustFile in @("trust.json", "trust.json.sig")) {
+            $trustSrc = Join-Path $repoRoot "trust-out\$trustFile"
+            if (Test-Path $trustSrc) {
+                Copy-Item $trustSrc (Join-Path $stageFull $trustFile) -Force
+            }
+        }
 
         if ($InstallerRuntimeZip) {
             $setup = Join-Path $repoRoot "dist\candidates\$VersionTag\MSL-Windows-x64-Setup.exe"

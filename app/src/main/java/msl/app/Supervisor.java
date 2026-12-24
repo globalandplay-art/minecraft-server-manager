@@ -156,9 +156,20 @@ final class Supervisor {
         } catch (BindException e) {
             throw new IOException("Game port is in use: " + instance.port(), e);
         }
-        if (java.lang.management.ManagementFactory.getOperatingSystemMXBean() instanceof com.sun.management.OperatingSystemMXBean os
-                && os.getFreeMemorySize() < (long) instance.memoryMiB() * 1024 * 1024) {
-            throw new IOException("Available RAM is below the configured maximum heap");
+        if (java.lang.management.ManagementFactory.getOperatingSystemMXBean() instanceof com.sun.management.OperatingSystemMXBean os) {
+            long requiredBytes = (long) instance.memoryMiB() * 1024 * 1024;
+            long freePhysical = Math.max(0L, os.getFreeMemorySize());
+            long freeSwap = Math.max(0L, os.getFreeSwapSpaceSize());
+            long totalAvailable = (Long.MAX_VALUE - freePhysical < freeSwap) ? Long.MAX_VALUE : (freePhysical + freeSwap);
+            if (totalAvailable < requiredBytes) {
+                throw new IOException("Available RAM and swap are below the configured maximum heap (" + instance.memoryMiB() + " MiB)");
+            }
+            if (freePhysical < requiredBytes) {
+                try {
+                    appendLog("[MSL] 提示：当前空闲物理内存（" + (freePhysical / (1024 * 1024))
+                            + " MiB）低于最大堆设置（" + instance.memoryMiB() + " MiB），将依赖系统页面文件/缓存回收。");
+                } catch (IOException ignored) { }
+            }
         }
         return address;
     }

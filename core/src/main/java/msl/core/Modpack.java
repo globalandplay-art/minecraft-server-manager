@@ -15,7 +15,10 @@ public final class Modpack {
     private static final Set<String> APPROVED_HOSTS = Set.of(
             "cdn.modrinth.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com");
     private static final Set<String> PROTECTED_ROOT_FILES = Set.of(
-            "eula.txt", "server.properties", "server.jar", "fabric-server-launch.jar");
+            "eula.txt", "server.properties", "server.jar",
+            "fabric-server-launch.jar", "fabric-server-launch.properties",
+            "win_args.txt", "unix_args.txt");
+    private static final Set<String> PROTECTED_TOP_DIRS = Set.of("libraries", "versions");
 
     private Modpack() {}
 
@@ -267,6 +270,11 @@ public final class Modpack {
 
     private static boolean isProtectedRoot(Path server, Path target) {
         Path rel = server.toAbsolutePath().normalize().relativize(target.toAbsolutePath().normalize());
-        return rel.getNameCount() == 1 && PROTECTED_ROOT_FILES.contains(rel.getFileName().toString().toLowerCase(Locale.ROOT));
+        if (rel.getNameCount() == 0) return false;
+        String first = rel.getName(0).toString().toLowerCase(Locale.ROOT);
+        if (rel.getNameCount() == 1) {
+            return PROTECTED_ROOT_FILES.contains(first);
+        }
+        return PROTECTED_TOP_DIRS.contains(first);
     }
 }

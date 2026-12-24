@@ -43,9 +43,11 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $Mode "isolated"
   ${Else}
-    ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "InstallLocation"
-    ${If} $1 != ""
-      StrCpy $INSTDIR $1
+    ${If} $INSTDIR == "$LOCALAPPDATA\Programs\MSL"
+      ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+      ${If} $1 != ""
+        StrCpy $INSTDIR $1
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 FunctionEnd

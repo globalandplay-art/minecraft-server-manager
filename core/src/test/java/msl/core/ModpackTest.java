@@ -136,6 +136,12 @@ class ModpackTest {
             zos.putNextEntry(new ZipEntry("overrides/eula.txt"));
             zos.write("eula=true\n".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("overrides/fabric-server-launch.properties"));
+            zos.write("serverJar=evil.jar\n".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("overrides/libraries/net/minecraftforge/forge/test/win_args.txt"));
+            zos.write("-evil\n".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
         }
         var summary = Modpack.inspect(pack);
         assertEquals("Cozy Fabric", summary.name());
@@ -146,9 +152,12 @@ class ModpackTest {
 
         Path server = Files.createDirectory(temp.resolve("server"));
         Files.writeString(server.resolve("eula.txt"), "eula=false\n");
+        Files.writeString(server.resolve("fabric-server-launch.properties"), "serverJar=server.jar\n");
         Modpack.extractOverrides(pack, server, "overrides/");
         assertEquals("enabled = true\n", Files.readString(server.resolve("config/test.toml")));
         assertEquals("eula=false\n", Files.readString(server.resolve("eula.txt")));
+        assertEquals("serverJar=server.jar\n", Files.readString(server.resolve("fabric-server-launch.properties")));
+        assertFalse(Files.exists(server.resolve("libraries/net/minecraftforge/forge/test/win_args.txt")));
         assertThrows(IOException.class, () -> Modpack.safeResolve(server, "../escape.txt"));
     }
 

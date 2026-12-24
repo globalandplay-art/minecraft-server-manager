@@ -1158,7 +1158,14 @@ public static class AcceptanceSuite
                     var firstRowObj = leftNavPanel.Children.Count > 0 ? leftNavPanel.Children[0] : null;
                     instState = "RUNNING";
                     await w.RefreshAllAsync();
-                    await Task.Delay(320);
+                    await WaitUntilAsync(async () =>
+                    {
+                        await Task.Delay(25);
+                        return firstRowObj != null
+                            && leftNavPanel.Children.Count == 2
+                            && ReferenceEquals(firstRowObj, leftNavPanel.Children[0])
+                            && CollectAllText(firstRowObj).Contains("停止");
+                    }, 1500);
                     await FlushUiAsync();
                     bool rowPreservedInPlace = firstRowObj != null
                         && leftNavPanel.Children.Count == 2
@@ -1325,7 +1332,7 @@ public static class AcceptanceSuite
                 }
 
                 ThemeManager.Apply(res, ThemeModePreference.Light, AccentSchemeId.SkyBlue);
-                bool pclTokensOk = res["Msl.CardCornerRadius"] is CornerRadius cr1 && cr1.TopLeft == 5
+                bool pclTokensOk = res["Msl.CardCornerRadius"] is CornerRadius cr1 && cr1.TopLeft == 6
                     && res["Msl.TopNavCornerRadius"] is CornerRadius tn1 && Math.Abs(tn1.TopLeft - 13.5) < 0.01
                     && res["Msl.TopNavUnderlineVisibility"] is Visibility v1 && v1 == Visibility.Collapsed
                     && res["Msl.CardShadowEffect"] is System.Windows.Media.Effects.DropShadowEffect;

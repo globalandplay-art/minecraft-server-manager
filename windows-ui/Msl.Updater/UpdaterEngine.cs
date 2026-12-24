@@ -34,7 +34,8 @@ public sealed record TransactionJournal(
     List<string> BackedUpFiles,
     List<string> AppliedFiles,
     string UpdatedAtUtc,
-    string? ErrorMessage
+    string? ErrorMessage,
+    bool SkipFileRollback = false
 );
 
 public sealed record UpdaterOptions(
@@ -118,7 +119,10 @@ public static class UpdaterEngine
         EnsureSufficientDiskSpace(installDir, manifest.FileSize);
 
         if (opts.WaitPid > 0)
+        {
             WaitForProcessExit(opts.WaitPid, TimeSpan.FromSeconds(30));
+            WaitForLocksReleased(installDir, TimeSpan.FromSeconds(15));
+        }
 
         var journal = new TransactionJournal(
             txId, installDir, backupDir, stagingDir,
@@ -187,7 +191,10 @@ public static class UpdaterEngine
                 }
                 if (proc.ExitCode != 0)
                     throw new InvalidOperationException($"Installer exited with code {proc.ExitCode}");
-                // Setup owns the installed marker and its MSL.files digest.
+                // Setup.exe (Transaction.exe) owns the full transaction, --installer-probe,
+                // MSL.files digest, and HKCU ManifestHash. Never overwrite root files from a
+                // partial backup if a post-commit --self-check fails.
+                journal = journal with { SkipFileRollback = true };
                 journal.AppliedFiles.Add("MSL.version");
             }
             else
@@ -296,18 +303,21 @@ public static class UpdaterEngine
         var backedUp = new HashSet<string>(journal.BackedUpFiles, StringComparer.OrdinalIgnoreCase);
 
         // Remove newly introduced whitelisted files that did not exist before update
-        foreach (string applied in journal.AppliedFiles)
+        if (!journal.SkipFileRollback)
         {
-            if (!WhitelistedProgramFiles.Contains(applied)) continue;
-            if (!backedUp.Contains(applied))
+            foreach (string applied in journal.AppliedFiles)
             {
-                string p = Path.Combine(installDir, applied);
-                if (File.Exists(p)) try { File.Delete(p); } catch { }
+                if (!WhitelistedProgramFiles.Contains(applied)) continue;
+                if (!backedUp.Contains(applied))
+                {
+                    string p = Path.Combine(installDir, applied);
+                    if (File.Exists(p)) try { File.Delete(p); } catch { }
+                }
             }
         }
 
-        // Restore backed-up files only if APPLY actually modified files (avoid touching locked files when pre-check aborted cleanly)
-        if (journal.AppliedFiles.Count > 0)
+        // Restore backed-up files only if APPLY actually modified files and Setup.exe did not already commit its own transaction
+        if (journal.AppliedFiles.Count > 0 && !journal.SkipFileRollback)
         {
             foreach (string fileName in journal.BackedUpFiles)
             {
@@ -429,6 +439,56 @@ public static class UpdaterEngine
         long needed = Math.Max(50L * 1024 * 1024, artifactBytes * 3);
         if (drive.AvailableFreeSpace < needed)
             throw new IOException($"Insufficient disk space on {root}: available {drive.AvailableFreeSpace}, required {needed}");
+    }
+
+    private static void WaitForLocksReleased(string installDir, TimeSpan timeout)
+    {
+        var files = new List<string>
+        {
+            Path.Combine(installDir, "MSL.jar"),
+            Path.Combine(installDir, "runtime", "bin", "server", "jvm.dll")
+        };
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(local))
+        {
+            files.Add(Path.Combine(local, "MSL-Data", "daemon.lock"));
+            string pointer = Path.Combine(local, "MSL", "data-dir.txt");
+            if (File.Exists(pointer))
+            {
+                try
+                {
+                    string custom = File.ReadAllText(pointer).Trim().TrimStart('\uFEFF').Trim();
+                    if (!string.IsNullOrWhiteSpace(custom))
+                        files.Add(Path.Combine(Path.GetFullPath(custom), "daemon.lock"));
+                }
+                catch { }
+            }
+        }
+
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < timeout)
+        {
+            bool anyLocked = false;
+            foreach (string path in files.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!File.Exists(path)) continue;
+                try
+                {
+                    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                }
+                catch (IOException)
+                {
+                    anyLocked = true;
+                    break;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Ignore unreadable unrelated paths so update pre-check handles permissions explicitly
+                }
+            }
+            if (!anyLocked) return;
+            Thread.Sleep(150);
+        }
     }
 
     private static void WaitForProcessExit(int pid, TimeSpan timeout)

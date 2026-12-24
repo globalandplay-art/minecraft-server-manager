@@ -236,9 +236,10 @@ public partial class PlayersView : UserControl
             : _busy ? " · 正在提交…"
             : Running ? "" : " · 服务器已停止";
         Hint.Text = $"共 {allKnown.Count} 名已知玩家"
-            + (_connected && !_stale ? $" · {online.Count} 人在线" : "")
+            + (_connected && !_stale ? $" · 列表显示 {online.Count} 人在线" : "")
             + (visible.Count != allKnown.Count ? $" · 当前显示 {visible.Count} 名" : "")
             + statusSuffix;
+        Hint.ToolTip = "在线状态来自 Minecraft 状态包 players.sample（原版最多返回 12 人，开启 hide-online-players 时可能不显示）。";
     }
 
     private void Menu(Button button, string name)
@@ -310,10 +311,20 @@ public partial class PlayersView : UserControl
             {
                 await _rpc.CallAsync(["player-change", id, action, name, uuid]);
                 if (token != _epoch) return;
+                if (running) await Task.Delay(600);
+                if (token != _epoch) return;
                 _busy = false;
                 await Refresh();
                 if (token != _epoch) return;
                 bool verified = action != "kick" && !_stale && ((Find(action[..^1], name) != null) == action.EndsWith("+"));
+                if (running && action != "kick" && !verified && !_stale)
+                {
+                    await Task.Delay(900);
+                    if (token != _epoch) return;
+                    await Refresh();
+                    if (token != _epoch) return;
+                    verified = !_stale && ((Find(action[..^1], name) != null) == action.EndsWith("+"));
+                }
                 _notify(verified ? "名单已更新" : "已发送，结果待确认", false);
             }
             catch
