@@ -60,6 +60,20 @@ public partial class WizardPage : UserControl
     private readonly Dictionary<string, List<string>> _providerCache = new();
     private readonly Dictionary<string, (Border Card, ContentControl IconHost, TextBlock StatusText, TextBlock ArrowText, string? Spec, bool Supported)> _coreCards = new();
 
+    private static readonly Geometry CheckMarkGeometry = CreateFrozenCheckGeometry();
+    private readonly Style _listStandardStyle;
+    private readonly Style _listTitleStyle;
+    private readonly Style _listSubtitleStyle;
+    private readonly double _listStandardIconSize;
+    private readonly Thickness _listIconGap;
+
+    private static Geometry CreateFrozenCheckGeometry()
+    {
+        var g = Geometry.Parse("M1.5,5.5 L4.5,8.5 L10.5,2");
+        g.Freeze();
+        return g;
+    }
+
     private static readonly string[] CoreOrder = ["vanilla", "paper", "fabric", "forge", "neoforge"];
 
     private static readonly HashSet<string> KnownAprilFoolsIds = new(StringComparer.OrdinalIgnoreCase)
@@ -71,11 +85,17 @@ public partial class WizardPage : UserControl
     public WizardPage(IRpcClient rpc, Action<string, bool> notify, Action onSubmitted)
     {
         InitializeComponent();
+        _listStandardStyle = (Style)FindResource("ListStandard");
+        _listTitleStyle = (Style)FindResource("ListTitle");
+        _listSubtitleStyle = (Style)FindResource("ListSubtitle");
+        _listStandardIconSize = (double)FindResource("ListStandardIcon");
+        _listIconGap = (Thickness)FindResource("ListIconGap");
+
         SurfaceMotion.Card(LatestReleaseBtn, false);
         _rpc = rpc;
         _notify = notify;
         _onSubmitted = onSubmitted;
-        LatestBlockIconHost.Content = StatusBadgeHelper.CreateVersionBlockIcon("release", (double)FindResource("ListStandardIcon"));
+        LatestBlockIconHost.Content = StatusBadgeHelper.CreateVersionBlockIcon("release", _listStandardIconSize);
         BuildCoreCards();
         UpdateMrpackSubmitState();
         _ = RefreshCatalogAsync();
@@ -401,10 +421,26 @@ public partial class WizardPage : UserControl
         }
 
         int index = 0;
+        Expander? ownerExpander = host == ReleaseListHost ? ExpRelease
+            : host == SnapshotListHost ? ExpSnapshot
+            : host == OldListHost ? ExpOld
+            : host == AprilFoolsListHost ? ExpAprilFools
+            : null;
+
         void Append()
         {
             if (entries != _releases && entries != _snapshots && entries != _olds && entries != _aprilFools) return;
-            int end = Math.Min(index + (index == 0 ? 24 : 56), entries.Count);
+            // If user collapsed a non-default large category mid-population, defer remaining rows until re-expanded
+            if (index > 0 && ownerExpander is { IsExpanded: false })
+            {
+                if (ownerExpander == ExpSnapshot) _snapshotPopulated = false;
+                else if (ownerExpander == ExpOld) _oldPopulated = false;
+                else if (ownerExpander == ExpAprilFools) _aprilPopulated = false;
+                return;
+            }
+
+            int batchSize = index == 0 ? 28 : 24;
+            int end = Math.Min(index + batchSize, entries.Count);
             for (; index < end; index++)
             {
                 var entry = entries[index];
@@ -417,7 +453,7 @@ public partial class WizardPage : UserControl
                 host.Children.Add(row);
             }
             if (index < entries.Count)
-                host.Dispatcher.InvokeAsync(Append, System.Windows.Threading.DispatcherPriority.Background);
+                host.Dispatcher.InvokeAsync(Append, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         }
         Append();
     }
@@ -426,7 +462,7 @@ public partial class WizardPage : UserControl
     {
         var row = new Border
         {
-            Style = (Style)FindResource("ListStandard"),
+            Style = _listStandardStyle,
             Cursor = Cursors.Hand,
             Tag = entry
         };
@@ -446,12 +482,12 @@ public partial class WizardPage : UserControl
             VersionCategory.AprilFools => "april_fools",
             _ => "old"
         };
-        var icon = StatusBadgeHelper.CreateVersionBlockIcon(catKey, (double)FindResource("ListStandardIcon"));
-        icon.Margin = (Thickness)FindResource("ListIconGap");
+        var icon = StatusBadgeHelper.CreateVersionBlockIcon(catKey, _listStandardIconSize);
+        icon.Margin = _listIconGap;
         grid.Children.Add(icon);
         var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        textStack.Children.Add(new TextBlock { Text = entry.Id, Style = (Style)FindResource("ListTitle") });
-        textStack.Children.Add(new TextBlock { Text = entry.DateText, Style = (Style)FindResource("ListSubtitle") });
+        textStack.Children.Add(new TextBlock { Text = entry.Id, Style = _listTitleStyle });
+        textStack.Children.Add(new TextBlock { Text = entry.DateText, Style = _listSubtitleStyle });
         Grid.SetColumn(textStack, 1);
         grid.Children.Add(textStack);
 
@@ -460,7 +496,7 @@ public partial class WizardPage : UserControl
             Width = 12,
             Height = 10,
             Stretch = Stretch.Uniform,
-            Data = Geometry.Parse("M1.5,5.5 L4.5,8.5 L10.5,2"),
+            Data = CheckMarkGeometry,
             StrokeThickness = 1.8,
             StrokeStartLineCap = PenLineCap.Round,
             StrokeEndLineCap = PenLineCap.Round,

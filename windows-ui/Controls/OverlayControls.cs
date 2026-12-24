@@ -674,7 +674,12 @@ public static class OverlayHelper
         overlayHost.Children.Add(backdrop);
 
         Services.UiMotion.PlayDropIn(card);
-        overlayHost.Dispatcher.BeginInvoke(() => cancelBtn.Focus(), System.Windows.Threading.DispatcherPriority.Input);
+        FocusManager.SetFocusedElement(FocusManager.GetFocusScope(cancelBtn), cancelBtn);
+        overlayHost.Dispatcher.BeginInvoke(() =>
+        {
+            FocusManager.SetFocusedElement(FocusManager.GetFocusScope(cancelBtn), cancelBtn);
+            cancelBtn.Focus();
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
         return session;
     }
 

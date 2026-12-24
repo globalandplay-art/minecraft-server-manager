@@ -1262,17 +1262,17 @@ public static class AcceptanceSuite
                 bool newestSakuraWon = sakuraStatusText.Text == "客户端状态：已停止";
                 netView.CheckTunnelSelection();
 
-                // TaskItem CANCELLING -> renders disabled "正在取消…" button, then becomes inactive on CANCELLED
+                // TaskItem CANCELLING -> renders disabled "正在取消…" button in active card, then settles to Chinese "已取消" in history card
                 await w.PollTasksAsync();
                 w.RunSelfTestOpenTaskFeed();
                 await Task.Delay(120);
                 await FlushUiAsync();
                 var cancellingBtn = FindButtonByText(w.TaskListPanelView, "正在取消");
-                bool cancellingShown = cancellingBtn != null && !cancellingBtn.IsEnabled && CollectAllText(w.TaskListPanelView).Contains("CANCELLING");
+                bool cancellingShown = cancellingBtn != null && !cancellingBtn.IsEnabled && CollectAllText(w.ActiveTasksPanelView).Contains("正在取消");
                 taskState = "CANCELLED";
                 await w.PollTasksAsync();
                 await FlushUiAsync();
-                bool settledCancelled = FindButtonByText(w.TaskListPanelView, "正在取消") == null && CollectAllText(w.TaskListPanelView).Contains("CANCELLED");
+                bool settledCancelled = FindButtonByText(w.TaskListPanelView, "正在取消") == null && CollectAllText(w.HistoryListPanelView).Contains("已取消");
 
                 await w.CloseCleanlyForTestAsync(mock);
                 Assert(aRunningOk && clearedOnSwitch && errorShowsUnknown && newestSakuraWon && cancellingShown && settledCancelled,
@@ -2185,6 +2185,227 @@ public static class AcceptanceSuite
                     "Mock-20. 整合包导入端口 (1024–65535) 与内存 (512–65536 MiB) 前后台边界与错误提示一致",
                     $"badPorts={invalidPortsBlocked}, badMems={invalidMemsBlocked}, zeroRpc={zeroInvalidRpc}, min={minSubmitted}, max={maxSubmitted}",
                     $"badPorts={invalidPortsBlocked}, badMems={invalidMemsBlocked}, zeroRpc={zeroInvalidRpc}, minEn={minEnabled}, minSub={minSubmitted}, maxEn={maxEnabled}, maxSub={maxSubmitted}");
+            }).Task.Unwrap();
+
+            // Mock-21: Redesigned Task & Message Center (top-right ring+badge, clean sidebar, tiered corner toast, duplicate collapse, filters & clear)
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(async () =>
+            {
+                var mock = new MockRpcClient();
+                var tasksPayload = new JsonArray();
+                mock.Handler = args =>
+                {
+                    if (args.Length > 0 && args[0] == "list") return Task.FromResult<JsonNode?>(MockRpcClient.DefaultInstancesJson());
+                    if (args.Length > 0 && args[0] == "tasks") return Task.FromResult<JsonNode?>(tasksPayload.DeepClone());
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                };
+
+                var w = new MainWindow(mock, new UiSettings(), enableTray: false);
+                w.Show();
+                await Task.Delay(140);
+                await w.PollTasksAsync();
+                await FlushUiAsync();
+
+                var titleBar = FindByName<Border>(w, "TitleBarBorder")!;
+                var leftSidebar = FindByName<Border>(w, "LeftSidebar")!;
+                var topNav = FindByName<StackPanel>(w, "TopNavPanel")!;
+                var triggerInTitle = FindByName<Button>(titleBar, "TaskFeedTriggerBtn");
+                var triggerInSidebar = FindByName<Button>(leftSidebar, "TaskFeedTriggerBtn");
+                var ringCanvas = FindByName<Canvas>(w, "TaskRingCanvas")!;
+                var ringArc = FindByName<System.Windows.Shapes.Path>(w, "TaskRingArc")!;
+                var unreadDot = FindByName<System.Windows.Shapes.Ellipse>(w, "TaskUnreadDot")!;
+
+                double navXIdle = topNav.TranslatePoint(new System.Windows.Point(0, 0), titleBar).X;
+                bool relocatedToTitleBar = triggerInTitle != null
+                    && triggerInSidebar == null
+                    && Math.Abs(triggerInTitle.ActualWidth - 28.0) < 1.0
+                    && Math.Abs(triggerInTitle.ActualHeight - 28.0) < 1.0
+                    && ringCanvas.Visibility == Visibility.Collapsed;
+
+                // 1) Active task lights progress ring without shifting centered TopNavPanel (0 DIP jitter)
+                tasksPayload = new JsonArray(
+                    new JsonObject
+                    {
+                        ["id"] = "t-dl-1",
+                        ["type"] = "install",
+                        ["title"] = "安装 1.21.4 Fabric 服务端",
+                        ["state"] = "RUNNING",
+                        ["progress"] = 0.45,
+                        ["stage"] = "正在下载服务端核心…",
+                        ["error"] = ""
+                    },
+                    new JsonObject
+                    {
+                        ["id"] = "t-bk-2",
+                        ["type"] = "backup",
+                        ["title"] = "备份世界 实例A",
+                        ["state"] = "RUNNING",
+                        ["progress"] = -1.0,
+                        ["stage"] = "正在打包维度目录…",
+                        ["error"] = ""
+                    });
+                await w.PollTasksAsync();
+                await FlushUiAsync();
+                double navXBusy = topNav.TranslatePoint(new System.Windows.Point(0, 0), titleBar).X;
+                bool ringActiveAndZeroNavShift = ringCanvas.Visibility == Visibility.Visible
+                    && ringArc.Data != null
+                    && Math.Abs(navXBusy - navXIdle) < 0.5;
+
+                // 2) Routine feedback is silent (zero corner toast) and collapses consecutive identical messages (x2)
+                w.NotifyStatus("指令已发送", false);
+                w.NotifyStatus("指令已发送", false);
+                await FlushUiAsync();
+                bool routineSilentNoToast = w.CornerToastPanelView.Children.Count == 0
+                    && unreadDot.Visibility == Visibility.Visible;
+
+                // 3) Error feedback pops non-blocking corner toast + red dot; clicking "查看" opens overlay on "errors" filter
+                w.NotifyStatus("启动失败：端口 25565 已被占用", true);
+                await FlushUiAsync();
+                bool errorPoppedToast = w.CornerToastPanelView.Children.Count == 1
+                    && unreadDot.Visibility == Visibility.Visible
+                    && unreadDot.Fill is SolidColorBrush errBrush
+                    && errBrush.Color.R > 220 && errBrush.Color.G < 120;
+
+                var toastViewBtn = FindButtonByText(w.CornerToastPanelView, "查看");
+                Click(toastViewBtn);
+                await Task.Delay(160);
+                await FlushUiAsync();
+                string errFilterText = CollectAllText(w.HistoryListPanelView);
+                bool viewOpenedErrorsFilter = w.IsTaskFeedOpen
+                    && w.CornerToastPanelView.Children.Count == 0
+                    && unreadDot.Visibility == Visibility.Collapsed
+                    && errFilterText.Contains("端口 25565 已被占用")
+                    && !errFilterText.Contains("指令已发送");
+
+                // Switch to "all" filter -> verify collapsed "×2" routine entry & active tasks upper card
+                w.SelectTaskHistoryFilter("all");
+                await FlushUiAsync();
+                string allHistoryText = CollectAllText(w.HistoryListPanelView);
+                string activeCardText = CollectAllText(w.ActiveTasksPanelView);
+                bool collapsedRepeatAndActiveShown = allHistoryText.Contains("指令已发送")
+                    && allHistoryText.Contains("×2")
+                    && activeCardText.Contains("45%")
+                    && activeCardText.Contains("处理中");
+
+                // 4) Close overlay, finish t-dl-1 -> pops completion toast & records Chinese "已完成" badge; Clear clears history while keeping t-bk-2 active
+                w.RunSelfTestCloseTaskFeed(animate: false);
+                tasksPayload = new JsonArray(
+                    new JsonObject
+                    {
+                        ["id"] = "t-dl-1",
+                        ["type"] = "install",
+                        ["title"] = "安装 1.21.4 Fabric 服务端",
+                        ["state"] = "SUCCEEDED",
+                        ["progress"] = 1.0,
+                        ["stage"] = "服务端已就绪",
+                        ["error"] = ""
+                    },
+                    new JsonObject
+                    {
+                        ["id"] = "t-bk-2",
+                        ["type"] = "backup",
+                        ["title"] = "备份世界 实例A",
+                        ["state"] = "RUNNING",
+                        ["progress"] = -1.0,
+                        ["stage"] = "正在打包维度目录…",
+                        ["error"] = ""
+                    });
+                await w.PollTasksAsync();
+                await FlushUiAsync();
+                bool completionToastShown = w.CornerToastPanelView.Children.Count == 1
+                    && CollectAllText(w.CornerToastPanelView).Contains("后台任务已完成");
+
+                w.RunSelfTestOpenTaskFeed();
+                w.SelectTaskHistoryFilter("tasks");
+                await FlushUiAsync();
+                string taskHistoryText = CollectAllText(w.HistoryListPanelView);
+                bool chineseBadgeShown = taskHistoryText.Contains("已完成")
+                    && taskHistoryText.Contains("安装 1.21.4 Fabric 服务端")
+                    && !taskHistoryText.Contains("SUCCEEDED");
+
+                var clearBtn = FindByName<Button>(w, "ClearMessagesBtn")!;
+                Click(clearBtn);
+                await FlushUiAsync();
+                bool clearedHistoryPreservedActive = !clearBtn.IsEnabled
+                    && CollectAllText(w.HistoryListPanelView).Contains("暂无已结束的后台任务记录")
+                    && CollectAllText(w.ActiveTasksPanelView).Contains("备份世界 实例A");
+
+                await w.CloseCleanlyForTestAsync(mock);
+                Assert(relocatedToTitleBar && ringActiveAndZeroNavShift && routineSilentNoToast && errorPoppedToast
+                    && viewOpenedErrorsFilter && collapsedRepeatAndActiveShown && completionToastShown
+                    && chineseBadgeShown && clearedHistoryPreservedActive,
+                    "Mock-21. 顶栏任务进度环与未读角标、分级角落提示条、普通反馈静默合并及双卡片筛选清空",
+                    $"titleTrigger={relocatedToTitleBar}, ringNoShift={ringActiveAndZeroNavShift}, silent={routineSilentNoToast}, errToast={errorPoppedToast && viewOpenedErrorsFilter}, repeat={collapsedRepeatAndActiveShown}, doneToast={completionToastShown && chineseBadgeShown}, clear={clearedHistoryPreservedActive}",
+                    $"titleTrigger={relocatedToTitleBar}, ringNoShift={ringActiveAndZeroNavShift}, silent={routineSilentNoToast}, errToast={errorPoppedToast}, viewErr={viewOpenedErrorsFilter}, repeat={collapsedRepeatAndActiveShown}, doneToast={completionToastShown}, cnBadge={chineseBadgeShown}, clear={clearedHistoryPreservedActive}");
+            }).Task.Unwrap();
+
+            // Mock-22: UI responsiveness guards (shadow BitmapCache, zero offscreen Effect on cards/expanders, recycled ListBox virtualization, sliding-window incremental logs)
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(async () =>
+            {
+                var mock = new MockRpcClient();
+                mock.Handler = args =>
+                {
+                    if (args.Length > 0 && args[0] == "list") return Task.FromResult<JsonNode?>(MockRpcClient.DefaultInstancesJson());
+                    if (args.Length > 0 && args[0] == "tasks") return Task.FromResult<JsonNode?>(new JsonArray());
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                };
+
+                var w = new MainWindow(mock, new UiSettings(), enableTray: false);
+                w.Show();
+                await Task.Delay(120);
+                w.RunSelfTestOpen(MockRpcClient.InstanceA);
+                await Task.Delay(160);
+                await FlushUiAsync();
+
+                var winShadow = FindByName<Border>(w, "WindowShadow")!;
+                var activeCard = FindByName<Border>(w, "ActiveTasksCard")!;
+                var historyCard = FindByName<Border>(w, "HistoryTasksCard")!;
+                var expRel = FindByName<Expander>(w.WizardPageView, "ExpRelease")!;
+                expRel.ApplyTemplate();
+                var expCardBorder = expRel.Template.FindName("CardBorder", expRel) as Border;
+
+                bool noCardOffscreenBlur = winShadow.CacheMode is BitmapCache
+                    && activeCard.Effect == null
+                    && historyCard.Effect == null
+                    && expCardBorder != null && expCardBorder.Effect == null;
+
+                var logListBox = FindByName<ListBox>(w.WorkspacePageView, "LogListBox")!;
+                var searchListBox = FindByName<ListBox>(w.WizardPageView, "SearchListBox")!;
+                bool listVirtualizationOk = VirtualizingPanel.GetIsVirtualizing(logListBox)
+                    && VirtualizingPanel.GetVirtualizationMode(logListBox) == VirtualizationMode.Recycling
+                    && ScrollViewer.GetCanContentScroll(logListBox)
+                    && VirtualizingPanel.GetIsVirtualizing(searchListBox)
+                    && VirtualizingPanel.GetVirtualizationMode(searchListBox) == VirtualizationMode.Recycling
+                    && ScrollViewer.GetCanContentScroll(searchListBox);
+
+                // Simulate >64 KiB sliding console tail window: second snapshot drops head lines & appends new tail lines
+                var batch1 = Enumerable.Range(1, 200).Select(i => $"[12:00:{i % 60:D2}] [Server thread/INFO]: Chunk tick line #{i}").ToArray();
+                w.WorkspacePageView.UpdateLogsFor(MockRpcClient.InstanceA.Id, string.Join("\n", batch1));
+                await FlushUiAsync();
+
+                int resetCount = 0;
+                int addCount = 0;
+                if (logListBox.ItemsSource is System.Collections.Specialized.INotifyCollectionChanged incc)
+                {
+                    incc.CollectionChanged += (_, ev) =>
+                    {
+                        if (ev.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) resetCount++;
+                        if (ev.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add) addCount++;
+                    };
+                }
+
+                var batch2 = Enumerable.Range(10, 196).Select(i => $"[12:00:{i % 60:D2}] [Server thread/INFO]: Chunk tick line #{i}").ToArray();
+                w.WorkspacePageView.UpdateLogsFor(MockRpcClient.InstanceA.Id, string.Join("\n", batch2));
+                await FlushUiAsync();
+
+                bool incrementalSlidingTailOk = resetCount == 0
+                    && addCount == 5
+                    && w.SnapshotWorkspace().LogText.EndsWith("Chunk tick line #205", StringComparison.Ordinal);
+
+                await w.CloseCleanlyForTestAsync(mock);
+                Assert(noCardOffscreenBlur && listVirtualizationOk && incrementalSlidingTailOk,
+                    "Mock-22. 窗口阴影位图缓存、内容卡片零离屏模糊、全局 ListBox 回收虚拟化与控制台滑动窗口零重置追加",
+                    $"shadowCacheAndFlatCards={noCardOffscreenBlur}, virtualized={listVirtualizationOk}, slidingLogDelta={incrementalSlidingTailOk}",
+                    $"noBlur={noCardOffscreenBlur}, virt={listVirtualizationOk}, logDelta={incrementalSlidingTailOk}(resets={resetCount}, adds={addCount})");
             }).Task.Unwrap();
         }
         finally

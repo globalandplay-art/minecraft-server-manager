@@ -747,11 +747,12 @@ public static class UiMotion
             return;
         }
 
-        if (startH >= targetH) startH = 0;
+        double animTargetH = Math.Min(targetH, 420.0);
+        if (startH >= animTargetH) startH = 0;
         host.Height = startH;
 
         var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var heightAnim = new DoubleAnimation(startH, targetH, TimeSpan.FromMilliseconds(185))
+        var heightAnim = new DoubleAnimation(startH, animTargetH, TimeSpan.FromMilliseconds(185))
         {
             EasingFunction = easeOut,
             FillBehavior = FillBehavior.HoldEnd
@@ -807,15 +808,16 @@ public static class UiMotion
             return;
         }
 
+        double animStartH = Math.Min(startH, 420.0);
         host.Visibility = Visibility.Visible;
-        host.Height = startH;
+        host.Height = animStartH;
 
         var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
         var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
         chevron?.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(155)) { EasingFunction = easeIn });
 
         var fadeOut = new DoubleAnimation(startOpacity, 0.0, TimeSpan.FromMilliseconds(120)) { EasingFunction = easeIn };
-        var shrinkH = new DoubleAnimation(startH, 0.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = easeOut, FillBehavior = FillBehavior.HoldEnd };
+        var shrinkH = new DoubleAnimation(animStartH, 0.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = easeOut, FillBehavior = FillBehavior.HoldEnd };
         var slideUp = new DoubleAnimation(startY, -6.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = easeIn };
 
         shrinkH.Completed += (_, _) =>

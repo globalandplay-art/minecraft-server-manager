@@ -1,12 +1,42 @@
+# Gradle & Java build outputs
 .gradle/
 **/build/
-MSL-Data/
-*.log
-windows-ui/bin/
-windows-ui/obj/
+out/
+
+# .NET & WPF build outputs
+**/bin/
+**/obj/
 windows-ui/publish/
+TestResults/
+*.user
+*.suo
+
+# Packaging & release staging outputs
 dist/
 release-assets/
 
-bin/
-obj/
+# IDE & OS temporary metadata
+.vs/
+.idea/
+Thumbs.db
+Desktop.ini
+
+# Runtime data, server instances & logs
+MSL-Data/
+msl-data/
+*.log
+daemon.control
+daemon.lock
+
+# Secrets, private keys & local environment credentials
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.vault
+credentials.json
+secrets.json

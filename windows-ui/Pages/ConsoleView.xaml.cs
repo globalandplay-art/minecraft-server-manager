@@ -1,7 +1,9 @@
+using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Msl.Desktop.Services;
 using Msl.Desktop.Models;
 using System.Windows.Media.Animation;
@@ -10,6 +12,26 @@ namespace Msl.Desktop.Pages;
 
 public partial class ConsoleView : UserControl
 {
+    private const int MaxRetainedLines = 2000;
+
+    public sealed record LogEntry(string Raw, string Timestamp, string Body, int Level)
+    {
+        public static LogEntry Parse(string line)
+        {
+            bool isError = ContainsIgnoreCase(line, "ERROR")
+                || ContainsIgnoreCase(line, "EXCEPTION")
+                || ContainsIgnoreCase(line, "FATAL");
+            bool isWarn = !isError && (ContainsIgnoreCase(line, "WARN") || line.Contains("[MSL]", StringComparison.Ordinal));
+            int level = isError ? 2 : isWarn ? 1 : 0;
+
+            if (line.StartsWith('[') && line.IndexOf(']') is int close && close is > 1 and <= 20)
+            {
+                return new LogEntry(line, line[..(close + 1)], line[(close + 1)..], level);
+            }
+            return new LogEntry(line, "", line, level);
+        }
+    }
+
     private sealed class ConsoleState
     {
         public string Draft { get; set; } = "";
@@ -20,11 +42,13 @@ public partial class ConsoleView : UserControl
         public string Context = "";
         public CommandCompletion? Registry;
         public string LastRaw { get; set; } = "";
-        public List<string> Lines { get; } = [];
+        public List<LogEntry> Entries { get; } = [];
     }
 
     private readonly Func<string, string, Task<bool>> _sendCommand;
     private readonly Dictionary<string, ConsoleState> _states = new();
+    private readonly ObservableCollection<LogEntry> _visibleLogs = [];
+    private readonly DispatcherTimer _filterDebounce;
     private string? _instanceId;
     private bool _suppressDraft;
 
@@ -32,6 +56,14 @@ public partial class ConsoleView : UserControl
     {
         InitializeComponent();
         _sendCommand = sendCommand;
+        LogListBox.ItemsSource = _visibleLogs;
+
+        _filterDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
+        _filterDebounce.Tick += (_, _) =>
+        {
+            _filterDebounce.Stop();
+            RebuildFilter();
+        };
 
         CommandBox.TextChanged += (_, _) =>
         {
@@ -68,7 +100,7 @@ public partial class ConsoleView : UserControl
         return st;
     }
 
-    public string DumpText() => _instanceId == null ? "" : string.Join("\n", GetState(_instanceId).Lines);
+    public string DumpText() => _instanceId == null ? "" : string.Join("\n", GetState(_instanceId).Entries.Select(e => e.Raw));
 
     public IReadOnlyList<FrameworkElement> GetAnimationModules() => [ToolbarGroup, BodyGroup, CommandRow];
 
@@ -99,9 +131,10 @@ public partial class ConsoleView : UserControl
         }
 
         Dismiss();
+        _filterDebounce.Stop();
         _composing = false;
         _instanceId = instanceId;
-        LogListBox.Items.Clear();
+        _visibleLogs.Clear();
 
         _suppressDraft = true;
         if (instanceId == null)
@@ -132,103 +165,151 @@ public partial class ConsoleView : UserControl
         {
             string delta = raw[prev.Length..];
             var added = delta.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
-            foreach (var line in added)
-            {
-                st.Lines.Add(line);
-                if (isCurrent && MatchesFilter(line)) LogListBox.Items.Add(BuildLineItem(line));
-            }
+            AppendEntries(st, added, isCurrent);
         }
         else
         {
-            st.Lines.Clear();
-            if (!string.IsNullOrEmpty(raw))
+            var incomingLines = string.IsNullOrEmpty(raw)
+                ? Array.Empty<string>()
+                : SplitCleanLines(raw);
+            int overlapIdx = st.Entries.Count > 0 && incomingLines.Length > 0
+                ? TryFindTailOverlap(st.Entries, incomingLines)
+                : -1;
+
+            if (overlapIdx >= 0)
             {
-                st.Lines.AddRange(raw.Split(["\r\n", "\n"], StringSplitOptions.None));
+                if (overlapIdx < incomingLines.Length)
+                {
+                    AppendEntries(st, incomingLines.AsSpan(overlapIdx), isCurrent);
+                }
             }
-            if (isCurrent) RebuildFilter();
+            else
+            {
+                st.Entries.Clear();
+                foreach (var line in incomingLines)
+                {
+                    st.Entries.Add(LogEntry.Parse(line));
+                }
+                TrimExcessEntries(st, removeFromVisible: false);
+                if (isCurrent) RebuildFilter();
+                return;
+            }
         }
 
-        if (isCurrent && AutoScrollCheck.IsChecked == true && LogListBox.Items.Count > 0)
+        if (isCurrent && AutoScrollCheck.IsChecked == true && _visibleLogs.Count > 0)
         {
-            LogListBox.ScrollIntoView(LogListBox.Items[^1]);
+            LogListBox.ScrollIntoView(_visibleLogs[^1]);
         }
+    }
+
+    private static string[] SplitCleanLines(string raw)
+    {
+        var lines = raw.Split(["\r\n", "\n"], StringSplitOptions.None);
+        if (lines.Length > 1 && lines[^1].Length == 0)
+        {
+            return lines[..^1];
+        }
+        return lines;
+    }
+
+    /// <summary>
+    /// Finds where the tail of existing entries aligns inside a shifted 64 KiB daemon log window,
+    /// returning the first index in <paramref name="incoming"/> that contains brand-new lines.
+    /// </summary>
+    private static int TryFindTailOverlap(List<LogEntry> existing, string[] incoming)
+    {
+        int anchorLen = Math.Min(3, Math.Min(existing.Count, incoming.Length));
+        if (anchorLen == 0) return -1;
+
+        string last0 = existing[^1].Raw;
+        for (int i = incoming.Length - 1; i >= anchorLen - 1; i--)
+        {
+            if (!string.Equals(incoming[i], last0, StringComparison.Ordinal)) continue;
+            bool allMatch = true;
+            for (int k = 1; k < anchorLen; k++)
+            {
+                if (!string.Equals(incoming[i - k], existing[^(1 + k)].Raw, StringComparison.Ordinal))
+                {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (allMatch) return i + 1;
+        }
+        return -1;
+    }
+
+    private void AppendEntries(ConsoleState st, ReadOnlySpan<string> lines, bool isCurrent)
+    {
+        if (lines.Length == 0) return;
+        int mode = LevelBox.SelectedIndex;
+        string q = SearchBox.Text.Trim();
+
+        foreach (var line in lines)
+        {
+            var entry = LogEntry.Parse(line);
+            st.Entries.Add(entry);
+            if (isCurrent && MatchesFilter(entry, mode, q))
+            {
+                _visibleLogs.Add(entry);
+            }
+        }
+        TrimExcessEntries(st, removeFromVisible: isCurrent);
+    }
+
+    private void TrimExcessEntries(ConsoleState st, bool removeFromVisible)
+    {
+        int overflow = st.Entries.Count - MaxRetainedLines;
+        if (overflow <= 0) return;
+
+        if (removeFromVisible && _visibleLogs.Count > 0)
+        {
+            for (int i = 0; i < overflow && _visibleLogs.Count > 0; i++)
+            {
+                if (ReferenceEquals(_visibleLogs[0], st.Entries[i]))
+                {
+                    _visibleLogs.RemoveAt(0);
+                }
+            }
+        }
+        st.Entries.RemoveRange(0, overflow);
     }
 
     private void Filter_Changed(object sender, EventArgs e)
     {
         if (LogListBox == null) return;
+        if (ReferenceEquals(sender, SearchBox))
+        {
+            _filterDebounce.Stop();
+            _filterDebounce.Start();
+            return;
+        }
+        _filterDebounce.Stop();
         RebuildFilter();
     }
 
     private void RebuildFilter()
     {
-        LogListBox.Items.Clear();
+        _visibleLogs.Clear();
         if (_instanceId == null) return;
-        var lines = GetState(_instanceId).Lines;
-        foreach (var line in lines)
-        {
-            if (MatchesFilter(line)) LogListBox.Items.Add(BuildLineItem(line));
-        }
-        if (AutoScrollCheck.IsChecked == true && LogListBox.Items.Count > 0)
-        {
-            LogListBox.ScrollIntoView(LogListBox.Items[^1]);
-        }
-    }
-
-    private bool MatchesFilter(string line)
-    {
+        var entries = GetState(_instanceId).Entries;
         int mode = LevelBox.SelectedIndex;
-        if (mode == 1 && !(ContainsIgnoreCase(line, "WARN") || ContainsIgnoreCase(line, "ERROR")
-                || ContainsIgnoreCase(line, "FATAL") || ContainsIgnoreCase(line, "EXCEPTION")))
-            return false;
-        if (mode == 2 && !(ContainsIgnoreCase(line, "ERROR")
-                || ContainsIgnoreCase(line, "FATAL") || ContainsIgnoreCase(line, "EXCEPTION")))
-            return false;
         string q = SearchBox.Text.Trim();
-        return string.IsNullOrEmpty(q) || line.Contains(q, StringComparison.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+        {
+            if (MatchesFilter(entry, mode, q)) _visibleLogs.Add(entry);
+        }
+        if (AutoScrollCheck.IsChecked == true && _visibleLogs.Count > 0)
+        {
+            LogListBox.ScrollIntoView(_visibleLogs[^1]);
+        }
     }
 
-    private static TextBlock BuildLineItem(string line)
+    private static bool MatchesFilter(LogEntry entry, int mode, string q)
     {
-        var tb = new TextBlock
-        {
-            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-            FontSize = 13,
-            TextWrapping = TextWrapping.NoWrap
-        };
-        tb.SetResourceReference(TextBlock.ForegroundProperty, "Msl.ConsoleText");
-
-        bool isError = ContainsIgnoreCase(line, "ERROR") || ContainsIgnoreCase(line, "EXCEPTION") || ContainsIgnoreCase(line, "FATAL");
-        bool isWarn = ContainsIgnoreCase(line, "WARN") || line.Contains("[MSL]");
-
-        // Highlight leading timestamp token like "[12:34:56]" in lighter ice timestamp color
-        int idx = 0;
-        if (line.StartsWith('[') && line.IndexOf(']') is int close && close is > 1 and <= 20)
-        {
-            var tsRun = new System.Windows.Documents.Run(line[..(close + 1)]);
-            tsRun.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Msl.ConsoleTimestamp");
-            tb.Inlines.Add(tsRun);
-            idx = close + 1;
-        }
-
-        string rest = line[idx..];
-        var bodyRun = new System.Windows.Documents.Run(rest);
-        if (isError)
-        {
-            bodyRun.FontWeight = FontWeights.Bold;
-            bodyRun.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Msl.ConsoleAccent");
-        }
-        else if (isWarn)
-        {
-            bodyRun.FontWeight = FontWeights.SemiBold;
-            bodyRun.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Msl.ConsoleAccent");
-        }
-        else
-        {
-            bodyRun.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Msl.ConsoleText");
-        }
-        tb.Inlines.Add(bodyRun);
-        return tb;
+        if (mode == 1 && entry.Level < 1) return false;
+        if (mode == 2 && entry.Level < 2) return false;
+        return string.IsNullOrEmpty(q) || entry.Raw.Contains(q, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool ContainsIgnoreCase(string source, string value) =>
@@ -236,8 +317,9 @@ public partial class ConsoleView : UserControl
 
     private void Clear_Click(object sender, RoutedEventArgs e)
     {
-        if (_instanceId != null) GetState(_instanceId).Lines.Clear();
-        LogListBox.Items.Clear();
+        _filterDebounce.Stop();
+        if (_instanceId != null) GetState(_instanceId).Entries.Clear();
+        _visibleLogs.Clear();
     }
 
     private Window? _window;

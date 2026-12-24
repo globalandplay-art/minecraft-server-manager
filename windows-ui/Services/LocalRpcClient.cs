@@ -47,6 +47,15 @@ public sealed class LocalRpcClient : IRpcClient
     private readonly string? _jarPath;
     private readonly string? _javaPath;
     private readonly SemaphoreSlim _bootLock = new(1, 1);
+    private readonly object _endpointCacheLock = new();
+    private RpcEndpoint? _cachedEndpoint;
+    private DateTime _cachedEndpointWriteUtc;
+    private long _cachedPidVerifiedTick;
+
+    private sealed class EndpointUnavailableException : IOException
+    {
+        public EndpointUnavailableException(string message, Exception? inner = null) : base(message, inner) { }
+    }
 
     public string DataDirectory => _dataDir;
 
@@ -64,9 +73,20 @@ public sealed class LocalRpcClient : IRpcClient
     {
         if (args.Count == 0) throw new ArgumentException("RPC args cannot be empty");
         int effectiveTimeout = timeoutMs == 60_000 ? DefaultTimeoutMs(args[0]) : timeoutMs;
-        await EnsureDaemonAsync(args[0] == "shutdown", ct).ConfigureAwait(false);
-        var endpoint = await ReadEndpointAsync(EndpointPath, DaemonIdentity, ct).ConfigureAwait(false);
-        return await SendAsync(endpoint, args, effectiveTimeout, ct).ConfigureAwait(false);
+        bool isShutdown = args[0] == "shutdown";
+
+        try
+        {
+            var fastEndpoint = await GetOrReadEndpointAsync(ct).ConfigureAwait(false);
+            return await SendAsync(fastEndpoint, args, effectiveTimeout, ct).ConfigureAwait(false);
+        }
+        catch (EndpointUnavailableException)
+        {
+            InvalidateEndpointCache();
+            await EnsureDaemonAsync(isShutdown, ct).ConfigureAwait(false);
+            var endpoint = await GetOrReadEndpointAsync(ct).ConfigureAwait(false);
+            return await SendAsync(endpoint, args, effectiveTimeout, ct).ConfigureAwait(false);
+        }
     }
 
     public static int DefaultTimeoutMs(string command) => command switch
@@ -109,14 +129,73 @@ public sealed class LocalRpcClient : IRpcClient
     {
         try
         {
-            var endpoint = await ReadEndpointAsync(EndpointPath, DaemonIdentity, ct).ConfigureAwait(false);
+            InvalidateEndpointCache();
+            var endpoint = await GetOrReadEndpointAsync(ct).ConfigureAwait(false);
             await SendAsync(endpoint, new[] { "ping" }, 2000, ct).ConfigureAwait(false);
             return true;
         }
         catch
         {
+            InvalidateEndpointCache();
             return false;
         }
+    }
+
+    private void InvalidateEndpointCache()
+    {
+        lock (_endpointCacheLock)
+        {
+            _cachedEndpoint = null;
+            _cachedEndpointWriteUtc = default;
+            _cachedPidVerifiedTick = 0;
+        }
+    }
+
+    private async Task<RpcEndpoint> GetOrReadEndpointAsync(CancellationToken ct)
+    {
+        var fi = new FileInfo(EndpointPath);
+        if (!fi.Exists)
+        {
+            InvalidateEndpointCache();
+            throw new EndpointUnavailableException("Endpoint not found");
+        }
+
+        DateTime writeUtc = fi.LastWriteTimeUtc;
+        RpcEndpoint? candidate = null;
+        long verifiedTick = 0;
+        lock (_endpointCacheLock)
+        {
+            if (_cachedEndpoint != null && _cachedEndpointWriteUtc == writeUtc)
+            {
+                candidate = _cachedEndpoint;
+                verifiedTick = _cachedPidVerifiedTick;
+            }
+        }
+
+        long nowTick = Environment.TickCount64;
+        if (candidate != null)
+        {
+            if (nowTick - verifiedTick < 10_000) return candidate;
+            if (ProcessMatches(candidate.Pid, candidate.Started))
+            {
+                lock (_endpointCacheLock)
+                {
+                    if (ReferenceEquals(_cachedEndpoint, candidate)) _cachedPidVerifiedTick = nowTick;
+                }
+                return candidate;
+            }
+            InvalidateEndpointCache();
+            throw new EndpointUnavailableException("Local process is no longer active");
+        }
+
+        var fresh = await ReadEndpointAsync(EndpointPath, DaemonIdentity, ct).ConfigureAwait(false);
+        lock (_endpointCacheLock)
+        {
+            _cachedEndpoint = fresh;
+            _cachedEndpointWriteUtc = writeUtc;
+            _cachedPidVerifiedTick = Environment.TickCount64;
+        }
+        return fresh;
     }
 
     internal RuntimeAlias? ProbeAlias { get; private set; }
@@ -363,14 +442,22 @@ public sealed class LocalRpcClient : IRpcClient
 
     private static async Task<RpcEndpoint> ReadEndpointAsync(string path, string expectedIdentity, CancellationToken ct)
     {
-        if (!File.Exists(path)) throw new IOException("Endpoint not found");
-        byte[] bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+        if (!File.Exists(path)) throw new EndpointUnavailableException("Endpoint not found");
+        byte[] bytes;
+        try
+        {
+            bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+        }
+        catch (IOException ex)
+        {
+            throw new EndpointUnavailableException("Failed to read endpoint", ex);
+        }
         var endpoint = JsonSerializer.Deserialize<RpcEndpoint>(bytes)
-            ?? throw new IOException("Invalid endpoint JSON");
+            ?? throw new EndpointUnavailableException("Invalid endpoint JSON");
         if (!string.Equals(endpoint.Identity, expectedIdentity, StringComparison.Ordinal))
-            throw new IOException("Local process identity mismatch");
+            throw new EndpointUnavailableException("Local process identity mismatch");
         if (!ProcessMatches(endpoint.Pid, endpoint.Started))
-            throw new IOException("Local process is no longer active");
+            throw new EndpointUnavailableException("Local process is no longer active");
         return endpoint;
     }
 
@@ -397,8 +484,16 @@ public sealed class LocalRpcClient : IRpcClient
 
         try
         {
-            using var tcp = new TcpClient();
-            await tcp.ConnectAsync(IPAddress.Loopback, endpoint.Port, cts.Token).ConfigureAwait(false);
+            using var tcp = new TcpClient { NoDelay = true };
+            try
+            {
+                await tcp.ConnectAsync(IPAddress.Loopback, endpoint.Port, cts.Token).ConfigureAwait(false);
+            }
+            catch (SocketException sockEx)
+            {
+                throw new EndpointUnavailableException("Daemon socket unreachable", sockEx);
+            }
+            tcp.NoDelay = true;
             tcp.ReceiveTimeout = timeoutMs;
             tcp.SendTimeout = timeoutMs;
 
@@ -406,12 +501,12 @@ public sealed class LocalRpcClient : IRpcClient
             var reqBytes = JsonSerializer.SerializeToUtf8Bytes(new RpcRequest(endpoint.Identity, endpoint.Key, args));
             if (reqBytes.Length > MaxMessage) throw new LocalRpcException("控制消息过大");
 
-            byte[] lenBuf = new byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(lenBuf, reqBytes.Length);
-            await stream.WriteAsync(lenBuf, cts.Token).ConfigureAwait(false);
-            await stream.WriteAsync(reqBytes, cts.Token).ConfigureAwait(false);
-            await stream.FlushAsync(cts.Token).ConfigureAwait(false);
+            byte[] frame = new byte[4 + reqBytes.Length];
+            BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(0, 4), reqBytes.Length);
+            Buffer.BlockCopy(reqBytes, 0, frame, 4, reqBytes.Length);
+            await stream.WriteAsync(frame, cts.Token).ConfigureAwait(false);
 
+            byte[] lenBuf = new byte[4];
             await ReadExactAsync(stream, lenBuf, cts.Token).ConfigureAwait(false);
             int respLen = BinaryPrimitives.ReadInt32BigEndian(lenBuf);
             if (respLen < 1 || respLen > MaxMessage) throw new IOException("Invalid control message length");

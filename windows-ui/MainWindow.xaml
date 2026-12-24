@@ -19,11 +19,14 @@
 
     <Grid x:Name="RootGrid" Background="Transparent">
         <Grid x:Name="WindowFrame" Margin="16">
-            <!-- Dedicated shadow-only layer behind window content (keeps ClearType crisp & 60fps smooth) -->
+            <!-- Dedicated shadow-only layer behind window content (cached as static GPU bitmap so child repaints never re-blur) -->
             <Border x:Name="WindowShadow"
                     CornerRadius="8"
                     Background="{DynamicResource Msl.WindowBg}"
                     IsHitTestVisible="False">
+                <Border.CacheMode>
+                    <BitmapCache EnableClearType="False" RenderAtScale="1" SnapsToDevicePixels="True"/>
+                </Border.CacheMode>
                 <Border.Effect>
                     <DropShadowEffect Color="#000000" BlurRadius="22" ShadowDepth="4" Direction="270" Opacity="0.38" RenderingBias="Performance"/>
                 </Border.Effect>
@@ -71,9 +74,39 @@
                                          Checked="TopNav_Checked"/>
                         </StackPanel>
 
-                        <!-- Window Caption Controls (PCL2 V2.0: 28x28 DIP) -->
+                        <!-- Window Caption Controls (PCL2 V2.0: 28x28 DIP, right-aligned with persistent Task & Message trigger) -->
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                                     shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                            <Button x:Name="TaskFeedTriggerBtn" Style="{StaticResource TitleBarCaptionBtnStyle}"
+                                    Width="28" Height="28" Padding="0" Margin="0,0,4,0"
+                                    Click="OpenTaskFeed_Click"
+                                    ToolTip="任务与消息" AutomationProperties.Name="任务与消息">
+                                <Grid Width="28" Height="28">
+                                    <Border x:Name="TaskPulseBorder" CornerRadius="14" BorderThickness="1"
+                                            Background="Transparent" BorderBrush="Transparent" IsHitTestVisible="False"/>
+                                    <Canvas x:Name="TaskRingCanvas" Width="26" Height="26"
+                                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                                            Visibility="Collapsed" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+                                        <Canvas.RenderTransform>
+                                            <RotateTransform x:Name="TaskRingRotate" Angle="0"/>
+                                        </Canvas.RenderTransform>
+                                        <Path Data="M13,3.5 A9.5,9.5 0 1,1 12.999,3.5 Z"
+                                              Stroke="#42FFFFFF" StrokeThickness="2"/>
+                                        <Path x:Name="TaskRingArc"
+                                              Stroke="{DynamicResource Msl.TitleBarFg}" StrokeThickness="2"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    </Canvas>
+                                    <Path Width="14" Height="14" Stretch="Uniform"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"
+                                          Data="M18,8 A6,6 0 0,0 6,8 C6,15 3,17 3,17 L21,17 C21,17 18,15 18,8 M13.73,21 A2,2 0 0,1 10.27,21"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                          StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                    <Ellipse x:Name="TaskUnreadDot" Width="7" Height="7"
+                                             HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,2,0"
+                                             Fill="#FFFFFF" Stroke="#44000000" StrokeThickness="1"
+                                             Visibility="Collapsed" IsHitTestVisible="False"/>
+                                </Grid>
+                            </Button>
                             <Button x:Name="MinimizeBtn" Style="{StaticResource TitleBarCaptionBtnStyle}"
                                     Width="28" Height="28" Padding="0" Margin="0,0,4,0"
                                     Click="Minimize_Click" ToolTip="最小化" AutomationProperties.Name="最小化">
@@ -103,39 +136,11 @@
                     <!-- Main Content Host -->
                     <Grid x:Name="ContentHost" Background="Transparent" ClipToBounds="True"/>
 
-                    <!-- Left Secondary Menu (Req #6: top header removed; Req #7: bottom-left task/message icon separated by subtle divider) -->
+                    <!-- Left Secondary Menu (clean secondary navigation without bottom-left task trigger clutter) -->
                     <Border x:Name="LeftSidebar" HorizontalAlignment="Left" Width="0" Visibility="Collapsed"
                             Panel.ZIndex="10" ClipToBounds="True" CornerRadius="0,0,0,8"
                             Background="Transparent" Padding="10,12,8,10">
                         <DockPanel x:Name="LeftSidebarInner" Width="150" HorizontalAlignment="Left">
-                            <!-- Bottom-left unified Task & Message icon trigger -->
-                            <StackPanel DockPanel.Dock="Bottom" Margin="0,4,2,0">
-                                <Border Height="1" Background="{DynamicResource Msl.BorderSubtle}"
-                                        Opacity="0.65" Margin="4,4,4,8"/>
-                                <Border x:Name="TaskPulseBorder" CornerRadius="8" Background="Transparent" HorizontalAlignment="Left">
-                                    <Button x:Name="TaskFeedTriggerBtn" Style="{StaticResource GhostButton}"
-                                            Padding="8,6" Opacity="0.58" Cursor="Hand"
-                                            Click="OpenTaskFeed_Click"
-                                            MouseEnter="TaskFeedTrigger_MouseEnter"
-                                            MouseLeave="TaskFeedTrigger_MouseLeave"
-                                            ToolTip="任务与消息（按时间显示后台任务与系统通知）">
-                                        <StackPanel Orientation="Horizontal">
-                                            <Grid Width="18" Height="18" VerticalAlignment="Center">
-                                                <Path Width="15" Height="15" Stretch="Uniform"
-                                                      Data="M2.5,3.5 L15.5,3.5 L15.5,11.5 L12,11.5 L10.5,14 L7.5,14 L6,11.5 L2.5,11.5 Z M5.5,7 L12.5,7 M5.5,9.5 L10,9.5"
-                                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                                      StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                                                <Ellipse x:Name="TaskUnreadDot" Width="6" Height="6"
-                                                         HorizontalAlignment="Right" VerticalAlignment="Top"
-                                                         Fill="{DynamicResource Msl.BrandMain}" Visibility="Collapsed"/>
-                                            </Grid>
-                                            <TextBlock x:Name="TaskBadgeLabel" Text="" FontSize="12" FontWeight="SemiBold"
-                                                       Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
-                                        </StackPanel>
-                                    </Button>
-                                </Border>
-                            </StackPanel>
-
                             <!-- Secondary Nav Cards / Instance Cards (scrolls vertically with pre-reserved subtle gutter) -->
                             <Grid x:Name="InstanceHeader" DockPanel.Dock="Top" Height="36" Visibility="Collapsed" Background="Transparent">
                                 <TextBlock Text="服务器实例" Margin="12,0,40,0" VerticalAlignment="Center"
@@ -147,57 +152,130 @@
                         </DockPanel>
                     </Border>
 
-                    <!-- Full-Screen Unified Task & Notification Timeline View (Req #7 & #10) -->
+                    <!-- Full-Screen Multi-Card Task & Message Center (v1.4 DESIGN-002 + ANIM-005-R4) -->
                     <Border x:Name="TaskFeedOverlay" Visibility="Collapsed" Panel.ZIndex="25"
                             Background="{DynamicResource Msl.WindowBg}" ClipToBounds="True">
                         <Border.RenderTransform>
                             <TranslateTransform x:Name="TaskOverlayTrans" X="0" Y="0"/>
                         </Border.RenderTransform>
-                        <Grid Margin="24,20,24,24">
+                        <Grid x:Name="TaskFeedBodyGrid" Margin="22,16,22,20">
                             <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
 
-                            <!-- Header -->
-                            <Grid Grid.Row="0" Margin="0,0,0,14">
+                            <!-- Header Module -->
+                            <Grid x:Name="TaskFeedHeaderModule" Grid.Row="0" Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
 
-                                <Button x:Name="TaskFeedBackBtn" Grid.Column="0" Style="{StaticResource GhostButton}"
-                                        Padding="10,7" Margin="0,0,12,0" Click="CloseTaskFeed_Click"
-                                        ToolTip="返回主界面">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Path Width="7" Height="12" Stretch="Uniform" Data="M6,1 L1,6 L6,11"
+                                <Button x:Name="TaskFeedBackBtn" Grid.Column="0"
+                                        Height="28" MinHeight="28" Padding="11,0" Margin="0,0,12,0"
+                                        Click="CloseTaskFeed_Click" ToolTip="返回原页面 (Esc)">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Path Width="7" Height="11" Stretch="Uniform" Data="M6,1 L1.5,5.5 L6,10"
                                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                              StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                              StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                                               VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                        <TextBlock Text="返回" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                        <TextBlock Text="返回" FontSize="13" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Button>
 
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                    <TextBlock Text="任务与消息" Style="{StaticResource PageTitle}"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="任务与消息" Style="{StaticResource PageTitle}" FontSize="16" VerticalAlignment="Center"/>
                                     <TextBlock x:Name="TaskFeedDaemonText" Text="就绪"
-                                               Style="{StaticResource MutedText}" Margin="0,3,0,0"/>
+                                               Style="{StaticResource MutedText}" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" Margin="12,1,12,0"/>
                                 </StackPanel>
 
-                                <Button x:Name="ClearMessagesBtn" Grid.Column="3" Content="清空已读消息"
-                                        Click="ClearMessages_Click" VerticalAlignment="Center"/>
+                                <ContentControl x:Name="TaskSummaryBadgeHost" Grid.Column="2" VerticalAlignment="Center"/>
                             </Grid>
 
-                            <!-- Unified Chronological Feed -->
-                            <Border Grid.Row="1" Style="{StaticResource MslCard}" Padding="0">
-                                <ScrollViewer VerticalScrollBarVisibility="Visible" Padding="18,14">
-                                    <StackPanel x:Name="TaskListPanel"/>
-                                </ScrollViewer>
+                            <!-- Upper Card: Active Tasks -->
+                            <Border x:Name="ActiveTasksCard" Grid.Row="1" Style="{StaticResource MslCard}"
+                                    Padding="14,12,14,12" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8" MinHeight="26">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Path Width="15" Height="15" Stretch="Uniform" Margin="0,0,7,0" VerticalAlignment="Center"
+                                                  Data="M12,2 V6 M12,18 V22 M4.93,4.93 L7.76,7.76 M16.24,16.24 L19.07,19.07 M2,12 H6 M18,12 H22"
+                                                  Stroke="{DynamicResource Msl.SectionTitleFg}" StrokeThickness="1.9"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                            <TextBlock Text="进行中任务" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="ActiveTasksCountText" Grid.Column="1" Text="空闲"
+                                                   Style="{StaticResource MutedText}" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <StackPanel x:Name="ActiveTasksPanel"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Lower Card: History Tasks & System Messages -->
+                            <Border x:Name="HistoryTasksCard" Grid.Row="2" Style="{StaticResource MslCard}"
+                                    Padding="14,12,14,12">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                    </Grid.RowDefinitions>
+
+                                    <Grid Grid.Row="0" Margin="0,0,0,8" MinHeight="28">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Path Width="15" Height="15" Stretch="Uniform" Margin="0,0,7,0" VerticalAlignment="Center"
+                                                  Data="M12,3 A9,9 0 1,0 12.01,3 Z M12,7.5 V12 L15,14.5"
+                                                  Stroke="{DynamicResource Msl.SectionTitleFg}" StrokeThickness="1.8"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                            <TextBlock Text="历史任务与消息" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border CornerRadius="4" Padding="2" BorderThickness="1" Margin="0,0,8,0"
+                                                    Background="{DynamicResource Msl.WindowBg}" BorderBrush="{DynamicResource Msl.BorderSubtle}">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Button x:Name="FilterAllBtn" Style="{StaticResource GhostButton}"
+                                                            Height="24" MinHeight="24" Padding="9,0" FontSize="12"
+                                                            Tag="all" Click="HistoryFilter_Click" Content="全部 0"/>
+                                                    <Button x:Name="FilterTasksBtn" Style="{StaticResource GhostButton}"
+                                                            Height="24" MinHeight="24" Padding="9,0" FontSize="12" Margin="2,0,0,0"
+                                                            Tag="tasks" Click="HistoryFilter_Click" Content="任务记录 0"/>
+                                                    <Button x:Name="FilterErrorsBtn" Style="{StaticResource GhostButton}"
+                                                            Height="24" MinHeight="24" Padding="9,0" FontSize="12" Margin="2,0,0,0"
+                                                            Tag="errors" Click="HistoryFilter_Click" Content="异常与警告 0"/>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <Button x:Name="ClearMessagesBtn" Content="清空记录"
+                                                    Height="28" MinHeight="28" Padding="11,0" FontSize="13"
+                                                    Click="ClearMessages_Click"
+                                                    ToolTip="清空已结束的历史任务记录与系统消息（不影响进行中任务）"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <ScrollViewer x:Name="HistoryScroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,2,0">
+                                        <StackPanel x:Name="HistoryListPanel"/>
+                                    </ScrollViewer>
+                                </Grid>
                             </Border>
                         </Grid>
                     </Border>
+
+                    <!-- Bottom-Right Non-Blocking Tiered Notification Strip (errors/warnings & task completions only) -->
+                    <StackPanel x:Name="CornerToastPanel" Panel.ZIndex="28" Visibility="Collapsed"
+                                HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                Width="344" Margin="0,0,16,16"/>
                 </Grid>
             </Grid>
             </Border>

@@ -69,7 +69,7 @@ public static class SurfaceMotion
     {
         private readonly Border _row;
         private readonly bool _plain;
-        private readonly Border? _layer, _outline;
+        private Border? _layer, _outline;
         private readonly ScaleTransform _scale = new(.8, .8);
         private bool _selected, _pressed;
         private State? _state;
@@ -78,28 +78,6 @@ public static class SurfaceMotion
         {
             _row = row;
             _plain = plain;
-            if (plain && row.Child is Grid grid)
-            {
-                var pad = row.Padding;
-                _layer = new Border
-                {
-                    CornerRadius = new CornerRadius(0), IsHitTestVisible = false, Opacity = 0,
-                    Margin = new Thickness(-pad.Left,-pad.Top,-pad.Right,-pad.Bottom),
-                    RenderTransformOrigin = new Point(.5,.5), RenderTransform = _scale
-                };
-                _layer.SetResourceReference(Border.BackgroundProperty, "Msl.BrandMain");
-                Grid.SetColumnSpan(_layer, Math.Max(1, grid.ColumnDefinitions.Count));
-                grid.Children.Insert(0, _layer);
-                _outline = new Border
-                {
-                    Margin = _layer.Margin, IsHitTestVisible = false, Opacity = 0,
-                    CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1)
-                };
-                _outline.SetResourceReference(Border.BorderBrushProperty, "Msl.FocusBorder");
-                Grid.SetColumnSpan(_outline, Grid.GetColumnSpan(_layer));
-                Panel.SetZIndex(_outline, 1);
-                grid.Children.Add(_outline);
-            }
             row.MouseEnter += (_,_) => Update(Enter);
             row.MouseLeave += (_,_) => { _pressed = false; Update(Leave); };
             row.PreviewMouseLeftButtonDown += (_,_) =>
@@ -111,6 +89,29 @@ public static class SurfaceMotion
             row.PreviewMouseLeftButtonUp += (_,_) => EndPress();
             row.LostMouseCapture += (_,_) => EndPress();
             row.Unloaded += (_,_) => { _pressed = false; _state = null; Update(0); };
+        }
+        private void EnsurePlainLayers()
+        {
+            if (_layer != null || !_plain || _row.Child is not Grid grid) return;
+            var pad = _row.Padding;
+            _layer = new Border
+            {
+                CornerRadius = new CornerRadius(0), IsHitTestVisible = false, Opacity = 0,
+                Margin = new Thickness(-pad.Left,-pad.Top,-pad.Right,-pad.Bottom),
+                RenderTransformOrigin = new Point(.5,.5), RenderTransform = _scale
+            };
+            _layer.SetResourceReference(Border.BackgroundProperty, "Msl.BrandMain");
+            Grid.SetColumnSpan(_layer, Math.Max(1, grid.ColumnDefinitions.Count));
+            grid.Children.Insert(0, _layer);
+            _outline = new Border
+            {
+                Margin = _layer.Margin, IsHitTestVisible = false, Opacity = 0,
+                CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1)
+            };
+            _outline.SetResourceReference(Border.BorderBrushProperty, "Msl.FocusBorder");
+            Grid.SetColumnSpan(_outline, Grid.GetColumnSpan(_layer));
+            Panel.SetZIndex(_outline, 1);
+            grid.Children.Add(_outline);
         }
         public void SelectRow(bool selected)
         {
@@ -132,6 +133,11 @@ public static class SurfaceMotion
             if (_state == state) return;
             _state = state;
             Duration = duration;
+            if (_plain && !SystemParameters.HighContrast)
+            {
+                if (state == State.Normal && _layer == null) return;
+                EnsurePlainLayers();
+            }
             if (_layer != null && !SystemParameters.HighContrast)
             {
                 double opacity = state switch

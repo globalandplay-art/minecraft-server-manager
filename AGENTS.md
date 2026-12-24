@@ -7,4 +7,4 @@ MSL 仅采用 PCL2 风格设计体系。MSL 现代风已永久废弃。禁止重
 
 ## UI 设计语言（强制）
 
-所有涉及 UI 新增、修改、重构、优化与功能扩展的任务，开始前必须完整读取并遵守 `.agent/rules/ui-design-language.md` 的最新版本；该文件是全局统一视觉与交互规范的唯一权威入口。优先复用 ThemeManager、UiMotion、公共控件与主题资源。新设计、冲突或例外须经用户确认并更新规范。正式修改遵守 `.agent/rules/patch-workflow.md`；编译通过不等同于实际 UI 验收通过。
+所有涉及 UI 新增、修改、重构、优化与功能扩展的任务，开始前必须完整读取并遵守 `.agent/rules/ui-design-language.md` 的最新版本；该文件是全局统一视觉与交互规范的唯一权威入口。优先复用 ThemeManager、UiMotion、公共控件与主题资源。新设计、冲突或例外须经用户确认并更新规范。正式开发与版本交付遵守 `.agent/rules/patch-workflow.md`（Git 分支直接开发 + `.msl/changes/YYYYMMDD-序号.json` 结构化更新说明 + `MSL Studio` 统一提交与发布）；编译通过不等同于实际 UI 验收通过。

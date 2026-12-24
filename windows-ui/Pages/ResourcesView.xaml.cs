@@ -39,8 +39,40 @@ public partial class ResourcesView : UserControl
         }
     }
 
+    private static readonly Dictionary<string, System.Windows.Media.Imaging.BitmapImage?> _iconThumbCache = new(StringComparer.Ordinal);
+
+    private static System.Windows.Media.Imaging.BitmapImage? ResolveThumbIcon(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        if (_iconThumbCache.TryGetValue(url, out var cached)) return cached;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            return null;
+        }
+        try
+        {
+            if (_iconThumbCache.Count >= 240) _iconThumbCache.Clear();
+            var bmp = new System.Windows.Media.Imaging.BitmapImage();
+            bmp.BeginInit();
+            bmp.UriSource = uri;
+            bmp.DecodePixelWidth = 48;
+            bmp.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreColorProfile;
+            bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnDemand;
+            bmp.EndInit();
+            _iconThumbCache[url] = bmp;
+            return bmp;
+        }
+        catch
+        {
+            _iconThumbCache[url] = null;
+            return null;
+        }
+    }
+
     private sealed record HitRow(string ProjectId, string Slug, string Title, string Desc, long Downloads, string ServerSide, string Categories, string UpdatedAt, string IconUrl, string LoaderLabel)
     {
+        public System.Windows.Media.ImageSource? IconSource => ResolveThumbIcon(IconUrl);
         public string InitialBadge => string.IsNullOrWhiteSpace(Title) ? "M" : Title[..1].ToUpperInvariant();
         public string SlugSuffix => string.IsNullOrWhiteSpace(Slug) ? "" : $"|  {Slug}";
         public string CategoryLabel => string.IsNullOrWhiteSpace(Categories) ? TranslateSide(ServerSide) : Categories;

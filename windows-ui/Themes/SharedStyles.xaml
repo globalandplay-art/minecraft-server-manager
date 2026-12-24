@@ -219,14 +219,14 @@
         </Style.Triggers>
     </Style>
 
-    <!-- Card Container (MSL Modern flat r=10; PCL2 Classic r=6 white card with soft DropShadowEffect) -->
+    <!-- Card Container (DESIGN-002 v1.4: crisp 1px border, r=6, no offscreen Effect blur on content subtree so ClearType & 60fps scrolling stay native) -->
     <Style x:Key="MslCard" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource Msl.CardBg}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource Msl.BorderSubtle}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="CornerRadius" Value="{DynamicResource Msl.CardCornerRadius}"/>
         <Setter Property="Padding" Value="16"/>
-        <Setter Property="Effect" Value="{DynamicResource Msl.CardShadowEffect}"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
     </Style>
 
     <!-- Secondary / Default Button (PCL2 V2.0 MyButton: 32 DIP height, r=3, 1px B1 border) -->
@@ -951,12 +951,20 @@
         </Setter>
     </Style>
 
-    <!-- ListBox -->
+    <!-- ListBox (Recycled UI Virtualization + smooth Pixel scrolling) -->
     <Style TargetType="ListBox">
         <Setter Property="Background" Value="{DynamicResource Msl.InputBg}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource Msl.BorderSubtle}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Padding" Value="4"/>
+        <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+        <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+        <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+        <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
+        <Setter Property="VirtualizingPanel.CacheLength" Value="1,1"/>
+        <Setter Property="VirtualizingPanel.CacheLengthUnit" Value="Page"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ListBox">
@@ -964,8 +972,12 @@
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="8">
-                        <ScrollViewer Padding="{TemplateBinding Padding}" VerticalScrollBarVisibility="Visible">
-                            <ItemsPresenter/>
+                        <ScrollViewer Focusable="False"
+                                      Padding="{TemplateBinding Padding}"
+                                      CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}"
+                                      HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                                      VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}">
+                            <ItemsPresenter SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
                         </ScrollViewer>
                     </Border>
                 </ControlTemplate>
@@ -1030,7 +1042,7 @@
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="{DynamicResource Msl.CardCornerRadius}"
-                            Effect="{DynamicResource Msl.CardShadowEffect}">
+                            SnapsToDevicePixels="True">
                         <StackPanel>
                             <ToggleButton x:Name="HeaderToggle"
                                           IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"

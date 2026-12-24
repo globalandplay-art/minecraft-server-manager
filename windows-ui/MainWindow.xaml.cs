@@ -31,6 +31,8 @@ public partial class MainWindow : Window
     private WinForms.NotifyIcon? _trayIcon;
     private bool _allowClose;
     private bool _pollingInstances;
+    private bool _pollTickRunning;
+    private int _minimizedPollSkip;
     private bool _suppressPrimaryNav;
     private bool _suppressSideNavSwitch;
     private string _activePrimary = "";
@@ -55,6 +57,8 @@ public partial class MainWindow : Window
     private string _activeWizardTab = "official";
     private string _activeSettingsTab = "personalization";
     private readonly HashSet<string> _completedTasks = [];
+    private readonly HashSet<string> _failedTasks = [];
+    private readonly HashSet<string> _dismissedTaskIds = [];
     private readonly HashSet<string> _knownTasks = [];
     private readonly HashSet<string> _cancellingTasks = [];
     private readonly Dictionary<string, DateTime> _taskTimestamps = new();
@@ -63,7 +67,41 @@ public partial class MainWindow : Window
     private IReadOnlyList<InstanceItem> _latestInstances = [];
     private string _daemonStatusMessage = "已就绪 · 正在连接本地后台守护进程…";
     private bool _taskFeedOpen;
-    private bool _hasUnreadActivity;
+    private bool _initialTaskSyncDone;
+    private bool _isRingSpinning;
+    private int _unreadNormalCount;
+    private int _unreadErrorCount;
+    private long _messageSeq;
+    private string _historyFilter = "all";
+    private UiMotion.TransitionHandle? _taskFeedEnterTransition;
+
+    private static readonly SolidColorBrush ErrorUnreadDotBrush = CreateFrozenBrush(MediaColor.FromRgb(0xFF, 0x5A, 0x67));
+    private static readonly SolidColorBrush ActiveTriggerFillBrush = CreateFrozenBrush(MediaColor.FromArgb(0x3D, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush ActiveTriggerStrokeBrush = CreateFrozenBrush(MediaColor.FromArgb(0x6B, 0xFF, 0xFF, 0xFF));
+
+    private static readonly DependencyProperty RingProgressProperty = DependencyProperty.Register(
+        nameof(RingProgress),
+        typeof(double),
+        typeof(MainWindow),
+        new PropertyMetadata(0.0, OnRingProgressChanged));
+
+    private double RingProgress
+    {
+        get => (double)GetValue(RingProgressProperty);
+        set => SetValue(RingProgressProperty, value);
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(MediaColor color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    private static void OnRingProgressChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is MainWindow win) win.UpdateRingArcGeometry((double)e.NewValue);
+    }
 
     private ModalDialogSession? _exitModalSession;
     private bool _shutdownInProgress;
@@ -73,11 +111,21 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, RadioButton> _wizardNavs = new();
     private readonly Dictionary<string, RadioButton> _settingsNavs = new();
 
-    private sealed record FeedMessage(DateTime OccurredAt, string Message, bool IsError);
+    private sealed class FeedMessage
+    {
+        public required long Id { get; init; }
+        public DateTime OccurredAt { get; set; }
+        public required string Title { get; init; }
+        public string Detail { get; init; } = "";
+        public required bool IsError { get; init; }
+        public int RepeatCount { get; set; } = 1;
+    }
 
     public MainWindow(IRpcClient rpc, UiSettings settings, bool enableTray = true)
     {
         InitializeComponent();
+        AttachOuterCardHover(ActiveTasksCard);
+        AttachOuterCardHover(HistoryTasksCard);
         var refreshInstancesButton = new CatalogRefreshButton
         {
             Name = "RefreshInstancesButton", ToolTip = "刷新服务器列表"
@@ -138,11 +186,15 @@ public partial class MainWindow : Window
         };
         _updateService.UpdateDiscovered += snap =>
         {
-            Dispatcher.BeginInvoke(() => NotifyStatus($"发现新版本 MSL {snap.AvailableVersion}（Build #{snap.AvailableBuildNumber}），可在「设置 → 软件更新」查看详情。", false));
+            Dispatcher.BeginInvoke(() => NotifyImportantInfo(
+                $"发现新版本 MSL {snap.AvailableVersion}",
+                $"Build #{snap.AvailableBuildNumber} · 可在「设置 → 软件更新」查看详情。"));
         };
         _updateService.UpdateReadyToInstall += snap =>
         {
-            Dispatcher.BeginInvoke(() => NotifyStatus($"新版本 MSL {snap.AvailableVersion} 已下载并完成安全验证，请前往「设置 → 软件更新」确认安装。", false));
+            Dispatcher.BeginInvoke(() => NotifyImportantInfo(
+                $"新版本 MSL {snap.AvailableVersion} 已就绪",
+                "已完成下载与安全验证，请前往「设置 → 软件更新」确认安装。"));
         };
 
         _settingsPage = new SettingsPage(
@@ -200,6 +252,13 @@ public partial class MainWindow : Window
         Closed += (_, _) => _updateService.Dispose();
 
         WindowBorder.SizeChanged += (_, _) => UpdateWindowCornerClip();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible && WindowState != WindowState.Minimized)
+            {
+                _minimizedPollSkip = 0;
+            }
+        };
         StateChanged += (_, _) =>
         {
             bool max = WindowState == WindowState.Maximized;
@@ -209,6 +268,11 @@ public partial class MainWindow : Window
             TitleBarBorder.CornerRadius = max ? new CornerRadius(0) : new CornerRadius(8, 8, 0, 0);
             LeftSidebar.CornerRadius = max ? new CornerRadius(0) : new CornerRadius(0, 0, 0, 8);
             UpdateWindowCornerClip();
+            if (WindowState != WindowState.Minimized)
+            {
+                _minimizedPollSkip = 0;
+                _ = PollTickAsync();
+            }
         };
         Closing += (_, e) =>
         {
@@ -228,6 +292,8 @@ public partial class MainWindow : Window
         };
 
         NavInstances.IsChecked = true;
+        UpdateTaskTriggerVisuals(0);
+        RenderUnifiedFeed();
 
         _poller = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
         _poller.Tick += async (_, _) => await PollTickAsync();
@@ -767,9 +833,26 @@ public partial class MainWindow : Window
 
     private async Task PollTickAsync()
     {
-        await RefreshAllAsync();
-        await PollLogsAsync();
-        await PollTasksAsync();
+        if (_pollTickRunning || _shutdownInProgress) return;
+        bool backgrounded = IsLoaded && (WindowState == WindowState.Minimized || (!IsVisible && _trayIcon != null));
+        if (backgrounded && (++_minimizedPollSkip % 4) != 0) return;
+
+        _pollTickRunning = true;
+        try
+        {
+            if (backgrounded)
+            {
+                await Task.WhenAll(RefreshAllAsync(), PollTasksAsync());
+            }
+            else
+            {
+                await Task.WhenAll(RefreshAllAsync(), PollLogsAsync(), PollTasksAsync());
+            }
+        }
+        finally
+        {
+            _pollTickRunning = false;
+        }
     }
 
     public async Task RefreshAllAsync()
@@ -913,47 +996,110 @@ public partial class MainWindow : Window
     private async Task ApplyTasksAsync(IEnumerable<TaskItem> snapshots)
     {
         var tasks = snapshots.Select(MergeTask).ToList();
+        bool isFirstSync = !_initialTaskSyncDone;
+        _initialTaskSyncDone = true;
+
         bool newlyStarted = false;
-        bool newlyCompleted = false;
+        var newlySucceeded = new List<TaskItem>();
+        var newlyFailed = new List<TaskItem>();
         bool backupChanged = false;
         int runningCount = 0;
+
         foreach (var task in tasks)
         {
             if (!_taskTimestamps.ContainsKey(task.Id))
             {
-                _taskTimestamps[task.Id] = task.Created?.LocalDateTime ?? DateTime.Now;
+                _taskTimestamps[task.Id] = (task.Updated ?? task.Created)?.LocalDateTime ?? DateTime.Now;
             }
-            if (_knownTasks.Add(task.Id))
+            else if (!task.IsActive && task.Updated.HasValue)
             {
-                newlyStarted = true;
+                _taskTimestamps[task.Id] = task.Updated.Value.LocalDateTime;
             }
+
+            bool isNewId = _knownTasks.Add(task.Id);
             if (!task.IsActive) _cancellingTasks.Remove(task.Id);
+
             if (task.IsActive)
             {
                 runningCount++;
+                if (isNewId) newlyStarted = true;
             }
-            else if (task.State == "SUCCEEDED" && _completedTasks.Add(task.Id))
+            else if (task.State == "SUCCEEDED")
             {
-                newlyCompleted = true;
-                backupChanged |= task.Type is "backup" or "restore";
+                if (_completedTasks.Add(task.Id) && !isFirstSync)
+                {
+                    newlySucceeded.Add(task);
+                    backupChanged |= task.Type is "backup" or "restore";
+                }
+            }
+            else if (task.State == "FAILED")
+            {
+                if (_failedTasks.Add(task.Id) && !isFirstSync)
+                {
+                    newlyFailed.Add(task);
+                }
             }
         }
 
         _latestTasks = tasks;
+
+        if (newlyStarted && !isFirstSync && !_taskFeedOpen)
+        {
+            _unreadNormalCount++;
+        }
+        foreach (var done in newlySucceeded)
+        {
+            _dismissedTaskIds.Remove(done.Id);
+            if (!_taskFeedOpen) _unreadNormalCount++;
+        }
+        foreach (var fail in newlyFailed)
+        {
+            _dismissedTaskIds.Remove(fail.Id);
+            if (!_taskFeedOpen) _unreadErrorCount++;
+        }
+
         UpdateTaskTriggerVisuals(runningCount);
         RenderUnifiedFeed();
 
         if (newlyStarted)
         {
-            FlashTaskTrigger(markUnread: true);
+            FlashTaskTrigger(markUnread: false);
         }
         if (backupChanged) _workspacePage.RefreshBackupHistory();
-        if (newlyCompleted)
+        if (newlySucceeded.Count > 0)
         {
             await RefreshAllAsync();
             _settingsPage.RefreshRuntimesAsync();
-            FlashTaskTrigger(markUnread: true);
-            NotifyStatus("后台任务已完成", false);
+            FlashTaskTrigger(markUnread: false);
+            var latestDone = newlySucceeded[^1];
+            SetDaemonStatus(string.IsNullOrWhiteSpace(latestDone.Title) ? "后台任务已完成" : $"后台任务已完成：{latestDone.Title}");
+            if (!_taskFeedOpen)
+            {
+                ShowCornerToast(
+                    isError: false,
+                    title: "后台任务已完成",
+                    detail: string.IsNullOrWhiteSpace(latestDone.Title) ? latestDone.Stage : latestDone.Title,
+                    targetFilter: "tasks",
+                    durationMs: 3800);
+            }
+        }
+        if (newlyFailed.Count > 0)
+        {
+            FlashTaskTrigger(markUnread: false);
+            var latestFail = newlyFailed[^1];
+            string errDetail = !string.IsNullOrWhiteSpace(latestFail.Error)
+                ? latestFail.Error
+                : (!string.IsNullOrWhiteSpace(latestFail.Stage) ? latestFail.Stage : "后台任务执行失败");
+            SetDaemonStatus($"后台任务失败：{latestFail.Title}");
+            if (!_taskFeedOpen)
+            {
+                ShowCornerToast(
+                    isError: true,
+                    title: string.IsNullOrWhiteSpace(latestFail.Title) ? "后台任务失败" : $"任务失败：{latestFail.Title}",
+                    detail: errDetail,
+                    targetFilter: "errors",
+                    durationMs: 5000);
+            }
         }
     }
 
@@ -983,217 +1129,1145 @@ public partial class MainWindow : Window
         }
     }
 
+    private static void AttachOuterCardHover(Border card)
+    {
+        card.SetResourceReference(SurfaceMotion.StrokeProperty, "Msl.BorderSubtle");
+        card.MouseEnter += (_, _) => card.SetResourceReference(SurfaceMotion.StrokeProperty, "Msl.TintBorder");
+        card.MouseLeave += (_, _) => card.SetResourceReference(SurfaceMotion.StrokeProperty, "Msl.BorderSubtle");
+    }
+
+    private void UpdateRingArcGeometry(double progress01)
+    {
+        if (progress01 <= 0.001)
+        {
+            TaskRingArc.Data = null;
+            return;
+        }
+        const double cx = 13.0, cy = 13.0, r = 9.5;
+        double p = Math.Clamp(progress01, 0.03, 0.999);
+        double angle = p * 2.0 * Math.PI;
+        var startPt = new System.Windows.Point(cx, cy - r);
+        var endPt = new System.Windows.Point(cx + r * Math.Sin(angle), cy - r * Math.Cos(angle));
+        bool isLargeArc = p > 0.5;
+
+        var geom = new StreamGeometry();
+        using (var ctx = geom.Open())
+        {
+            ctx.BeginFigure(startPt, isFilled: false, isClosed: false);
+            ctx.ArcTo(endPt, new System.Windows.Size(r, r), 0, isLargeArc, SweepDirection.Clockwise, isStroked: true, isSmoothJoin: false);
+        }
+        geom.Freeze();
+        TaskRingArc.Data = geom;
+    }
+
+    private void SetRingProgressSmooth(double target01)
+    {
+        double clamped = Math.Clamp(target01, 0.05, 0.999);
+        if (!UiMotion.AnimationsEnabled || !IsLoaded)
+        {
+            BeginAnimation(RingProgressProperty, null);
+            RingProgress = clamped;
+            return;
+        }
+        double current = RingProgress <= 0.001 ? Math.Min(0.08, clamped) : RingProgress;
+        var anim = new DoubleAnimation(current, clamped, TimeSpan.FromMilliseconds(300))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        BeginAnimation(RingProgressProperty, anim);
+    }
+
     private void UpdateTaskTriggerVisuals(int runningCount)
     {
-        if (runningCount > 0)
+        var activeTasks = _latestTasks.Where(t => t.IsActive).ToList();
+        if (activeTasks.Count > 0)
         {
-            TaskUnreadDot.Visibility = Visibility.Visible;
-            TaskBadgeLabel.Text = runningCount.ToString();
-            TaskBadgeLabel.Visibility = Visibility.Visible;
-            TaskFeedTriggerBtn.Opacity = 1.0;
+            TaskRingCanvas.Visibility = Visibility.Visible;
+            var known = activeTasks.Where(t => t.Progress >= 0).ToList();
+            if (known.Count == 0)
+            {
+                BeginAnimation(RingProgressProperty, null);
+                RingProgress = 0.32;
+                if (UiMotion.AnimationsEnabled)
+                {
+                    if (!_isRingSpinning)
+                    {
+                        _isRingSpinning = true;
+                        var spin = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(1100))
+                        {
+                            RepeatBehavior = RepeatBehavior.Forever
+                        };
+                        TaskRingRotate.BeginAnimation(RotateTransform.AngleProperty, spin);
+                    }
+                }
+                else if (_isRingSpinning)
+                {
+                    _isRingSpinning = false;
+                    TaskRingRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+                    TaskRingRotate.Angle = 0;
+                }
+            }
+            else
+            {
+                if (_isRingSpinning)
+                {
+                    _isRingSpinning = false;
+                    TaskRingRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+                    TaskRingRotate.Angle = 0;
+                }
+                double avg = known.Average(t => Math.Clamp(t.Progress, 0.0, 1.0));
+                SetRingProgressSmooth(Math.Max(0.06, avg));
+            }
         }
-        else if (_hasUnreadActivity)
+        else
+        {
+            if (_isRingSpinning)
+            {
+                _isRingSpinning = false;
+                TaskRingRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+                TaskRingRotate.Angle = 0;
+            }
+            BeginAnimation(RingProgressProperty, null);
+            RingProgress = 0;
+            TaskRingCanvas.Visibility = Visibility.Collapsed;
+        }
+
+        if (!_taskFeedOpen && (_unreadErrorCount > 0 || _unreadNormalCount > 0))
         {
             TaskUnreadDot.Visibility = Visibility.Visible;
-            TaskBadgeLabel.Visibility = Visibility.Collapsed;
-            TaskFeedTriggerBtn.Opacity = 0.88;
+            TaskUnreadDot.Fill = _unreadErrorCount > 0 ? ErrorUnreadDotBrush : System.Windows.Media.Brushes.White;
         }
         else
         {
             TaskUnreadDot.Visibility = Visibility.Collapsed;
-            TaskBadgeLabel.Visibility = Visibility.Collapsed;
-            if (!TaskFeedTriggerBtn.IsMouseOver)
-            {
-                TaskFeedTriggerBtn.Opacity = 0.58;
-            }
         }
+
+        ApplyTriggerActiveHighlight();
+
+        var tipParts = new List<string> { "任务与消息" };
+        if (activeTasks.Count > 0)
+        {
+            var known = activeTasks.Where(t => t.Progress >= 0).ToList();
+            string pct = known.Count > 0
+                ? $" ({(int)Math.Round(known.Average(t => Math.Clamp(t.Progress, 0.0, 1.0)) * 100)}%)"
+                : "";
+            tipParts.Add($"{activeTasks.Count} 项任务进行中{pct}");
+        }
+        if (!_taskFeedOpen)
+        {
+            if (_unreadErrorCount > 0) tipParts.Add($"{_unreadErrorCount} 条未读异常");
+            else if (_unreadNormalCount > 0) tipParts.Add($"{_unreadNormalCount} 条新记录");
+        }
+        TaskFeedTriggerBtn.ToolTip = string.Join(" · ", tipParts);
+
+        bool hasHistoryError = _messages.Any(m => m.IsError)
+            || _latestTasks.Any(t => !t.IsActive && !_dismissedTaskIds.Contains(t.Id) && t.State == "FAILED");
+        if (activeTasks.Count > 0)
+        {
+            TaskSummaryBadgeHost.Content = CreateSemanticDotBadge($"{activeTasks.Count} 项进行中", "Msl.SelectedBg", "Msl.SelectedFg");
+        }
+        else if (hasHistoryError)
+        {
+            TaskSummaryBadgeHost.Content = CreateSemanticDotBadge("队列空闲 · 含异常记录", "Msl.WarningBg", "Msl.WarningFg");
+        }
+        else
+        {
+            TaskSummaryBadgeHost.Content = CreateSemanticDotBadge("队列空闲", "Msl.SuccessBg", "Msl.SuccessFg");
+        }
+    }
+
+    private void ApplyTriggerActiveHighlight()
+    {
+        TaskPulseBorder.Background = _taskFeedOpen ? ActiveTriggerFillBrush : System.Windows.Media.Brushes.Transparent;
+        TaskPulseBorder.BorderBrush = _taskFeedOpen ? ActiveTriggerStrokeBrush : System.Windows.Media.Brushes.Transparent;
     }
 
     private void FlashTaskTrigger(bool markUnread)
     {
-        if (markUnread && !_taskFeedOpen) _hasUnreadActivity = true;
+        if (markUnread && !_taskFeedOpen) _unreadNormalCount++;
         UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
 
         if (!UiMotion.AnimationsEnabled) return;
 
-        var brush = new SolidColorBrush(Colors.Transparent);
+        var startColor = _taskFeedOpen ? MediaColor.FromArgb(0x3D, 0xFF, 0xFF, 0xFF) : MediaColor.FromArgb(0x00, 0xFF, 0xFF, 0xFF);
+        var peakColor = MediaColor.FromArgb(0x66, 0xFF, 0xFF, 0xFF);
+        var brush = new SolidColorBrush(startColor);
         TaskPulseBorder.Background = brush;
 
-        MediaColor GetThemeColor(string key, MediaColor fallback) =>
-            System.Windows.Application.Current.Resources[key] is SolidColorBrush scb ? scb.Color : fallback;
-
-        var deepTone = GetThemeColor("Msl.PrimaryBtnBg", MediaColor.FromRgb(0x0B, 0x5B, 0xCB));
-        var brightTone = GetThemeColor("Msl.AccentBright", MediaColor.FromRgb(0x48, 0x90, 0xF5));
-        var lightTone = GetThemeColor("Msl.SelectedBg", MediaColor.FromRgb(0xD5, 0xE6, 0xFD));
-
-        var pulse = new ColorAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(720) };
-        pulse.KeyFrames.Add(new DiscreteColorKeyFrame(Colors.Transparent, KeyTime.FromTimeSpan(TimeSpan.Zero)));
-        pulse.KeyFrames.Add(new LinearColorKeyFrame(deepTone, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(140))));
-        pulse.KeyFrames.Add(new LinearColorKeyFrame(brightTone, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(360))));
-        pulse.KeyFrames.Add(new LinearColorKeyFrame(lightTone, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(540))));
-        pulse.KeyFrames.Add(new LinearColorKeyFrame(Colors.Transparent, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(720))));
-        pulse.Completed += (_, _) => TaskPulseBorder.Background = System.Windows.Media.Brushes.Transparent;
+        var pulse = new ColorAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(540) };
+        pulse.KeyFrames.Add(new DiscreteColorKeyFrame(startColor, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        pulse.KeyFrames.Add(new LinearColorKeyFrame(peakColor, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(150))));
+        pulse.KeyFrames.Add(new LinearColorKeyFrame(startColor, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(540))));
+        pulse.Completed += (_, _) => ApplyTriggerActiveHighlight();
         brush.BeginAnimation(SolidColorBrush.ColorProperty, pulse);
     }
 
-    private sealed record FeedRow(Border Card, Action<TaskItem>? Update);
-    private readonly Dictionary<object,FeedRow> _feedRows = new();
-    private TextBlock? _emptyFeed;
+    private static Border CreateSemanticDotBadge(string text, string bgKey, string fgKey)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var dot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5, 0)
+        };
+        dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, fgKey);
+
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        label.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+
+        row.Children.Add(dot);
+        row.Children.Add(label);
+
+        var badge = new Border
+        {
+            Height = 20,
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(7, 0, 7, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = row
+        };
+        badge.SetResourceReference(Border.BackgroundProperty, bgKey);
+        return badge;
+    }
+
+    private static Geometry GetTaskTypeIconGeometry(string type) => Geometry.Parse(type switch
+    {
+        "backup" or "restore" => "M12,3 A9,9 0 1,0 12.01,3 Z M3,12 H21 M12,3 Q5,12 12,21 Q19,12 12,3",
+        "runtime" => "M4,10 H17 V15 Q17,20 12,20 H9 Q4,20 4,15 Z M17,11 Q22,13.5 17,16 M8,7 Q6,5 9,2.5 M13,7 Q11,5 14,2.5",
+        "client" => "M9,3 H15 V8 H9 Z M12,8 V12 M5,16 V12 H19 V16 M3,16 H8 V21 H3 Z M16,16 H21 V21 H16 Z",
+        _ => "M12,3 V15 M8,11 L12,15 L16,11 M4,17 V19 Q4,21 6,21 H18 Q20,21 20,19 V17"
+    });
+
+    private sealed class ActiveTaskRow
+    {
+        public Border Container { get; }
+        public Button CancelBtn { get; }
+        private readonly System.Windows.Shapes.Path _iconPath;
+        private readonly TextBlock _titleText;
+        private readonly TextBlock _percentText;
+        private readonly TextBlock _stageText;
+        private readonly ProgressBar _determinateBar;
+        private readonly Border _indeterminateHost;
+        private readonly TranslateTransform _indeterminateTrans;
+        private bool _indeterminateAnimating;
+        private string _lastType = "";
+
+        public ActiveTaskRow(TaskItem initial, Func<string, Task> onCancel)
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _iconPath = new System.Windows.Shapes.Path
+            {
+                Width = 16,
+                Height = 16,
+                Stretch = Stretch.Uniform,
+                StrokeThickness = 1.8,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _iconPath.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Msl.LinkFg");
+
+            var iconBox = new Border
+            {
+                Width = 32,
+                Height = 32,
+                CornerRadius = new CornerRadius(5),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = _iconPath
+            };
+            iconBox.SetResourceReference(Border.BackgroundProperty, "Msl.SelectedBg");
+            Grid.SetColumn(iconBox, 0);
+            grid.Children.Add(iconBox);
+
+            var middleStack = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(11, 0, 12, 0)
+            };
+
+            var topLine = new Grid();
+            topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _titleText = new TextBlock
+            {
+                FontSize = 13.5,
+                FontWeight = FontWeights.Medium,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _titleText.SetResourceReference(TextBlock.ForegroundProperty, "Msl.TextPrimary");
+            Grid.SetColumn(_titleText, 0);
+
+            _percentText = new TextBlock
+            {
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0)
+            };
+            _percentText.SetResourceReference(TextBlock.ForegroundProperty, "Msl.LinkFg");
+            Grid.SetColumn(_percentText, 1);
+
+            topLine.Children.Add(_titleText);
+            topLine.Children.Add(_percentText);
+
+            _stageText = new TextBlock
+            {
+                FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 2, 0, 6)
+            };
+            _stageText.SetResourceReference(TextBlock.ForegroundProperty, "Msl.TextSecondary");
+
+            _determinateBar = new ProgressBar
+            {
+                Height = 4,
+                Minimum = 0,
+                Maximum = 100
+            };
+            _determinateBar.SetResourceReference(Control.ForegroundProperty, "Msl.BrandMain");
+            _determinateBar.SetResourceReference(Control.BackgroundProperty, "Msl.BorderSubtle");
+
+            _indeterminateTrans = new TranslateTransform(-90, 0);
+            var indetPill = new Border
+            {
+                Width = 96,
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                RenderTransform = _indeterminateTrans
+            };
+            indetPill.SetResourceReference(Border.BackgroundProperty, "Msl.BrandMain");
+
+            _indeterminateHost = new Border
+            {
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
+                ClipToBounds = true,
+                Visibility = Visibility.Collapsed,
+                Child = indetPill
+            };
+            _indeterminateHost.SetResourceReference(Border.BackgroundProperty, "Msl.BorderSubtle");
+            _indeterminateHost.SizeChanged += (_, _) => RestartIndeterminateIfNeeded();
+
+            middleStack.Children.Add(topLine);
+            middleStack.Children.Add(_stageText);
+            middleStack.Children.Add(_determinateBar);
+            middleStack.Children.Add(_indeterminateHost);
+            Grid.SetColumn(middleStack, 1);
+            grid.Children.Add(middleStack);
+
+            string taskId = initial.Id;
+            CancelBtn = new Button
+            {
+                Height = 28,
+                MinHeight = 28,
+                Padding = new Thickness(11, 0, 11, 0),
+                FontSize = 12.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            CancelBtn.Click += async (_, _) => await onCancel(taskId);
+            Grid.SetColumn(CancelBtn, 2);
+            grid.Children.Add(CancelBtn);
+
+            Container = new Border
+            {
+                MinHeight = 56,
+                Padding = new Thickness(10, 8, 10, 8),
+                CornerRadius = new CornerRadius(3),
+                Background = System.Windows.Media.Brushes.Transparent,
+                Child = grid
+            };
+            SurfaceMotion.Card(Container, selected: false, plain: true, actions: CancelBtn);
+        }
+
+        private void RestartIndeterminateIfNeeded()
+        {
+            if (!_indeterminateAnimating || !UiMotion.AnimationsEnabled) return;
+            double trackWidth = _indeterminateHost.ActualWidth > 20 ? _indeterminateHost.ActualWidth : 420;
+            var anim = new DoubleAnimation(-96, trackWidth + 16, TimeSpan.FromMilliseconds(1350))
+            {
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            };
+            _indeterminateTrans.BeginAnimation(TranslateTransform.XProperty, anim);
+        }
+
+        public void StopAnimations()
+        {
+            if (_indeterminateAnimating)
+            {
+                _indeterminateAnimating = false;
+                _indeterminateTrans.BeginAnimation(TranslateTransform.XProperty, null);
+            }
+            _determinateBar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty, null);
+        }
+
+        public void Update(TaskItem task, bool cancelRequested, bool isOverlayVisible)
+        {
+            if (_lastType != task.Type || _iconPath.Data == null)
+            {
+                _lastType = task.Type;
+                _iconPath.Data = GetTaskTypeIconGeometry(task.Type);
+            }
+
+            string title = string.IsNullOrWhiteSpace(task.Title) ? "后台任务" : task.Title;
+            if (_titleText.Text != title) _titleText.Text = title;
+
+            bool pending = task.State == "CANCELLING" || cancelRequested;
+            string pctLabel = pending
+                ? "正在取消…"
+                : task.State == "QUEUED" && task.Progress <= 0
+                    ? "排队中"
+                    : task.Progress < 0
+                        ? "处理中"
+                        : $"{(int)Math.Round(Math.Clamp(task.Progress, 0.0, 1.0) * 100)}%";
+            if (_percentText.Text != pctLabel) _percentText.Text = pctLabel;
+
+            string stage = !string.IsNullOrWhiteSpace(task.Stage)
+                ? task.Stage
+                : pending
+                    ? "正在取消并清理临时文件…"
+                    : task.State == "QUEUED"
+                        ? "正在等待后台工作队列执行…"
+                        : "正在处理后台任务…";
+            if (_stageText.Text != stage) _stageText.Text = stage;
+
+            string btnLabel = pending ? "正在取消…" : "取消";
+            if (!Equals(CancelBtn.Content, btnLabel)) CancelBtn.Content = btnLabel;
+            CancelBtn.IsEnabled = !pending;
+
+            if (task.Progress < 0)
+            {
+                _determinateBar.Visibility = Visibility.Collapsed;
+                _indeterminateHost.Visibility = Visibility.Visible;
+                if (UiMotion.AnimationsEnabled && isOverlayVisible)
+                {
+                    if (!_indeterminateAnimating)
+                    {
+                        _indeterminateAnimating = true;
+                        RestartIndeterminateIfNeeded();
+                    }
+                }
+                else
+                {
+                    _indeterminateAnimating = false;
+                    _indeterminateTrans.BeginAnimation(TranslateTransform.XProperty, null);
+                    _indeterminateTrans.X = 24;
+                }
+            }
+            else
+            {
+                if (_indeterminateAnimating)
+                {
+                    _indeterminateAnimating = false;
+                    _indeterminateTrans.BeginAnimation(TranslateTransform.XProperty, null);
+                }
+                _indeterminateHost.Visibility = Visibility.Collapsed;
+                _determinateBar.Visibility = Visibility.Visible;
+                double targetVal = Math.Clamp(task.Progress, 0.0, 1.0) * 100.0;
+                if (UiMotion.AnimationsEnabled && isOverlayVisible && Container.IsLoaded)
+                {
+                    var smooth = new DoubleAnimation(_determinateBar.Value, targetVal, TimeSpan.FromMilliseconds(280))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                    };
+                    _determinateBar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty, smooth);
+                }
+                else
+                {
+                    _determinateBar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty, null);
+                    _determinateBar.Value = targetVal;
+                }
+            }
+        }
+    }
+
+    private sealed class HistoryFeedRow
+    {
+        public Border Container { get; }
+        private readonly Grid _grid;
+        private Border? _badge;
+        private string _badgeStateKey = "";
+        private readonly TextBlock _titleText;
+        private readonly Border _repeatBadge;
+        private readonly TextBlock _repeatText;
+        private readonly TextBlock _detailText;
+        private readonly TextBlock _timeText;
+        private readonly Button _copyBtn;
+        private string _copyPayload = "";
+
+        public HistoryFeedRow(Style ghostBtnStyle, Action onDismiss)
+        {
+            _grid = new Grid();
+            _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var textStack = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 10, 0)
+            };
+
+            var titleLine = new Grid();
+            titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _titleText = new TextBlock
+            {
+                FontSize = 13,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _titleText.SetResourceReference(TextBlock.ForegroundProperty, "Msl.TextPrimary");
+            Grid.SetColumn(_titleText, 0);
+
+            _repeatText = new TextBlock
+            {
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _repeatText.SetResourceReference(TextBlock.ForegroundProperty, "Msl.NeutralBadgeFg");
+
+            _repeatBadge = new Border
+            {
+                Height = 18,
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(5, 0, 5, 0),
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed,
+                Child = _repeatText
+            };
+            _repeatBadge.SetResourceReference(Border.BackgroundProperty, "Msl.NeutralBadgeBg");
+            Grid.SetColumn(_repeatBadge, 1);
+
+            titleLine.Children.Add(_titleText);
+            titleLine.Children.Add(_repeatBadge);
+
+            _detailText = new TextBlock
+            {
+                FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 1, 0, 0),
+                Visibility = Visibility.Collapsed
+            };
+            _detailText.SetResourceReference(TextBlock.ForegroundProperty, "Msl.TextSecondary");
+
+            textStack.Children.Add(titleLine);
+            textStack.Children.Add(_detailText);
+            Grid.SetColumn(textStack, 1);
+            _grid.Children.Add(textStack);
+
+            var actionPanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0),
+                Opacity = 0
+            };
+
+            _copyBtn = new Button
+            {
+                Style = ghostBtnStyle,
+                Content = "复制详情",
+                Height = 24,
+                MinHeight = 24,
+                Padding = new Thickness(7, 0, 7, 0),
+                FontSize = 12,
+                Margin = new Thickness(0, 0, 4, 0),
+                Visibility = Visibility.Collapsed
+            };
+            _copyBtn.Click += async (_, e) =>
+            {
+                e.Handled = true;
+                try { Clipboard.SetText(_copyPayload); } catch { }
+                _copyBtn.Content = "已复制";
+                await Task.Delay(1100);
+                _copyBtn.Content = "复制详情";
+            };
+
+            var removeBtn = new Button
+            {
+                Style = ghostBtnStyle,
+                Content = "×",
+                Width = 24,
+                Height = 24,
+                MinHeight = 24,
+                Padding = new Thickness(0),
+                FontSize = 13,
+                ToolTip = "移除此条记录"
+            };
+            removeBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                onDismiss();
+            };
+
+            actionPanel.Children.Add(_copyBtn);
+            actionPanel.Children.Add(removeBtn);
+            Grid.SetColumn(actionPanel, 2);
+            _grid.Children.Add(actionPanel);
+
+            _timeText = new TextBlock
+            {
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI"),
+                FontSize = 12,
+                MinWidth = 56,
+                TextAlignment = TextAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _timeText.SetResourceReference(TextBlock.ForegroundProperty, "Msl.TextMuted");
+            Grid.SetColumn(_timeText, 3);
+            _grid.Children.Add(_timeText);
+
+            Container = new Border
+            {
+                MinHeight = 42,
+                Padding = new Thickness(10, 5, 10, 5),
+                CornerRadius = new CornerRadius(3),
+                Background = System.Windows.Media.Brushes.Transparent,
+                Child = _grid
+            };
+            SurfaceMotion.Card(Container, selected: false, plain: true, actions: actionPanel);
+
+            void SyncActionsVisibility()
+            {
+                bool show = Container.IsMouseOver || Container.IsKeyboardFocusWithin;
+                UiMotion.Tween(actionPanel, UIElement.OpacityProperty, show ? 1.0 : 0.0,
+                    UiMotion.AnimationsEnabled && Container.IsLoaded ? 110 : 0);
+            }
+            Container.MouseEnter += (_, _) => SyncActionsVisibility();
+            Container.MouseLeave += (_, _) => SyncActionsVisibility();
+            Container.IsKeyboardFocusWithinChanged += (_, _) => SyncActionsVisibility();
+        }
+
+        public void Update(
+            string badgeLabel,
+            string bgKey,
+            string fgKey,
+            string title,
+            string detail,
+            int repeatCount,
+            bool isErrorLevel,
+            DateTime time)
+        {
+            string badgeKey = $"{badgeLabel}|{bgKey}|{fgKey}";
+            if (_badgeStateKey != badgeKey)
+            {
+                _badgeStateKey = badgeKey;
+                if (_badge != null) _grid.Children.Remove(_badge);
+                _badge = CreateSemanticDotBadge(badgeLabel, bgKey, fgKey);
+                Grid.SetColumn(_badge, 0);
+                _grid.Children.Add(_badge);
+            }
+
+            if (_titleText.Text != title) _titleText.Text = title;
+
+            if (repeatCount > 1)
+            {
+                string rep = $"×{repeatCount}";
+                if (_repeatText.Text != rep) _repeatText.Text = rep;
+                _repeatBadge.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _repeatBadge.Visibility = Visibility.Collapsed;
+            }
+
+            if (!string.IsNullOrWhiteSpace(detail) && !string.Equals(detail.Trim(), title.Trim(), StringComparison.Ordinal))
+            {
+                if (_detailText.Text != detail) _detailText.Text = detail;
+                _detailText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _detailText.Text = "";
+                _detailText.Visibility = Visibility.Collapsed;
+            }
+
+            _copyPayload = string.IsNullOrWhiteSpace(detail) ? title : $"{title}\n{detail}";
+            _copyBtn.Visibility = isErrorLevel ? Visibility.Visible : Visibility.Collapsed;
+
+            string formattedTime = time.ToString("HH:mm:ss");
+            if (_timeText.Text != formattedTime) _timeText.Text = formattedTime;
+        }
+    }
+
+    private readonly Dictionary<string, ActiveTaskRow> _activeTaskRows = new();
+    private readonly Dictionary<object, HistoryFeedRow> _historyRows = new();
+    private TextBlock? _emptyActiveText;
+    private TextBlock? _emptyHistoryText;
 
     private void RenderUnifiedFeed()
     {
+        RenderActiveTasks();
+        RenderHistoryFeed();
+    }
 
-        var entries = new List<(DateTime Time, bool IsTask, TaskItem? Task, FeedMessage? Msg)>();
-        foreach (var t in _latestTasks)
+    private void RenderActiveTasks()
+    {
+        var active = _latestTasks
+            .Where(t => t.IsActive)
+            .OrderByDescending(t => _taskTimestamps.TryGetValue(t.Id, out var ts) ? ts : DateTime.Now)
+            .ToList();
+
+        var keepIds = active.Select(t => t.Id).ToHashSet();
+        foreach (var staleId in _activeTaskRows.Keys.Where(id => !keepIds.Contains(id)).ToArray())
         {
-            DateTime ts = _taskTimestamps.TryGetValue(t.Id, out var recorded) ? recorded : DateTime.Now;
-            entries.Add((ts, true, t, null));
-        }
-        foreach (var m in _messages)
-        {
-            entries.Add((m.OccurredAt, false, null, m));
+            var row = _activeTaskRows[staleId];
+            row.StopAnimations();
+            ActiveTasksPanel.Children.Remove(row.Container);
+            _activeTaskRows.Remove(staleId);
         }
 
-        // Strict chronological ordering (newest at top)
-        entries.Sort((a, b) => b.Time.CompareTo(a.Time));
+        ActiveTasksCountText.Text = active.Count == 0 ? "空闲" : $"正在执行 {active.Count} 项后台任务";
 
-        var keep = entries.Select(e => (object?)e.Task?.Id ?? e.Msg!).ToHashSet();
-        foreach (var key in _feedRows.Keys.Where(k => !keep.Contains(k)).ToArray())
+        if (active.Count == 0)
         {
-            TaskListPanel.Children.Remove(_feedRows[key].Card);
-            _feedRows.Remove(key);
-        }
-        if (entries.Count == 0)
-        {
-            _emptyFeed ??= new TextBlock { Text = "暂无后台任务或新消息。",
-                Style = (Style)FindResource("MutedText"), Margin = new Thickness(4,12,4,12) };
-            if (_emptyFeed.Parent == null) TaskListPanel.Children.Add(_emptyFeed);
+            _emptyActiveText ??= new TextBlock
+            {
+                Text = "当前没有正在执行的后台任务。",
+                Style = (Style)FindResource("MutedText"),
+                FontSize = 13,
+                Margin = new Thickness(6, 7, 6, 5)
+            };
+            if (_emptyActiveText.Parent == null) ActiveTasksPanel.Children.Add(_emptyActiveText);
             return;
         }
-        if (_emptyFeed?.Parent != null) TaskListPanel.Children.Remove(_emptyFeed);
 
-        int position = 0;
-        foreach (var entry in entries)
+        if (_emptyActiveText?.Parent != null) ActiveTasksPanel.Children.Remove(_emptyActiveText);
+
+        for (int i = 0; i < active.Count; i++)
         {
-            object key = (object?)entry.Task?.Id ?? entry.Msg!;
-            if (_feedRows.TryGetValue(key, out var cached))
+            var task = active[i];
+            if (!_activeTaskRows.TryGetValue(task.Id, out var row))
             {
-                if (entry.Task != null) cached.Update!(entry.Task);
-                if (TaskListPanel.Children[position] != cached.Card)
-                {
-                    TaskListPanel.Children.Remove(cached.Card);
-                    TaskListPanel.Children.Insert(position,cached.Card);
-                }
-                position++;
-                continue;
+                row = new ActiveTaskRow(task, CancelTaskAsync);
+                _activeTaskRows[task.Id] = row;
             }
-            Action<TaskItem>? update = null;
-            var card = new Border
-            {
-                CornerRadius = new CornerRadius(8),
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(12, 9, 12, 9),
-                Margin = new Thickness(0, 0, 0, 8)
-            };
-            card.SetResourceReference(Border.BackgroundProperty, "Msl.WindowBg");
-            card.SetResourceReference(Border.BorderBrushProperty, "Msl.BorderSubtle");
+            row.Update(task, _cancellingTasks.Contains(task.Id), _taskFeedOpen);
 
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var timeText = new TextBlock
+            if (i >= ActiveTasksPanel.Children.Count || !ReferenceEquals(ActiveTasksPanel.Children[i], row.Container))
             {
-                Text = entry.Time.ToString("HH:mm:ss"),
-                Style = (Style)FindResource("MutedText"),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 10, 0)
-            };
-            Grid.SetColumn(timeText, 0);
-            row.Children.Add(timeText);
-
-            if (entry.IsTask && entry.Task != null)
-            {
-                var desc = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-                Grid.SetColumn(desc,2);
-                row.Children.Add(desc);
-                var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                var bar = new ProgressBar { Width = 120, Margin = new Thickness(12,0,8,0), VerticalAlignment = VerticalAlignment.Center };
-                var unknown = new TextBlock { Text = "进度未知", Style = (Style)FindResource("MutedText"),
-                    Margin = new Thickness(12,0,8,0), VerticalAlignment = VerticalAlignment.Center };
-                var cancel = new Button { Style = (Style)FindResource("GhostButton"), Padding = new Thickness(8,3,8,3) };
-                var id = entry.Task.Id;
-                cancel.Click += async (_,_) => await CancelTaskAsync(id);
-                actions.Children.Add(bar);
-                actions.Children.Add(unknown);
-                actions.Children.Add(cancel);
-                Grid.SetColumn(actions,3);
-                row.Children.Add(actions);
-                FrameworkElement? badge = null;
-                string? state = null;
-                update = task =>
-                {
-                    if (state != task.State)
-                    {
-                        if (badge != null) row.Children.Remove(badge);
-                        state = task.State;
-                        var (bg,fg,glyph) = state switch
-                        {
-                            "SUCCEEDED" => ("Msl.SuccessBg","Msl.SuccessFg","\uE73E"),
-                            "FAILED" => ("Msl.ErrorBg","Msl.ErrorFg","\uEA39"),
-                            "QUEUED" or "RUNNING" or "CANCELLING" => ("Msl.WarningBg","Msl.WarningFg","\uE946"),
-                            _ => ("Msl.NeutralBadgeBg","Msl.NeutralBadgeFg","\uE71A")
-                        };
-                        badge = StatusBadgeHelper.CreateBadge($"任务 · {state}",glyph,bg,fg);
-                        badge.Margin = new Thickness(0,0,10,0);
-                        Grid.SetColumn(badge,1);
-                        row.Children.Add(badge);
-                    }
-                    string text = string.IsNullOrWhiteSpace(task.Stage) ? task.Title : $"{task.Title} — {task.Stage}";
-                    if (desc.Text != text) desc.Text = text;
-                    if (!task.IsActive)
-                    {
-                        row.Children.Remove(actions);
-                        return;
-                    }
-                    bool pending = task.State == "CANCELLING" || _cancellingTasks.Contains(task.Id);
-                    cancel.Content = pending ? "正在取消…" : "取消";
-                    cancel.IsEnabled = !pending;
-                    bar.Visibility = task.Progress < 0 ? Visibility.Collapsed : Visibility.Visible;
-                    unknown.Visibility = task.Progress < 0 ? Visibility.Visible : Visibility.Collapsed;
-                    if (task.Progress >= 0) bar.Value = Math.Min(1,task.Progress)*100;
-                };
-                update(entry.Task);
+                ActiveTasksPanel.Children.Remove(row.Container);
+                ActiveTasksPanel.Children.Insert(Math.Min(i, ActiveTasksPanel.Children.Count), row.Container);
             }
-            else if (entry.Msg != null)
-            {
-                var msg = entry.Msg;
-                var badge = StatusBadgeHelper.CreateBadge(
-                    msg.IsError ? "提示 · 异常" : "消息",
-                    msg.IsError ? "\uEA39" : "\uE946",
-                    msg.IsError ? "Msl.ErrorBg" : "Msl.NeutralBadgeBg",
-                    msg.IsError ? "Msl.ErrorFg" : "Msl.NeutralBadgeFg");
-                badge.Margin = new Thickness(0, 0, 10, 0);
-                Grid.SetColumn(badge, 1);
-
-                var desc = new TextBlock
-                {
-                    Text = msg.Message,
-                    TextWrapping = TextWrapping.Wrap,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                Grid.SetColumn(desc, 2);
-
-                row.Children.Add(badge);
-                row.Children.Add(desc);
-            }
-
-            card.Child = row;
-            _feedRows.Add(key,new FeedRow(card,update));
-            TaskListPanel.Children.Insert(position++,card);
         }
+    }
+
+    private sealed record HistoryEntryDescriptor(
+        object Key,
+        DateTime Time,
+        bool IsTask,
+        bool IsErrorLevel,
+        string BadgeText,
+        string BgKey,
+        string FgKey,
+        string Title,
+        string Detail,
+        int RepeatCount,
+        TaskItem? Task,
+        FeedMessage? Message);
+
+    private void RenderHistoryFeed()
+    {
+        var allEntries = new List<HistoryEntryDescriptor>();
+
+        foreach (var t in _latestTasks)
+        {
+            if (t.IsActive || _dismissedTaskIds.Contains(t.Id)) continue;
+            DateTime ts = _taskTimestamps.TryGetValue(t.Id, out var recorded)
+                ? recorded
+                : (t.Updated ?? t.Created)?.LocalDateTime ?? DateTime.Now;
+            var (badge, bg, fg, isErr, detail) = t.State switch
+            {
+                "SUCCEEDED" => ("已完成", "Msl.SuccessBg", "Msl.SuccessFg", false,
+                    string.IsNullOrWhiteSpace(t.Stage) ? "后台任务执行完成" : t.Stage),
+                "FAILED" => ("失败", "Msl.ErrorBg", "Msl.ErrorFg", true,
+                    !string.IsNullOrWhiteSpace(t.Error) ? t.Error : (!string.IsNullOrWhiteSpace(t.Stage) ? t.Stage : "后台任务执行失败")),
+                _ => ("已取消", "Msl.NeutralBadgeBg", "Msl.NeutralBadgeFg", false,
+                    string.IsNullOrWhiteSpace(t.Stage) ? "任务已取消" : t.Stage)
+            };
+            string title = string.IsNullOrWhiteSpace(t.Title) ? "后台任务" : t.Title;
+            allEntries.Add(new HistoryEntryDescriptor(t.Id, ts, true, isErr, badge, bg, fg, title, detail, 1, t, null));
+        }
+
+        foreach (var m in _messages)
+        {
+            var (badge, bg, fg) = m.IsError
+                ? ("异常", "Msl.ErrorBg", "Msl.ErrorFg")
+                : ("提示", "Msl.SelectedBg", "Msl.SelectedFg");
+            allEntries.Add(new HistoryEntryDescriptor(m, m.OccurredAt, false, m.IsError, badge, bg, fg, m.Title, m.Detail, m.RepeatCount, null, m));
+        }
+
+        int cntAll = allEntries.Count;
+        int cntTasks = allEntries.Count(e => e.IsTask);
+        int cntErrors = allEntries.Count(e => e.IsErrorLevel);
+        UpdateFilterButtonsVisualState(cntAll, cntTasks, cntErrors);
+        ClearMessagesBtn.IsEnabled = cntAll > 0;
+
+        var filtered = allEntries
+            .Where(e => _historyFilter switch
+            {
+                "tasks" => e.IsTask,
+                "errors" => e.IsErrorLevel,
+                _ => true
+            })
+            .OrderByDescending(e => e.Time)
+            .ToList();
+
+        var keepKeys = filtered.Select(e => e.Key).ToHashSet();
+        foreach (var staleKey in _historyRows.Keys.Where(k => !keepKeys.Contains(k)).ToArray())
+        {
+            HistoryListPanel.Children.Remove(_historyRows[staleKey].Container);
+            _historyRows.Remove(staleKey);
+        }
+
+        if (filtered.Count == 0)
+        {
+            _emptyHistoryText ??= new TextBlock
+            {
+                Style = (Style)FindResource("MutedText"),
+                FontSize = 13,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(8, 22, 8, 22)
+            };
+            _emptyHistoryText.Text = _historyFilter switch
+            {
+                "errors" => "暂无异常或警告记录。",
+                "tasks" => "暂无已结束的后台任务记录。",
+                _ => "暂无历史任务或系统消息。"
+            };
+            if (_emptyHistoryText.Parent == null) HistoryListPanel.Children.Add(_emptyHistoryText);
+            return;
+        }
+
+        if (_emptyHistoryText?.Parent != null) HistoryListPanel.Children.Remove(_emptyHistoryText);
+
+        var ghostStyle = (Style)FindResource("GhostButton");
+        for (int i = 0; i < filtered.Count; i++)
+        {
+            var entry = filtered[i];
+            if (!_historyRows.TryGetValue(entry.Key, out var row))
+            {
+                var taskRef = entry.Task;
+                var msgRef = entry.Message;
+                row = new HistoryFeedRow(ghostStyle, () =>
+                {
+                    if (taskRef != null) _dismissedTaskIds.Add(taskRef.Id);
+                    else if (msgRef != null) _messages.Remove(msgRef);
+                    UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
+                    RenderHistoryFeed();
+                });
+                _historyRows[entry.Key] = row;
+            }
+
+            row.Update(
+                entry.BadgeText,
+                entry.BgKey,
+                entry.FgKey,
+                entry.Title,
+                entry.Detail,
+                entry.RepeatCount,
+                entry.IsErrorLevel,
+                entry.Time);
+
+            if (i >= HistoryListPanel.Children.Count || !ReferenceEquals(HistoryListPanel.Children[i], row.Container))
+            {
+                HistoryListPanel.Children.Remove(row.Container);
+                HistoryListPanel.Children.Insert(Math.Min(i, HistoryListPanel.Children.Count), row.Container);
+            }
+        }
+    }
+
+    private void UpdateFilterButtonsVisualState(int cntAll, int cntTasks, int cntErrors)
+    {
+        FilterAllBtn.Content = $"全部 {cntAll}";
+        FilterTasksBtn.Content = $"任务记录 {cntTasks}";
+        FilterErrorsBtn.Content = $"异常与警告 {cntErrors}";
+
+        void StylePill(Button btn, string key)
+        {
+            bool active = string.Equals(_historyFilter, key, StringComparison.Ordinal);
+            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+            if (active)
+            {
+                btn.SetResourceReference(Control.BackgroundProperty, "Msl.CardBg");
+                btn.SetResourceReference(Control.BorderBrushProperty, "Msl.BorderSubtle");
+                btn.SetResourceReference(Control.ForegroundProperty, "Msl.LinkFg");
+            }
+            else
+            {
+                btn.Background = System.Windows.Media.Brushes.Transparent;
+                btn.BorderBrush = System.Windows.Media.Brushes.Transparent;
+                btn.SetResourceReference(Control.ForegroundProperty, "Msl.TextSecondary");
+            }
+        }
+
+        StylePill(FilterAllBtn, "all");
+        StylePill(FilterTasksBtn, "tasks");
+        StylePill(FilterErrorsBtn, "errors");
+    }
+
+    private void HistoryFilter_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string key })
+        {
+            SelectTaskHistoryFilter(key);
+        }
+    }
+
+    public void SelectTaskHistoryFilter(string filter)
+    {
+        _historyFilter = filter is "tasks" or "errors" ? filter : "all";
+        RenderHistoryFeed();
+    }
+
+    private void ShowCornerToast(bool isError, string title, string? detail, string targetFilter, int durationMs)
+    {
+        while (CornerToastPanel.Children.Count >= 3)
+        {
+            if (CornerToastPanel.Children[0] is FrameworkElement oldest && oldest.Tag is Action stopOldest)
+            {
+                stopOldest();
+            }
+            else
+            {
+                CornerToastPanel.Children.RemoveAt(0);
+            }
+        }
+
+        CornerToastPanel.Visibility = Visibility.Visible;
+
+        var rootGrid = new Grid();
+        var accentStripe = new Border
+        {
+            Width = 3,
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        accentStripe.SetResourceReference(Border.BackgroundProperty, isError ? "Msl.ErrorFg" : "Msl.SuccessFg");
+        rootGrid.Children.Add(accentStripe);
+
+        var contentGrid = new Grid { Margin = new Thickness(12, 9, 10, 11) };
+        contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var iconPath = new System.Windows.Shapes.Path
+        {
+            Width = 16,
+            Height = 16,
+            Stretch = Stretch.Uniform,
+            StrokeThickness = 1.9,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 1, 9, 0),
+            Data = Geometry.Parse(isError
+                ? "M12,3 A9,9 0 1,0 12.01,3 Z M12,8 V12.8 M12,16 H12.02"
+                : "M12,3 A9,9 0 1,0 12.01,3 Z M8.3,12.3 L10.8,14.8 L15.8,9.5")
+        };
+        iconPath.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, isError ? "Msl.ErrorFg" : "Msl.SuccessFg");
+        Grid.SetColumn(iconPath, 0);
+        contentGrid.Children.Add(iconPath);
+
+        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var titleBlock = new TextBlock
+        {
+            Text = title,
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        titleBlock.SetResourceReference(TextBlock.ForegroundProperty, "Msl.TextPrimary");
+        textStack.Children.Add(titleBlock);
+
+        if (!string.IsNullOrWhiteSpace(detail) && !string.Equals(detail.Trim(), title.Trim(), StringComparison.Ordinal))
+        {
+            var detailBlock = new TextBlock
+            {
+                Text = detail,
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxHeight = 36,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            detailBlock.SetResourceReference(TextBlock.ForegroundProperty, "Msl.TextSecondary");
+            textStack.Children.Add(detailBlock);
+        }
+        Grid.SetColumn(textStack, 1);
+        contentGrid.Children.Add(textStack);
+
+        var ghostStyle = (Style)FindResource("GhostButton");
+        var btnStack = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(6, -1, 0, 0)
+        };
+
+        var viewBtn = new Button
+        {
+            Style = ghostStyle,
+            Content = "查看",
+            Height = 24,
+            MinHeight = 24,
+            Padding = new Thickness(7, 0, 7, 0),
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold
+        };
+        viewBtn.SetResourceReference(Control.ForegroundProperty, "Msl.LinkFg");
+
+        var closeBtn = new Button
+        {
+            Style = ghostStyle,
+            Content = "×",
+            Width = 22,
+            Height = 24,
+            MinHeight = 24,
+            Padding = new Thickness(0),
+            FontSize = 13,
+            Margin = new Thickness(2, 0, 0, 0),
+            ToolTip = "关闭提示"
+        };
+        btnStack.Children.Add(viewBtn);
+        btnStack.Children.Add(closeBtn);
+        Grid.SetColumn(btnStack, 2);
+        contentGrid.Children.Add(btnStack);
+        rootGrid.Children.Add(contentGrid);
+
+        var timerScale = new ScaleTransform(1.0, 1.0);
+        var timerBar = new Border
+        {
+            Height = 2,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Opacity = 0.45,
+            RenderTransformOrigin = new System.Windows.Point(0, 0.5),
+            RenderTransform = timerScale
+        };
+        timerBar.SetResourceReference(Border.BackgroundProperty, isError ? "Msl.ErrorFg" : "Msl.SuccessFg");
+        rootGrid.Children.Add(timerBar);
+
+        var trans = new TranslateTransform(0, 0);
+        var toastCard = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 6, 0, 0),
+            ClipToBounds = true,
+            RenderTransform = trans,
+            Child = rootGrid
+        };
+        toastCard.SetResourceReference(Border.BackgroundProperty, "Msl.ToastBg");
+        toastCard.SetResourceReference(Border.BorderBrushProperty, isError ? "Msl.ErrorBorder" : "Msl.BorderSubtle");
+        toastCard.SetResourceReference(Border.EffectProperty, "Msl.CardShadowEffect");
+
+        bool dismissed = false;
+        double remainingMs = Math.Max(800, durationMs);
+        DateTime lastTickUtc = DateTime.UtcNow;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+
+        void RemoveImmediate()
+        {
+            if (dismissed) return;
+            dismissed = true;
+            timer.Stop();
+            CornerToastPanel.Children.Remove(toastCard);
+            if (CornerToastPanel.Children.Count == 0)
+            {
+                CornerToastPanel.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        void DismissAnimated()
+        {
+            if (dismissed) return;
+            if (!UiMotion.AnimationsEnabled || !toastCard.IsLoaded)
+            {
+                RemoveImmediate();
+                return;
+            }
+            dismissed = true;
+            timer.Stop();
+            var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
+            var fadeOut = new DoubleAnimation(toastCard.Opacity, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn };
+            fadeOut.Completed += (_, _) =>
+            {
+                CornerToastPanel.Children.Remove(toastCard);
+                if (CornerToastPanel.Children.Count == 0)
+                {
+                    CornerToastPanel.Visibility = Visibility.Collapsed;
+                }
+            };
+            toastCard.BeginAnimation(UIElement.OpacityProperty, fadeOut);
+            trans.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(trans.X, 14, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn });
+        }
+
+        toastCard.Tag = (Action)RemoveImmediate;
+        closeBtn.Click += (_, _) => DismissAnimated();
+        viewBtn.Click += (_, _) =>
+        {
+            RemoveImmediate();
+            SelectTaskHistoryFilter(targetFilter);
+            OpenTaskFeedOverlay();
+        };
+
+        timer.Tick += (_, _) =>
+        {
+            if (dismissed)
+            {
+                timer.Stop();
+                return;
+            }
+            var now = DateTime.UtcNow;
+            if (!toastCard.IsMouseOver)
+            {
+                remainingMs -= (now - lastTickUtc).TotalMilliseconds;
+                timerScale.ScaleX = Math.Clamp(remainingMs / durationMs, 0.0, 1.0);
+                if (remainingMs <= 0)
+                {
+                    DismissAnimated();
+                    return;
+                }
+            }
+            lastTickUtc = now;
+        };
+
+        CornerToastPanel.Children.Add(toastCard);
+
+        if (UiMotion.AnimationsEnabled)
+        {
+            toastCard.Opacity = 0;
+            trans.X = 16;
+            trans.Y = 4;
+            var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
+            toastCard.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(190)) { EasingFunction = easeOut });
+            trans.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(16, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = easeOut });
+            trans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(4, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = easeOut });
+        }
+
+        timer.Start();
     }
 
     private void OpenTaskFeedOverlay()
@@ -1219,13 +2293,17 @@ public partial class MainWindow : Window
         }
 
         _taskFeedOpen = true;
-        _hasUnreadActivity = false;
+        _unreadNormalCount = 0;
+        _unreadErrorCount = 0;
         UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
         RenderUnifiedFeed();
 
         TopNavPanel.IsHitTestVisible = false;
         ContentHost.IsHitTestVisible = false;
         TaskFeedOverlay.Visibility = Visibility.Visible;
+
+        _taskFeedEnterTransition?.Cancel();
+        _taskFeedEnterTransition = null;
 
         if (!UiMotion.AnimationsEnabled)
         {
@@ -1235,16 +2313,15 @@ public partial class MainWindow : Window
             TaskOverlayTrans.X = 0;
             TaskOverlayTrans.Y = 0;
             TaskFeedOverlay.Opacity = 1;
+            UiMotion.ResetModules([TaskFeedHeaderModule, ActiveTasksCard, HistoryTasksCard]);
             return;
         }
 
-        // Req #7: Secondary menu items exit top-to-bottom to the left, top primary nav exits rightward,
-        // and task view slides cleanly from bottom-left at 1:1 scale (no blurry zoom).
         var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
         var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
 
         TopNavPanel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(TopNavPanel.Opacity, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn });
-        TopNavTranslate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(TopNavTranslate.X, 32, TimeSpan.FromMilliseconds(160)) { EasingFunction = easeIn });
+        TopNavTranslate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(TopNavTranslate.X, 28, TimeSpan.FromMilliseconds(160)) { EasingFunction = easeIn });
 
         _sidebarExitTransition?.Cancel();
         _sidebarExitTransition = UiMotion.PlaySidebarNavExit(LeftNavPanel, () =>
@@ -1259,24 +2336,32 @@ public partial class MainWindow : Window
         TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, null);
 
         TaskFeedOverlay.Opacity = curOp > 0.05 && curOp < 0.99 ? curOp : 0;
-        TaskOverlayTrans.X = -20;
-        TaskOverlayTrans.Y = 16;
+        TaskOverlayTrans.X = 0;
+        TaskOverlayTrans.Y = 0;
 
-        var slideDur = TimeSpan.FromMilliseconds(210);
-        TaskFeedOverlay.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(TaskFeedOverlay.Opacity, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = easeOut });
-        TaskOverlayTrans.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-20, 0, slideDur) { EasingFunction = easeOut });
-        TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(16, 0, slideDur) { EasingFunction = easeOut });
+        TaskFeedOverlay.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(TaskFeedOverlay.Opacity, 1, TimeSpan.FromMilliseconds(140)) { EasingFunction = easeOut });
+        TaskFeedOverlay.UpdateLayout();
+        _taskFeedEnterTransition = UiMotion.PlayEnterModules(
+            [TaskFeedHeaderModule, ActiveTasksCard, HistoryTasksCard],
+            TaskFeedBodyGrid,
+            rowStaggerMs: 25.0);
     }
 
     private void CloseTaskFeedOverlay(bool animateRestore = true)
     {
         if (!_taskFeedOpen) return;
         _taskFeedOpen = false;
+        foreach (var row in _activeTaskRows.Values) row.StopAnimations();
         ContentHost.IsHitTestVisible = true;
         TopNavPanel.IsHitTestVisible = true;
+        UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
 
         double targetSidebarWidth = _activePrimary == "instances" ? 320 : _activePrimary == "settings" ? 144 : 168;
         _sidebarWidth = targetSidebarWidth;
+
+        _taskFeedEnterTransition?.Cancel();
+        _taskFeedEnterTransition = null;
+        UiMotion.ResetModules([TaskFeedHeaderModule, ActiveTasksCard, HistoryTasksCard]);
 
         _sidebarExitTransition?.Cancel();
         _sidebarExitTransition = null;
@@ -1309,16 +2394,15 @@ public partial class MainWindow : Window
         TopNavTranslate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(TopNavTranslate.X, 0, TimeSpan.FromMilliseconds(190)) { EasingFunction = easeOut });
 
         double curOpacity = TaskFeedOverlay.Opacity;
-        double curX = TaskOverlayTrans.X;
         double curY = TaskOverlayTrans.Y;
         TaskFeedOverlay.BeginAnimation(UIElement.OpacityProperty, null);
         TaskOverlayTrans.BeginAnimation(TranslateTransform.XProperty, null);
         TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, null);
         TaskFeedOverlay.Opacity = curOpacity;
-        TaskOverlayTrans.X = curX;
+        TaskOverlayTrans.X = 0;
         TaskOverlayTrans.Y = curY;
 
-        var hideOverlay = new DoubleAnimation(curOpacity, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn };
+        var hideOverlay = new DoubleAnimation(curOpacity, 0, TimeSpan.FromMilliseconds(145)) { EasingFunction = easeIn };
         hideOverlay.Completed += (_, _) =>
         {
             if (_taskFeedOpen) return;
@@ -1331,8 +2415,7 @@ public partial class MainWindow : Window
             TaskOverlayTrans.Y = 0;
         };
         TaskFeedOverlay.BeginAnimation(UIElement.OpacityProperty, hideOverlay);
-        TaskOverlayTrans.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(curX, -12, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn });
-        TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(curY, 10, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeIn });
+        TaskOverlayTrans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(curY, -8, TimeSpan.FromMilliseconds(145)) { EasingFunction = easeIn });
 
         LeftSidebar.Visibility = Visibility.Visible;
         LeftSidebar.Width = targetSidebarWidth;
@@ -1353,16 +2436,14 @@ public partial class MainWindow : Window
     private void ClearMessages_Click(object sender, RoutedEventArgs e)
     {
         _messages.Clear();
-        _hasUnreadActivity = false;
+        foreach (var t in _latestTasks.Where(t => !t.IsActive))
+        {
+            _dismissedTaskIds.Add(t.Id);
+        }
+        _unreadNormalCount = 0;
+        _unreadErrorCount = 0;
         UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
         RenderUnifiedFeed();
-    }
-
-    private void TaskFeedTrigger_MouseEnter(object sender, MouseEventArgs e) => TaskFeedTriggerBtn.Opacity = 1.0;
-
-    private void TaskFeedTrigger_MouseLeave(object sender, MouseEventArgs e)
-    {
-        UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
     }
 
     private async void RunInstanceAction(string id, string command)
@@ -1672,14 +2753,74 @@ public partial class MainWindow : Window
         return false;
     }
 
+    private void RecordFeedMessage(string title, string detail, bool isError)
+    {
+        if (_messages.Count > 0)
+        {
+            var last = _messages[^1];
+            if (last.IsError == isError
+                && string.Equals(last.Title, title, StringComparison.Ordinal)
+                && string.Equals(last.Detail, detail, StringComparison.Ordinal))
+            {
+                last.RepeatCount++;
+                last.OccurredAt = DateTime.Now;
+                return;
+            }
+        }
+
+        _messages.Add(new FeedMessage
+        {
+            Id = ++_messageSeq,
+            OccurredAt = DateTime.Now,
+            Title = title,
+            Detail = detail,
+            IsError = isError
+        });
+        if (_messages.Count > 120) _messages.RemoveRange(0, _messages.Count - 120);
+    }
+
+    private void NotifyImportantInfo(string title, string detail)
+    {
+        SetDaemonStatus($"{title} · {detail}");
+        RecordFeedMessage(title, detail, isError: false);
+        if (!_taskFeedOpen) _unreadNormalCount++;
+        UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
+        RenderUnifiedFeed();
+        FlashTaskTrigger(markUnread: false);
+        if (!_taskFeedOpen)
+        {
+            ShowCornerToast(isError: false, title: title, detail: detail, targetFilter: "all", durationMs: 3800);
+        }
+    }
+
     public void NotifyStatus(string message, bool isError)
     {
-        // Req #7 & #10: Never show obstructing top toast; route all notifications into chronological Task & Message feed.
         SetDaemonStatus(message);
-        _messages.Add(new FeedMessage(DateTime.Now, message, isError));
-        if (_messages.Count > 120) _messages.RemoveRange(0, _messages.Count - 120);
+        RecordFeedMessage(message, "", isError);
+        if (!_taskFeedOpen)
+        {
+            if (isError) _unreadErrorCount++;
+            else _unreadNormalCount++;
+        }
+        UpdateTaskTriggerVisuals(_latestTasks.Count(t => t.IsActive));
         RenderUnifiedFeed();
-        FlashTaskTrigger(markUnread: true);
+
+        if (isError)
+        {
+            FlashTaskTrigger(markUnread: false);
+            if (!_taskFeedOpen)
+            {
+                string toastTitle = "操作异常";
+                string toastDetail = message;
+                int colon = message.IndexOf('：');
+                if (colon > 0 && colon <= 18 && colon < message.Length - 1)
+                {
+                    toastTitle = message[..colon].Trim();
+                    toastDetail = message[(colon + 1)..].Trim();
+                }
+                ShowCornerToast(isError: true, title: toastTitle, detail: toastDetail, targetFilter: "errors", durationMs: 5000);
+            }
+        }
     }
 
     public void RestoreFromTray()
@@ -1688,6 +2829,8 @@ public partial class MainWindow : Window
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
+        _minimizedPollSkip = 0;
+        _ = PollTickAsync();
     }
 
     private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -1759,7 +2902,10 @@ public partial class MainWindow : Window
     public WizardPage WizardPageView => _wizardPage;
     public SettingsPage SettingsPageView => _settingsPage;
     public Grid OverlayHostView => OverlayHost;
-    public StackPanel TaskListPanelView => TaskListPanel;
+    public Panel TaskListPanelView => TaskFeedBodyGrid;
+    public StackPanel ActiveTasksPanelView => ActiveTasksPanel;
+    public StackPanel HistoryListPanelView => HistoryListPanel;
+    public StackPanel CornerToastPanelView => CornerToastPanel;
     public bool IsTaskFeedOpen => _taskFeedOpen;
     public string StatusBarText => TaskFeedDaemonText.Text;
     public bool IsAllowCloseSet => _allowClose;
@@ -1809,6 +2955,11 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _poller.Stop();
+        foreach (var child in CornerToastPanel.Children.OfType<FrameworkElement>().ToArray())
+        {
+            if (child.Tag is Action stopToast) stopToast();
+        }
+        foreach (var row in _activeTaskRows.Values) row.StopAnimations();
         CleanupTray();
         base.OnClosed(e);
     }

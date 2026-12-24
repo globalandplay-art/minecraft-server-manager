@@ -36,6 +36,28 @@
             <ListBox x:Name="LogListBox" Background="Transparent" BorderThickness="0"
                      FontFamily="Cascadia Mono, Consolas" FontSize="13"
                      ScrollViewer.HorizontalScrollBarVisibility="Auto">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding Timestamp, Mode=OneWay}"
+                                       Foreground="{DynamicResource Msl.ConsoleTimestamp}"
+                                       FontFamily="Cascadia Mono, Consolas" FontSize="13"/>
+                            <TextBlock x:Name="BodyText" Text="{Binding Body, Mode=OneWay}"
+                                       Foreground="{DynamicResource Msl.ConsoleText}"
+                                       FontFamily="Cascadia Mono, Consolas" FontSize="13"/>
+                        </StackPanel>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Level}" Value="1">
+                                <Setter TargetName="BodyText" Property="Foreground" Value="{DynamicResource Msl.ConsoleAccent}"/>
+                                <Setter TargetName="BodyText" Property="FontWeight" Value="SemiBold"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Level}" Value="2">
+                                <Setter TargetName="BodyText" Property="Foreground" Value="{DynamicResource Msl.ConsoleAccent}"/>
+                                <Setter TargetName="BodyText" Property="FontWeight" Value="Bold"/>
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
                 <ListBox.ItemContainerStyle>
                     <Style TargetType="ListBoxItem">
                         <Setter Property="Foreground" Value="{DynamicResource Msl.ConsoleText}"/>
