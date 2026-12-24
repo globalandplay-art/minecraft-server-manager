@@ -10,6 +10,7 @@
     [switch]$SkipBundleRuntime,
     [string]$InstallerRuntimeZip = "",
     [string]$MakeNsis = "makensis",
+    [string]$BuildNumber = "",
     [switch]$NoZip
 )
 
@@ -109,7 +110,7 @@ try {
 
         if ($InstallerRuntimeZip) {
             $setup = Join-Path $repoRoot "dist\candidates\$VersionTag\MSL-Windows-x64-Setup.exe"
-            & "$repoRoot\packaging\windows\Build-Offline.ps1" -RuntimeZip $InstallerRuntimeZip -Desktop $stageFull -Setup $setup -Version $VersionTag -Compiler $MakeNsis -Dotnet $resolvedDotnet
+            & "$repoRoot\packaging\windows\Build-Offline.ps1" -RuntimeZip $InstallerRuntimeZip -Desktop $stageFull -Setup $setup -Version $VersionTag -Compiler $MakeNsis -Dotnet $resolvedDotnet -BuildNumber $BuildNumber
             return
         }
         Copy-Item $jarSource (Join-Path $stageFull "MSL.jar") -Force

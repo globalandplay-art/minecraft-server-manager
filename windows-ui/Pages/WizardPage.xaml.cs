@@ -752,6 +752,7 @@ public partial class WizardPage : UserControl
             _provider = "vanilla";
             _selectedVersionSpec = _selectedMcVersion.Id;
             _selectedCoreReady = true;
+            ApplyAutoServerName();
             UpdateCoreCardSelectionVisuals();
             UpdateSubmitState();
             return;

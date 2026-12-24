@@ -333,6 +333,18 @@ public static class UpdaterEngine
         journal = journal with { Phase = TransactionPhase.Restored, UpdatedAtUtc = DateTimeOffset.UtcNow.ToString("O") };
         WriteJournal(journalPath, journal);
 
+        try
+        {
+            string? txDir = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(journal.BackupDir)));
+            if (!string.IsNullOrEmpty(txDir)
+                && Path.GetFileName(txDir).StartsWith(".msl-update-tx-", StringComparison.OrdinalIgnoreCase)
+                && Directory.Exists(txDir))
+            {
+                Directory.Delete(txDir, recursive: true);
+            }
+        }
+        catch { }
+
         if (!noRelaunch)
             TryLaunchDesktop(installDir);
 

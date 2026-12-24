@@ -54,7 +54,7 @@ public sealed record UpdateSnapshot(
 /// </summary>
 public sealed class UpdateService : IDisposable
 {
-    public const string DefaultReleasesApiUrl = "https://api.github.com/repos/globalandplay-art/minecraft-server-manager/releases?per_page=10";
+    public const string DefaultReleasesApiUrl = "https://api.github.com/repos/globalandplay-art/minecraft-server-manager/releases?per_page=30";
     private static readonly TimeSpan PeriodicInterval = TimeSpan.FromMinutes(60);
 
     private readonly string _installDir;
@@ -148,12 +148,40 @@ public sealed class UpdateService : IDisposable
 
     public void Configure(bool autoCheck, bool autoDownload, string channel, string lastCheckUtc = "")
     {
+        string nextChannel = NormalizeChannel(channel);
         lock (_gate)
         {
+            bool channelChanged = !string.Equals(_channel, nextChannel, StringComparison.Ordinal);
             _autoCheck = autoCheck;
             _autoDownload = autoDownload;
-            _channel = NormalizeChannel(channel);
+            _channel = nextChannel;
             if (!string.IsNullOrWhiteSpace(lastCheckUtc)) _lastCheckUtc = lastCheckUtc;
+
+            if (channelChanged)
+            {
+                _lastEtag = null;
+                _consecutiveFailures = 0;
+                if (_status != UpdateStatus.Installing && _status != UpdateStatus.WaitingForServerStop)
+                {
+                    _downloadCts?.Cancel();
+                    _pendingManifest = null;
+                    _pendingManifestRaw = null;
+                    _pendingManifestSig = null;
+                    _pendingTrustRaw = null;
+                    _pendingTrustSig = null;
+                    _pendingDownloadUrl = null;
+                    _pendingReleaseNotes = null;
+                    _pendingArtifactPath = null;
+                    _pendingBundleDir = null;
+                    _bytesReceived = 0;
+                    _totalBytes = 0;
+                    _bytesPerSecond = 0;
+                    _eta = null;
+                    _errorMessage = null;
+                    _status = UpdateStatus.Idle;
+                    _statusMessage = $"已切换至 {_channel} 更新通道，请检查更新";
+                }
+            }
         }
         EmitState();
     }
@@ -238,6 +266,8 @@ public sealed class UpdateService : IDisposable
                 _consecutiveFailures = 0;
                 lock (_gate)
                 {
+                    if (!string.Equals(_channel, channel, StringComparison.Ordinal))
+                        return GetSnapshot();
                     _lastCheckUtc = nowUtcStr;
                     _status = _pendingManifest != null ? UpdateStatus.UpdateAvailable : UpdateStatus.UpToDate;
                     _statusMessage = _pendingManifest != null
@@ -258,6 +288,8 @@ public sealed class UpdateService : IDisposable
             {
                 lock (_gate)
                 {
+                    if (!string.Equals(_channel, channel, StringComparison.Ordinal))
+                        return GetSnapshot();
                     _lastCheckUtc = nowUtcStr;
                     _pendingManifest = null;
                     _status = UpdateStatus.UpToDate;
@@ -271,6 +303,8 @@ public sealed class UpdateService : IDisposable
             UpdateSnapshot snap;
             lock (_gate)
             {
+                if (!string.Equals(_channel, channel, StringComparison.Ordinal))
+                    return GetSnapshot();
                 _lastCheckUtc = nowUtcStr;
                 _pendingManifest = candidate.Manifest;
                 _pendingManifestRaw = candidate.ManifestRaw;
@@ -491,8 +525,15 @@ public sealed class UpdateService : IDisposable
             {
                 if (_status != UpdateStatus.Paused)
                 {
-                    _status = UpdateStatus.UpdateAvailable;
-                    _statusMessage = "已取消下载";
+                    if (_pendingManifest != null)
+                    {
+                        _status = UpdateStatus.UpdateAvailable;
+                        _statusMessage = "已取消下载";
+                    }
+                    else
+                    {
+                        _status = UpdateStatus.Idle;
+                    }
                 }
             }
             return EmitState();

@@ -64,6 +64,10 @@ public partial class BackupsView : UserControl
         _current = item;
         if (!switched)
         {
+            if (item != null)
+            {
+                CurrentWorldNameText.Text = string.IsNullOrWhiteSpace(item.LevelName) ? "world" : item.LevelName;
+            }
             UpdateActionButtons();
             return;
         }

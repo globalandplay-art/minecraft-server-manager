@@ -83,9 +83,9 @@ public partial class PlayersView : UserControl
         }
     }
 
-    private async Task Refresh(bool manual = false)
+    private async Task Refresh(bool manual = false, bool allowWhileBusy = false)
     {
-        if (!_connected || _reading || _busy || _item == null || (!manual && !IsLoaded)) return;
+        if (!_connected || _reading || (_busy && !allowWhileBusy) || _item == null || (!manual && !IsLoaded)) return;
         var token = _epoch;
         _reading = true;
         try
@@ -295,7 +295,7 @@ public partial class PlayersView : UserControl
             "kick" => "断开当前连接",
             _ => "更改服务器名单"
         };
-        var uuid = Find(action[..^1], name)?["uuid"]?.ToString() ?? "";
+        var uuid = action == "kick" ? "" : (Find(action[..^1], name)?["uuid"]?.ToString() ?? "");
         OverlayHelper.ShowConfirm(_host, caption + "？", $"服务器「{_item.Name}」 · {name} · {impact}", caption, true, async () =>
         {
             if (token != _epoch || !Ready || Running != running || _reading
@@ -313,15 +313,14 @@ public partial class PlayersView : UserControl
                 if (token != _epoch) return;
                 if (running) await Task.Delay(600);
                 if (token != _epoch) return;
-                _busy = false;
-                await Refresh();
+                await Refresh(manual: true, allowWhileBusy: true);
                 if (token != _epoch) return;
                 bool verified = action != "kick" && !_stale && ((Find(action[..^1], name) != null) == action.EndsWith("+"));
                 if (running && action != "kick" && !verified && !_stale)
                 {
                     await Task.Delay(900);
                     if (token != _epoch) return;
-                    await Refresh();
+                    await Refresh(manual: true, allowWhileBusy: true);
                     if (token != _epoch) return;
                     verified = !_stale && ((Find(action[..^1], name) != null) == action.EndsWith("+"));
                 }

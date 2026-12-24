@@ -426,5 +426,9 @@ public partial class SettingsPage : UserControl
         if (_initializing) return;
         _updateChannel = ChannelBeta.IsChecked == true ? "beta" : "stable";
         _onUpdatePrefsChanged?.Invoke(AutoCheckBox.IsChecked == true, AutoDownloadBox.IsChecked == true, _updateChannel);
+        if (AutoCheckBox.IsChecked == true && _updateService != null)
+        {
+            _ = _updateService.CheckForUpdatesAsync(manual: false);
+        }
     }
 }

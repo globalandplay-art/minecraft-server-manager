@@ -51,7 +51,8 @@ static (byte[] TrustRaw, byte[] TrustSig, byte[] ManifestRaw, byte[] ManifestSig
     string version,
     long buildNumber,
     string fileName,
-    byte[] artifactBytes)
+    byte[] artifactBytes,
+    string channel = "stable")
 {
     var now = DateTimeOffset.UtcNow;
     var trustObj = new
@@ -87,7 +88,7 @@ static (byte[] TrustRaw, byte[] TrustSig, byte[] ManifestRaw, byte[] ManifestSig
     {
         schemaVersion = 1,
         product = "msl",
-        channel = "stable",
+        channel,
         version,
         buildNumber,
         publishedAt = now.AddMinutes(-1).ToString("O"),
@@ -447,6 +448,40 @@ try
         Pass("9. Broken PE startup health-check auto-rolls back to v2, and subsequent v5 upgrade succeeds");
     }
     catch (Exception ex) { Fail("9. Startup health-check rollback & post-rollback upgrade", ex); }
+
+    // 10. Channel switch resets ETag cache (not trapped by 304) and clears stale cross-channel pending manifest
+    try
+    {
+        if (Directory.GetDirectories(rootTemp, ".msl-update-tx-*").Length > 0)
+            throw new Exception("Rolled-back transactions left behind .msl-update-tx-* temporary directories");
+
+        var vBetaZip = MakeZipBytes("2026-12-18_20-30", 109, "V6-BETA");
+        var vBeta = BuildSignedRelease(rootPriv, prodPriv, prodPubPem, "2026-12-18_20-30", 109, "MSL-Windows-x64.zip", vBetaZip, channel: "beta");
+        var chHandler = new FakeReleasesHandler { EnableEtag304 = true };
+        chHandler.SetRelease("2026-12-18_20-30", "beta notes", vBeta.TrustRaw, vBeta.TrustSig, vBeta.ManifestRaw, vBeta.ManifestSig, "MSL-Windows-x64.zip", vBeta.Artifact, prerelease: true);
+
+        using var svcCh = new UpdateService(installDir, Path.Combine(rootTemp, "cache-ch"), stateFile, "https://fake.local/releases", rootPubPem, UpdateEnvironment.Production, chHandler);
+        svcCh.Configure(autoCheck: true, autoDownload: false, channel: "stable");
+
+        var stableSnap = await svcCh.CheckForUpdatesAsync(manual: false);
+        if (stableSnap.Status != UpdateStatus.UpToDate)
+            throw new Exception($"Expected UpToDate on stable when only beta#109 exists, got {stableSnap.Status}");
+
+        // Switch to beta -> ETag must be invalidated so non-manual check does not get 304 UpToDate
+        svcCh.Configure(autoCheck: true, autoDownload: false, channel: "beta");
+        var betaSnap = await svcCh.CheckForUpdatesAsync(manual: false);
+        if (betaSnap.Status != UpdateStatus.UpdateAvailable || betaSnap.AvailableBuildNumber != 109)
+            throw new Exception($"Expected UpdateAvailable#109 after switching to beta, got {betaSnap.Status} ({betaSnap.AvailableBuildNumber})");
+
+        // Switch back to stable -> pending beta manifest must be cleared immediately
+        svcCh.Configure(autoCheck: true, autoDownload: false, channel: "stable");
+        var revertedSnap = svcCh.GetSnapshot();
+        if (revertedSnap.Status != UpdateStatus.Idle || revertedSnap.AvailableVersion != null || svcCh.PendingManifest != null)
+            throw new Exception($"Expected Idle with null pending manifest after switching back to stable, got {revertedSnap.Status} ({revertedSnap.AvailableVersion})");
+
+        Pass("10. Channel switch invalidates ETag cache, clears cross-channel pending manifest, and rollback cleans .msl-update-tx-*");
+    }
+    catch (Exception ex) { Fail("10. Channel switch & rollback temp cleanup", ex); }
 }
 finally
 {
@@ -461,8 +496,9 @@ sealed class FakeReleasesHandler : HttpMessageHandler
     private readonly Dictionary<string, byte[]> _blobs = new(StringComparer.Ordinal);
     private string _releasesJson = "[]";
     public bool SawRangeResume { get; private set; }
+    public bool EnableEtag304 { get; set; }
 
-    public void SetRelease(string tag, string body, byte[] trust, byte[] trustSig, byte[] manifest, byte[] manifestSig, string artifactName, byte[] artifact)
+    public void SetRelease(string tag, string body, byte[] trust, byte[] trustSig, byte[] manifest, byte[] manifestSig, string artifactName, byte[] artifact, bool prerelease = false)
     {
         _blobs["https://fake.local/dl/trust.json"] = trust;
         _blobs["https://fake.local/dl/trust.json.sig"] = trustSig;
@@ -476,7 +512,7 @@ sealed class FakeReleasesHandler : HttpMessageHandler
             {
                 tag_name = tag,
                 draft = false,
-                prerelease = false,
+                prerelease,
                 body,
                 assets = new[]
                 {
@@ -496,6 +532,10 @@ sealed class FakeReleasesHandler : HttpMessageHandler
         string url = request.RequestUri!.ToString();
         if (url == "https://fake.local/releases")
         {
+            if (EnableEtag304 && request.Headers.IfNoneMatch.Any(e => e.Tag == "\"v2-etag\""))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotModified));
+            }
             var r = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(_releasesJson, Encoding.UTF8, "application/json")
